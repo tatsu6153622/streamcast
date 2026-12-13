@@ -1,0 +1,32 @@
+# 環境変数・機密情報
+.env
+.env.*
+cookies/
+cookies_legacy_*/
+remote-storage-node/storage-config.json
+remote-storage-node/config.json
+remote-storage-node/runtime/
+
+# データベース・ランタイムデータ
+database.sqlite
+database.sqlite-shm
+database.sqlite-wal
+database.sqlite.bak*
+data/
+
+# 動画・アップロード・一時ファイル・ログ
+uploads/
+temp/
+log/
+logs/
+*.log
+
+# 依存パッケージ・ネイティブバイナリ
+node_modules/
+vendor/pydeps/
+
+# OS / エディタ
+.DS_Store
+Thumbs.db
+*.tmp
+*.bak

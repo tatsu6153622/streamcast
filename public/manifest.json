@@ -1,0 +1,19 @@
+{
+  "name": "StreamCast",
+  "short_name": "StreamCast",
+  "description": "StreamCast 高機能動画ストリーミング＆ライブ配信プラットフォーム",
+  "start_url": "/video/",
+  "scope": "/video/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#090d16",
+  "theme_color": "#00a8e1",
+  "icons": [
+    {
+      "src": "/video/default_thumb.jpg",
+      "sizes": "512x512",
+      "type": "image/jpeg",
+      "purpose": "any maskable"
+    }
+  ]
+}

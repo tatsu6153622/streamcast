@@ -1,0 +1,1388 @@
+<!DOCTYPE html>
+<html lang="ja" class="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>StreamCast</title>
+    <link rel="manifest" href="/video/manifest.json">
+    <meta name="theme-color" content="#00a8e1">
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22 fill=%22%2300a8e1%22>▶</text></svg>">
+    
+    <link rel="preconnect" href="https://cdn.tailwindcss.com" crossorigin>
+    <link rel="preconnect" href="https://cdnjs.cloudflare.com" crossorigin>
+    <!-- Tailwind CSS CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="/video/common.js"></script>
+    <script src="/video/ui-dialog.js"></script>
+    <script>
+        tailwind.config = {
+            darkMode: 'class',
+            theme: {
+                extend: {
+                    colors: {
+                        prime: {
+                            blue: '#00a8e1',
+                            blueHover: '#1a98ff',
+                            dark: '#0f172a',
+                            darker: '#090d16',
+                            card: '#161f30',
+                            gold: '#ff9900',
+                            navy: '#00050d'
+                        }
+                    }
+                }
+            }
+        }
+    </script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+    
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@300;400;500;700;900&display=swap');
+        
+        body {
+            font-family: "Amazon Ember", "Noto Sans JP", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            background-color: #00050d;
+            color: #ffffff;
+            overflow-x: hidden;
+            -webkit-font-smoothing: antialiased;
+        }
+
+        /* カスタムスクロールバー */
+        .no-scrollbar::-webkit-scrollbar { display: none; }
+        .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+
+        /* Prime Video 特有のヒーローカルーセルグラデーション */
+        .hero-vignette {
+            background: linear-gradient(180deg, rgba(0, 5, 13, 0.2) 0%, rgba(0, 5, 13, 0) 30%, rgba(0, 5, 13, 0.7) 70%, #00050d 100%),
+                        linear-gradient(90deg, #00050d 0%, rgba(0, 5, 13, 0.8) 35%, rgba(0, 5, 13, 0) 70%);
+        }
+
+        /* カードホバー展開（見切れ防止のため余白と起点を調整） */
+        .carousel-row {
+            position: relative;
+            z-index: 1;
+        }
+        .carousel-row:hover,
+        .carousel-row:focus-within {
+            z-index: 40;
+        }
+        .pv-card {
+            flex-shrink: 0;
+            position: relative;
+            border-radius: 8px;
+            overflow: visible;
+            transform-origin: center center;
+            transition: transform 0.24s cubic-bezier(0.2, 0, 0.1, 1), box-shadow 0.24s ease, z-index 0s 0.24s;
+            cursor: pointer;
+            z-index: 1;
+        }
+        .pv-card:first-child {
+            transform-origin: left center;
+        }
+        .pv-card:last-child {
+            transform-origin: right center;
+        }
+        .pv-card-hover-info {
+            display: none;
+        }
+        @media (hover: hover) and (pointer: fine) {
+            .pv-card:hover {
+                transform: scale(1.06);
+                z-index: 50;
+                box-shadow: 0 16px 36px rgba(0, 0, 0, 0.95), 0 0 0 1px rgba(255, 255, 255, 0.15);
+                transition: transform 0.24s cubic-bezier(0.2, 0, 0.1, 1), box-shadow 0.24s ease, z-index 0s 0s;
+            }
+            .pv-card:hover .pv-card-hover-info {
+                display: flex;
+            }
+        }
+
+        /* カルーセル矢印ボタン */
+        .scroll-arrow {
+            opacity: 0;
+            transition: opacity 0.2s ease, transform 0.2s ease;
+        }
+        @media (hover: hover) and (pointer: fine) {
+            .carousel-row:hover .scroll-arrow {
+                opacity: 1;
+            }
+        }
+
+        /* アニメーション */
+        @keyframes fadeIn {
+            from { opacity: 0; transform: translateY(8px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+        .animate-fade-in {
+            animation: fadeIn 0.3s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+        }
+    </style>
+</head>
+<body class="min-h-screen flex flex-col selection:bg-[#00a8e1] selection:text-black pb-20 md:pb-12">
+
+    <!-- ========================================== -->
+    <!-- Prime Video 公式スタイル ヘッダー ナビゲーション -->
+    <!-- ========================================== -->
+    <header id="main-header" class="fixed top-0 left-0 right-0 h-16 sm:h-20 bg-gradient-to-b from-[#00050d] via-[#00050d]/90 to-transparent z-50 transition-colors duration-300 px-4 sm:px-8 lg:px-12 flex items-center justify-between">
+        
+        <!-- 左側: ブランドロゴ & ナビゲーションリンク -->
+        <div class="flex items-center gap-6 lg:gap-10">
+            <!-- StreamCast ロゴ -->
+            <a href="/video/" class="flex items-center gap-1 group">
+                <span class="text-2xl sm:text-3xl font-black tracking-tight text-white flex items-center">
+                    <i class="fas fa-play-circle text-[#00a8e1] mr-1.5 text-xl sm:text-2xl"></i>
+                    <span>Stream</span><span class="text-[#00a8e1]">Cast</span>
+                </span>
+            </a>
+
+            <!-- デスクトップ ナビメニュー (Prime Video 公式準拠) -->
+            <nav class="hidden md:flex items-center gap-5 lg:gap-8 text-sm font-bold text-gray-300">
+                <a href="/video/" class="text-white border-b-2 border-white pb-1 font-black">ホーム</a>
+                <a href="/video/search.html" class="hover:text-white transition-colors flex items-center gap-1.5">
+                    <i class="fas fa-search text-xs text-[#00a8e1]"></i> <span>検索</span>
+                </a>
+                <a href="/video/playlist.html" class="hover:text-white transition-colors flex items-center gap-1.5">
+                    <i class="fas fa-list text-xs text-[#00a8e1]"></i> <span>プレイリスト</span>
+                </a>
+                <a href="/video/live.html" class="hover:text-white transition-colors flex items-center gap-1.5">
+                    <span class="w-2 h-2 rounded-full bg-red-500"></span> ライブ
+                </a>
+                <a href="#row-watchlist" class="hover:text-white transition-colors">マイアイテム</a>
+            </nav>
+        </div>
+
+        <!-- 右側: 検索バー / アカウント / Studio / アップロード -->
+        <div class="flex items-center gap-2 sm:gap-4 flex-shrink-0">
+            <!-- モバイル用 検索アイコンボタン -->
+            <a href="/video/search.html" class="sm:hidden w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white text-xs transition-colors" title="検索">
+                <i class="fas fa-search"></i>
+            </a>
+
+            <!-- デスクトップ用 スライド展開型 検索バー -->
+            <div class="hidden sm:flex relative items-center">
+                <div id="search-box-container" class="flex items-center bg-black/60 border border-white/20 rounded-full px-3 py-1.5 transition-all duration-300 w-48 lg:w-68 focus-within:w-64 lg:focus-within:w-80 focus-within:border-[#00a8e1]">
+                    <i class="fas fa-search text-gray-400 text-xs sm:text-sm mr-2"></i>
+                    <input type="text" id="global-search-input" placeholder="作品名・セリフを検索" class="bg-transparent text-xs sm:text-sm text-white placeholder-gray-500 focus:outline-none w-full">
+                    <button type="button" onclick="openQuickCommandPalette()" class="hidden lg:inline-flex items-center text-[10px] font-mono text-gray-400 hover:text-white bg-white/10 px-1.5 py-0.5 rounded ml-1.5 shrink-0" title="クイック検索パレット (Ctrl+K)">Ctrl+K</button>
+                </div>
+                <!-- 検索候補ドロップダウン -->
+                <div id="search-dropdown" class="absolute top-12 left-0 right-0 bg-[#161f30] border border-white/10 rounded-xl shadow-2xl p-2 hidden z-50 max-h-80 overflow-y-auto no-scrollbar"></div>
+            </div>
+
+            <!-- アクティブ・プロフィール / 年齢制限インジケータ -->
+            <button type="button" id="header-profile-pill" onclick="openProfileSwitcherModal(() => fetchContent())" class="hidden items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 text-[11px] font-bold transition-colors shrink-0" title="クリックしてプロフィール切替">
+                <i class="fas fa-shield-alt text-[10px]"></i>
+                <span id="header-profile-pill-text"></span>
+            </button>
+
+            <!-- アップロードボタン (PCのみ表示) -->
+            <a href="/video/upload.html" id="header-upload-btn" class="hidden sm:hidden items-center gap-1.5 bg-white/10 hover:bg-white/20 text-white text-xs font-bold px-3 py-1.5 sm:px-3.5 sm:py-2 rounded-full border border-white/10 transition-colors" title="動画をアップロード">
+                <i class="fas fa-cloud-upload-alt text-[#00a8e1]"></i>
+                <span class="hidden md:inline">投稿</span>
+            </a>
+
+            <!-- 管理 Studio ボタン (PCのみ表示) -->
+            <a href="/video/manage.html" id="header-studio-btn" class="hidden sm:hidden items-center gap-1.5 bg-[#00a8e1]/10 hover:bg-[#00a8e1]/20 text-[#00a8e1] border border-[#00a8e1]/30 text-xs font-bold px-3 py-1.5 sm:px-3.5 sm:py-2 rounded-full transition-colors" title="StreamCast Studio">
+                <i class="fas fa-sliders-h"></i>
+                <span class="hidden md:inline">Studio</span>
+            </a>
+
+            <!-- ユーザーアバター / ログインボタン -->
+            <div class="relative" id="user-menu-container">
+                <button id="user-avatar-btn" onclick="toggleUserDropdown()" class="w-8 h-8 sm:w-10 sm:h-10 rounded-full bg-[#00a8e1] text-black font-black flex items-center justify-center text-xs sm:text-sm shadow-md hover:scale-105 transition-transform bg-cover bg-center overflow-hidden border border-white/20">
+                    <span id="user-initial">?</span>
+                </button>
+
+                <!-- ドロップダウンメニュー -->
+                <div id="user-dropdown" class="absolute right-0 top-12 w-56 bg-[#161f30] border border-white/10 rounded-2xl shadow-2xl p-3 hidden z-50 text-xs space-y-2 backdrop-blur-xl">
+                    <div class="px-3 py-2 border-b border-white/10">
+                        <p class="text-gray-400 text-[10px]">サインイン中</p>
+                        <p id="dropdown-username" class="font-bold text-white text-sm truncate">ゲスト</p>
+                    </div>
+                    <a href="/video/manage.html" id="dropdown-studio-link" class="hidden items-center gap-2.5 px-3 py-2 text-gray-200 hover:bg-white/10 rounded-lg transition-colors">
+                        <i class="fas fa-cog text-[#00a8e1]"></i> StreamCast Studio
+                    </a>
+                    <a href="#" id="dropdown-channel-link" class="hidden items-center gap-2.5 px-3 py-2 text-gray-200 hover:bg-white/10 rounded-lg transition-colors">
+                        <i class="fas fa-user-circle text-[#00a8e1]"></i> チャンネルを見る
+                    </a>
+                    <a href="/video/playlist.html" class="flex items-center gap-2.5 px-3 py-2 text-gray-200 hover:bg-white/10 rounded-lg transition-colors">
+                        <i class="fas fa-list text-[#00a8e1]"></i> プレイリスト一覧
+                    </a>
+                    <div class="px-3 py-2 border-t border-white/10 space-y-1.5">
+                        <button type="button" onclick="document.getElementById('user-dropdown').classList.add('hidden'); openProfileSwitcherModal(() => fetchContent());" class="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 font-bold text-[11px] transition-colors">
+                            <span><i class="fas fa-users mr-1.5"></i>プロフィール切替</span>
+                            <span id="dropdown-active-profile-name" class="text-[10px] text-gray-300 truncate max-w-[70px]"></span>
+                        </button>
+                        <label class="text-[10px] text-gray-400 font-bold block"><i class="fas fa-shield-alt text-emerald-400 mr-1"></i>キッズ・年齢制限フィルタ</label>
+                        <select id="rating-filter-select" onchange="setMaxRatingPref(this.value); fetchContent();" class="w-full bg-black/50 border border-white/15 rounded-lg px-2 py-1 text-[11px] text-white">
+                            <option value="all">すべて表示</option>
+                            <option value="G">全年齢 (G・キッズ向け)</option>
+                            <option value="PG12">PG12 まで</option>
+                            <option value="R15">R15+ まで</option>
+                        </select>
+                    </div>
+                    <a href="/video/upload.html" id="dropdown-upload-link" class="hidden items-center gap-2.5 px-3 py-2 text-gray-200 hover:bg-white/10 rounded-lg transition-colors">
+                        <i class="fas fa-upload text-[#00a8e1]"></i> 動画をアップロード
+                    </a>
+                    <a href="#row-watchlist" class="flex items-center gap-2.5 px-3 py-2 text-gray-200 hover:bg-white/10 rounded-lg transition-colors">
+                        <i class="fas fa-bookmark text-[#00a8e1]"></i> ウォッチリスト
+                    </a>
+                    <div class="pt-2 border-t border-white/10">
+                        <button id="btn-auth-action" onclick="handleAuthAction()" class="w-full text-left px-3 py-2 text-red-400 hover:bg-white/10 rounded-lg font-bold transition-colors">
+                            サインアウト
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </header>
+
+    <!-- ========================================== -->
+    <!-- 大画面 ヒーロー カルーセル (Billboard) -->
+    <!-- ========================================== -->
+    <div id="hero-billboard" class="relative w-full h-[65vh] sm:h-[75vh] lg:h-[85vh] bg-black overflow-hidden">
+        <!-- スライドコンテナ (初期ロード用スケルトン付き) -->
+        <div id="hero-slider-track" class="w-full h-full relative">
+            <div class="w-full h-full bg-gradient-to-br from-[#131720] via-[#0e1118] to-[#0b0d11] flex items-end pb-16 sm:pb-24 px-6 sm:px-14">
+                <div class="max-w-xl w-full space-y-4 animate-pulse">
+                    <div class="h-4 w-28 bg-white/10 rounded-full"></div>
+                    <div class="h-10 sm:h-12 w-3/4 bg-white/10 rounded-xl"></div>
+                    <div class="h-4 w-full bg-white/5 rounded"></div>
+                    <div class="flex gap-3 pt-2">
+                        <div class="h-11 w-36 bg-white/15 rounded-lg"></div>
+                        <div class="h-11 w-11 bg-white/10 rounded-full"></div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- 左右スライドナビゲーション -->
+        <button onclick="prevHero()" class="absolute left-4 top-1/2 -translate-y-1/2 w-12 h-12 rounded-full bg-black/40 hover:bg-black/80 text-white flex items-center justify-center text-lg z-20 transition-all border border-white/10 hover:scale-110">
+            <i class="fas fa-chevron-left"></i>
+        </button>
+        <button onclick="nextHero()" class="absolute right-4 top-1/2 -translate-y-1/2 w-12 h-12 rounded-full bg-black/40 hover:bg-black/80 text-white flex items-center justify-center text-lg z-20 transition-all border border-white/10 hover:scale-110">
+            <i class="fas fa-chevron-right"></i>
+        </button>
+
+        <!-- インジケータードット -->
+        <div id="hero-dots" class="absolute bottom-16 sm:bottom-24 right-6 sm:right-16 z-20 flex items-center gap-2"></div>
+    </div>
+
+    <!-- ========================================== -->
+    <!-- メインコンテンツ: 横スクロールカルーセル行 -->
+    <!-- ========================================== -->
+    <main class="flex-1 px-4 sm:px-8 lg:px-12 -mt-8 sm:-mt-14 lg:-mt-20 z-20 relative space-y-10 sm:space-y-14">
+
+        <!-- ワンタップ ジャンル＆クイックジャンプバー -->
+        <div id="home-quick-pills" class="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
+            <button type="button" onclick="scrollToHomeSection('row-featured')" class="px-3.5 py-1.5 rounded-full bg-white/10 hover:bg-white/20 border border-white/10 text-xs font-bold text-white whitespace-nowrap transition-colors">注目</button>
+            <button type="button" onclick="scrollToHomeSection('row-new')" class="px-3.5 py-1.5 rounded-full bg-white/10 hover:bg-white/20 border border-white/10 text-xs font-bold text-gray-200 whitespace-nowrap transition-colors">新着</button>
+            <button type="button" id="qpill-movies" onclick="scrollToHomeSection('row-movies')" class="px-3.5 py-1.5 rounded-full bg-white/10 hover:bg-white/20 border border-white/10 text-xs font-bold text-gray-200 whitespace-nowrap transition-colors">映画</button>
+            <button type="button" id="qpill-anime" onclick="scrollToHomeSection('row-anime')" class="px-3.5 py-1.5 rounded-full bg-white/10 hover:bg-white/20 border border-white/10 text-xs font-bold text-gray-200 whitespace-nowrap transition-colors">アニメ・シリーズ</button>
+            <button type="button" id="qpill-music" onclick="scrollToHomeSection('row-music')" class="px-3.5 py-1.5 rounded-full bg-white/10 hover:bg-white/20 border border-white/10 text-xs font-bold text-gray-200 whitespace-nowrap transition-colors">音楽・ライブ</button>
+            <a href="/video/playlist.html" class="px-3.5 py-1.5 rounded-full bg-white/5 hover:bg-white/15 border border-white/10 text-xs font-bold text-sky-300 whitespace-nowrap transition-colors"><i class="fas fa-list mr-1"></i>シリーズ一覧</a>
+            <a href="/video/search.html?type=transcript" class="px-3.5 py-1.5 rounded-full bg-white/5 hover:bg-white/15 border border-white/10 text-xs font-bold text-gray-300 hover:text-white whitespace-nowrap transition-colors"><i class="fas fa-closed-captioning mr-1 text-sky-400"></i>セリフから探す</a>
+        </div>
+
+        <!-- LIVE 配信中 (アクティブな配信がある場合のみ表示) -->
+        <section id="row-live" class="carousel-row hidden">
+            <div class="flex items-center justify-between mb-3">
+                <h2 class="text-lg sm:text-xl font-black text-white flex items-center gap-2">
+                    <span class="w-2.5 h-2.5 rounded-full bg-red-600"></span>
+                    <span>ライブ配信中</span>
+                    <span class="text-xs text-red-400 font-semibold ml-1">LIVE</span>
+                </h2>
+                <a href="/video/live.html" class="text-xs text-[#0ea5e9] hover:underline font-semibold">ライブ一覧 ›</a>
+            </div>
+            <div class="relative group">
+                <button onclick="scrollRow('track-live', -1)" class="scroll-arrow absolute -left-4 top-1/2 -translate-y-1/2 w-10 h-28 rounded-r-lg bg-black/80 hover:bg-black text-white flex items-center justify-center text-lg z-30 shadow-2xl border border-white/10">
+                    <i class="fas fa-chevron-left"></i>
+                </button>
+                <div id="track-live" class="flex gap-4 overflow-x-auto no-scrollbar scroll-smooth pt-5 pb-14 -mb-10 px-4 sm:px-6 -mx-4 sm:-mx-6"></div>
+                <button onclick="scrollRow('track-live', 1)" class="scroll-arrow absolute -right-4 top-1/2 -translate-y-1/2 w-10 h-28 rounded-l-lg bg-black/80 hover:bg-black text-white flex items-center justify-center text-lg z-30 shadow-2xl border border-white/10">
+                    <i class="fas fa-chevron-right"></i>
+                </button>
+            </div>
+        </section>
+
+        <!-- 放送・配信スケジュールカレンダー -->
+        <section id="row-calendar" class="carousel-row hidden">
+            <div class="flex items-center justify-between mb-3">
+                <h2 class="text-lg sm:text-xl font-black text-white flex items-center gap-2">
+                    <i class="fas fa-calendar-alt text-sky-400 text-base"></i>
+                    <span>今後の放送・配信カレンダー</span>
+                </h2>
+            </div>
+            <div id="track-calendar" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3"></div>
+        </section>
+
+        <!-- 配信・公開予定 (カウントダウン付き) -->
+        <section id="row-upcoming" class="carousel-row hidden">
+            <div class="flex items-center justify-between mb-3">
+                <h2 class="text-lg sm:text-xl font-black text-white flex items-center gap-2">
+                    <i class="fas fa-clock text-[#0ea5e9] text-base"></i>
+                    <span>配信・公開予定</span>
+                </h2>
+                <a href="/video/live.html" class="text-xs text-[#0ea5e9] hover:underline font-semibold">すべて見る ›</a>
+            </div>
+            <div class="relative group">
+                <button onclick="scrollRow('track-upcoming', -1)" class="scroll-arrow absolute -left-4 top-1/2 -translate-y-1/2 w-10 h-28 rounded-r-lg bg-black/80 hover:bg-black text-white flex items-center justify-center text-lg z-30 shadow-2xl border border-white/10">
+                    <i class="fas fa-chevron-left"></i>
+                </button>
+                <div id="track-upcoming" class="flex gap-4 overflow-x-auto no-scrollbar scroll-smooth pt-5 pb-14 -mb-10 px-4 sm:px-6 -mx-4 sm:-mx-6"></div>
+                <button onclick="scrollRow('track-upcoming', 1)" class="scroll-arrow absolute -right-4 top-1/2 -translate-y-1/2 w-10 h-28 rounded-l-lg bg-black/80 hover:bg-black text-white flex items-center justify-center text-lg z-30 shadow-2xl border border-white/10">
+                    <i class="fas fa-chevron-right"></i>
+                </button>
+            </div>
+        </section>
+
+        <!-- 続けて観る (視聴履歴レジューム) -->
+        <section id="row-history" class="carousel-row hidden">
+            <div class="flex items-center justify-between mb-3">
+                <h2 class="text-lg sm:text-xl font-bold text-white flex items-center gap-2 tracking-tight">
+                    <i class="fas fa-history text-[#0ea5e9] text-base"></i>
+                    <span>続けて観る</span>
+                </h2>
+            </div>
+            <div class="relative group">
+                <button onclick="scrollRow('track-history', -1)" class="scroll-arrow absolute -left-4 top-1/2 -translate-y-1/2 w-10 h-28 rounded-r-lg bg-black/80 hover:bg-black text-white flex items-center justify-center text-lg z-30 shadow-2xl border border-white/10">
+                    <i class="fas fa-chevron-left"></i>
+                </button>
+                <div id="track-history" class="flex gap-4 overflow-x-auto no-scrollbar scroll-smooth pt-5 pb-14 -mb-10 px-4 sm:px-6 -mx-4 sm:-mx-6"></div>
+                <button onclick="scrollRow('track-history', 1)" class="scroll-arrow absolute -right-4 top-1/2 -translate-y-1/2 w-10 h-28 rounded-l-lg bg-black/80 hover:bg-black text-white flex items-center justify-center text-lg z-30 shadow-2xl border border-white/10">
+                    <i class="fas fa-chevron-right"></i>
+                </button>
+            </div>
+        </section>
+
+        <!-- あなたへのおすすめ (視聴履歴・タグベース) -->
+        <section id="row-recommended" class="carousel-row hidden">
+            <div class="flex items-center justify-between mb-3">
+                <h2 class="text-lg sm:text-xl font-black text-white flex items-center gap-2">
+                    <span class="text-emerald-400 font-black text-xs px-2 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/20">PICKUP</span>
+                    <span>あなたへのおすすめ</span>
+                </h2>
+            </div>
+            <div class="relative group">
+                <button onclick="scrollRow('track-recommended', -1)" class="scroll-arrow absolute -left-4 top-1/2 -translate-y-1/2 w-10 h-28 rounded-r-lg bg-black/80 hover:bg-black text-white flex items-center justify-center text-lg z-30 shadow-2xl border border-white/10">
+                    <i class="fas fa-chevron-left"></i>
+                </button>
+                <div id="track-recommended" class="flex gap-4 overflow-x-auto no-scrollbar scroll-smooth pt-5 pb-14 -mb-10 px-4 sm:px-6 -mx-4 sm:-mx-6"></div>
+                <button onclick="scrollRow('track-recommended', 1)" class="scroll-arrow absolute -right-4 top-1/2 -translate-y-1/2 w-10 h-28 rounded-l-lg bg-black/80 hover:bg-black text-white flex items-center justify-center text-lg z-30 shadow-2xl border border-white/10">
+                    <i class="fas fa-chevron-right"></i>
+                </button>
+            </div>
+        </section>
+
+        <!-- StreamCast 注目のタイトル -->
+        <section id="row-featured" class="carousel-row">
+            <div class="flex items-center justify-between mb-3">
+                <h2 class="text-lg sm:text-xl font-bold text-white flex items-center gap-2 tracking-tight">
+                    <span>注目のタイトル</span>
+                </h2>
+                <a href="/video/search.html?sort=views" class="text-xs text-[#0ea5e9] hover:underline font-semibold">もっと見る ›</a>
+            </div>
+            <div class="relative group">
+                <button onclick="scrollRow('track-featured', -1)" class="scroll-arrow absolute -left-4 top-1/2 -translate-y-1/2 w-10 h-28 rounded-r-lg bg-black/80 hover:bg-black text-white flex items-center justify-center text-lg z-30 shadow-2xl border border-white/10">
+                    <i class="fas fa-chevron-left"></i>
+                </button>
+                <div id="track-featured" class="flex gap-4 overflow-x-auto no-scrollbar scroll-smooth pt-5 pb-14 -mb-10 px-4 sm:px-6 -mx-4 sm:-mx-6">
+                    <div class="w-56 sm:w-64 aspect-video rounded-lg bg-white/5 animate-pulse shrink-0"></div>
+                    <div class="w-56 sm:w-64 aspect-video rounded-lg bg-white/5 animate-pulse shrink-0"></div>
+                    <div class="w-56 sm:w-64 aspect-video rounded-lg bg-white/5 animate-pulse shrink-0"></div>
+                    <div class="w-56 sm:w-64 aspect-video rounded-lg bg-white/5 animate-pulse shrink-0"></div>
+                </div>
+                <button onclick="scrollRow('track-featured', 1)" class="scroll-arrow absolute -right-4 top-1/2 -translate-y-1/2 w-10 h-28 rounded-l-lg bg-black/80 hover:bg-black text-white flex items-center justify-center text-lg z-30 shadow-2xl border border-white/10">
+                    <i class="fas fa-chevron-right"></i>
+                </button>
+            </div>
+        </section>
+
+        <!-- ウォッチリスト -->
+        <section id="row-watchlist" class="carousel-row hidden">
+            <div class="flex items-center justify-between mb-3">
+                <h2 class="text-lg sm:text-xl font-black text-white flex items-center gap-2">
+                    <i class="fas fa-bookmark text-[#00a8e1]"></i>
+                    <span>ウォッチリスト</span>
+                </h2>
+            </div>
+            <div class="relative group">
+                <button onclick="scrollRow('track-watchlist', -1)" class="scroll-arrow absolute -left-4 top-1/2 -translate-y-1/2 w-10 h-28 rounded-r-lg bg-black/80 hover:bg-black text-white flex items-center justify-center text-lg z-30 shadow-2xl border border-white/10">
+                    <i class="fas fa-chevron-left"></i>
+                </button>
+                <div id="track-watchlist" class="flex gap-4 overflow-x-auto no-scrollbar scroll-smooth pt-5 pb-14 -mb-10 px-4 sm:px-6 -mx-4 sm:-mx-6"></div>
+                <button onclick="scrollRow('track-watchlist', 1)" class="scroll-arrow absolute -right-4 top-1/2 -translate-y-1/2 w-10 h-28 rounded-l-lg bg-black/80 hover:bg-black text-white flex items-center justify-center text-lg z-30 shadow-2xl border border-white/10">
+                    <i class="fas fa-chevron-right"></i>
+                </button>
+            </div>
+        </section>
+
+        <!-- 新着タイトル -->
+        <section id="row-new" class="carousel-row">
+            <div class="flex items-center justify-between mb-3">
+                <h2 class="text-lg sm:text-xl font-bold text-white flex items-center gap-2 tracking-tight">
+                    <span>新着タイトル</span>
+                </h2>
+                <a href="/video/search.html?sort=newest" class="text-xs text-[#0ea5e9] hover:underline font-semibold">すべて見る ›</a>
+            </div>
+            <div class="relative group">
+                <button onclick="scrollRow('track-new', -1)" class="scroll-arrow absolute -left-4 top-1/2 -translate-y-1/2 w-10 h-28 rounded-r-lg bg-black/80 hover:bg-black text-white flex items-center justify-center text-lg z-30 shadow-2xl border border-white/10">
+                    <i class="fas fa-chevron-left"></i>
+                </button>
+                <div id="track-new" class="flex gap-4 overflow-x-auto no-scrollbar scroll-smooth pt-5 pb-14 -mb-10 px-4 sm:px-6 -mx-4 sm:-mx-6"></div>
+                <button onclick="scrollRow('track-new', 1)" class="scroll-arrow absolute -right-4 top-1/2 -translate-y-1/2 w-10 h-28 rounded-l-lg bg-black/80 hover:bg-black text-white flex items-center justify-center text-lg z-30 shadow-2xl border border-white/10">
+                    <i class="fas fa-chevron-right"></i>
+                </button>
+            </div>
+        </section>
+
+        <!-- 映画セレクション -->
+        <section id="row-movies" class="carousel-row">
+            <div class="flex items-center justify-between mb-3">
+                <h2 class="text-lg sm:text-xl font-bold text-white flex items-center gap-2 tracking-tight">
+                    <span>人気の映画</span>
+                </h2>
+                <a href="/video/?category=movie" class="text-xs text-[#0ea5e9] hover:underline font-semibold">すべて見る ›</a>
+            </div>
+            <div class="relative group">
+                <button onclick="scrollRow('track-movies', -1)" class="scroll-arrow absolute -left-4 top-1/2 -translate-y-1/2 w-10 h-28 rounded-r-lg bg-black/80 hover:bg-black text-white flex items-center justify-center text-lg z-30 shadow-2xl border border-white/10">
+                    <i class="fas fa-chevron-left"></i>
+                </button>
+                <div id="track-movies" class="flex gap-4 overflow-x-auto no-scrollbar scroll-smooth pt-5 pb-14 -mb-10 px-4 sm:px-6 -mx-4 sm:-mx-6"></div>
+                <button onclick="scrollRow('track-movies', 1)" class="scroll-arrow absolute -right-4 top-1/2 -translate-y-1/2 w-10 h-28 rounded-l-lg bg-black/80 hover:bg-black text-white flex items-center justify-center text-lg z-30 shadow-2xl border border-white/10">
+                    <i class="fas fa-chevron-right"></i>
+                </button>
+            </div>
+        </section>
+
+        <!-- アニメ・TVシリーズ -->
+        <section id="row-anime" class="carousel-row">
+            <div class="flex items-center justify-between mb-3">
+                <h2 class="text-lg sm:text-xl font-bold text-white flex items-center gap-2 tracking-tight">
+                    <span>アニメ・TVシリーズ</span>
+                </h2>
+                <a href="/video/?category=anime" class="text-xs text-[#0ea5e9] hover:underline font-semibold">すべて見る ›</a>
+            </div>
+            <div class="relative group">
+                <button onclick="scrollRow('track-anime', -1)" class="scroll-arrow absolute -left-4 top-1/2 -translate-y-1/2 w-10 h-28 rounded-r-lg bg-black/80 hover:bg-black text-white flex items-center justify-center text-lg z-30 shadow-2xl border border-white/10">
+                    <i class="fas fa-chevron-left"></i>
+                </button>
+                <div id="track-anime" class="flex gap-4 overflow-x-auto no-scrollbar scroll-smooth pt-5 pb-14 -mb-10 px-4 sm:px-6 -mx-4 sm:-mx-6"></div>
+                <button onclick="scrollRow('track-anime', 1)" class="scroll-arrow absolute -right-4 top-1/2 -translate-y-1/2 w-10 h-28 rounded-l-lg bg-black/80 hover:bg-black text-white flex items-center justify-center text-lg z-30 shadow-2xl border border-white/10">
+                    <i class="fas fa-chevron-right"></i>
+                </button>
+            </div>
+        </section>
+
+        <!-- 音楽・ライブ -->
+        <section id="row-music" class="carousel-row">
+            <div class="flex items-center justify-between mb-3">
+                <h2 class="text-lg sm:text-xl font-bold text-white flex items-center gap-2 tracking-tight">
+                    <span>音楽・ライブ映像</span>
+                </h2>
+                <a href="/video/?category=music" class="text-xs text-[#0ea5e9] hover:underline font-semibold">すべて見る ›</a>
+            </div>
+            <div class="relative group">
+                <button onclick="scrollRow('track-music', -1)" class="scroll-arrow absolute -left-4 top-1/2 -translate-y-1/2 w-10 h-28 rounded-r-lg bg-black/80 hover:bg-black text-white flex items-center justify-center text-lg z-30 shadow-2xl border border-white/10">
+                    <i class="fas fa-chevron-left"></i>
+                </button>
+                <div id="track-music" class="flex gap-4 overflow-x-auto no-scrollbar scroll-smooth pt-5 pb-14 -mb-10 px-4 sm:px-6 -mx-4 sm:-mx-6"></div>
+                <button onclick="scrollRow('track-music', 1)" class="scroll-arrow absolute -right-4 top-1/2 -translate-y-1/2 w-10 h-28 rounded-l-lg bg-black/80 hover:bg-black text-white flex items-center justify-center text-lg z-30 shadow-2xl border border-white/10">
+                    <i class="fas fa-chevron-right"></i>
+                </button>
+            </div>
+        </section>
+
+        <!-- シリーズ・プレイリスト -->
+        <section id="row-playlists" class="carousel-row hidden">
+            <div class="flex items-center justify-between mb-3">
+                <h2 class="text-lg sm:text-xl font-black text-white flex items-center gap-2">
+                    <span class="text-[#00a8e1] font-black text-xs px-2 py-0.5 rounded bg-[#00a8e1]/10 border border-[#00a8e1]/20">STREAM</span>
+                    <span>シリーズ・プレイリスト</span>
+                </h2>
+            </div>
+            <div class="relative group">
+                <button onclick="scrollRow('track-playlists', -1)" class="scroll-arrow absolute -left-4 top-1/2 -translate-y-1/2 w-10 h-28 rounded-r-lg bg-black/80 hover:bg-black text-white flex items-center justify-center text-lg z-30 shadow-2xl border border-white/10">
+                    <i class="fas fa-chevron-left"></i>
+                </button>
+                <div id="track-playlists" class="flex gap-4 overflow-x-auto no-scrollbar scroll-smooth pt-5 pb-14 -mb-10 px-4 sm:px-6 -mx-4 sm:-mx-6"></div>
+                <button onclick="scrollRow('track-playlists', 1)" class="scroll-arrow absolute -right-4 top-1/2 -translate-y-1/2 w-10 h-28 rounded-l-lg bg-black/80 hover:bg-black text-white flex items-center justify-center text-lg z-30 shadow-2xl border border-white/10">
+                    <i class="fas fa-chevron-right"></i>
+                </button>
+            </div>
+        </section>
+
+    </main>
+
+    <!-- ========================================== -->
+    <!-- クイック詳細モーダル -->
+    <!-- ========================================== -->
+    <div id="detail-modal" class="fixed inset-0 bg-black/75 backdrop-blur-sm hidden items-center justify-center z-50 p-4 transition-opacity duration-200">
+        <div id="detail-modal-card" class="bg-[#171a22] border border-white/12 rounded-xl w-full max-w-3xl overflow-hidden shadow-2xl transform scale-95 transition-transform duration-200 relative">
+            <button onclick="closeDetailModal()" class="absolute top-4 right-4 w-8 h-8 rounded-full bg-black/60 hover:bg-black text-white flex items-center justify-center text-sm z-30 border border-white/10">
+                <i class="fas fa-times"></i>
+            </button>
+            <div id="modal-content"></div>
+        </div>
+    </div>
+
+    <!-- ========================================== -->
+    <!-- モバイル用 ボトムナビゲーションバー -->
+    <!-- ========================================== -->
+    <nav class="md:hidden fixed bottom-0 left-0 right-0 h-16 bg-[#00050d]/95 backdrop-blur-xl border-t border-white/10 z-50 flex items-center justify-around px-2 text-[10px] font-bold">
+        <a href="/video/" class="flex flex-col items-center gap-1 text-[#00a8e1]">
+            <i class="fas fa-home text-base"></i>
+            <span>ホーム</span>
+        </a>
+        <a href="/video/search.html" class="flex flex-col items-center gap-1 text-gray-400 hover:text-white transition-colors">
+            <i class="fas fa-search text-base"></i>
+            <span>検索</span>
+        </a>
+        <a href="/video/playlist.html" class="flex flex-col items-center gap-1 text-gray-400 hover:text-white transition-colors">
+            <i class="fas fa-list text-base"></i>
+            <span>リスト</span>
+        </a>
+        <a href="/video/live.html" class="flex flex-col items-center gap-1 text-gray-400 hover:text-white transition-colors">
+            <span class="relative">
+                <i class="fas fa-broadcast-tower text-base"></i>
+                <span class="absolute -top-1 -right-1 w-2 h-2 rounded-full bg-red-500 animate-pulse"></span>
+            </span>
+            <span>ライブTV</span>
+        </a>
+        <a href="/video/login.html" id="mobile-bottom-user-link" class="flex flex-col items-center gap-1 text-gray-400 hover:text-white transition-colors">
+            <i class="fas fa-user-circle text-base"></i>
+            <span id="mobile-bottom-user-text">マイページ</span>
+        </a>
+    </nav>
+
+    <!-- フッター -->
+    <footer class="mt-20 py-8 pb-24 md:pb-8 border-t border-white/10 text-center text-xs text-gray-500 space-y-2">
+        <div class="flex items-center justify-center gap-2 mb-3">
+            <span class="text-xl font-black text-white flex items-center justify-center">
+                <i class="fas fa-play-circle text-[#00a8e1] mr-1.5"></i>
+                <span>Stream</span><span class="text-[#00a8e1]">Cast</span>
+            </span>
+        </div>
+        <p>利用規約 | プライバシー規約 | ヘルプ</p>
+        <p>© 2026 StreamCast Platform. All rights reserved.</p>
+    </footer>
+
+    <!-- ========================================== -->
+    <!-- JavaScript: データ取得 & カルーセル & モーダル -->
+    <!-- ========================================== -->
+    <script>
+        let allVideos = [];
+        let heroList = [];
+        let activeLives = [];
+        let upcomingList = [];
+        let upcomingTickTimer = null;
+        let watchlist = [];
+        let historyList = [];
+        let currentUser = null;
+        let curHeroIdx = 0;
+        let heroInterval = null;
+
+        document.addEventListener('DOMContentLoaded', async () => {
+            await checkLogin();
+            await fetchContent();
+            setupSearch();
+            setupHeaderScroll();
+        });
+
+        // ログイン状態確認
+        async function checkLogin() {
+            const token = localStorage.getItem('token');
+            if (!token) {
+                document.getElementById('user-initial').textContent = '?';
+                document.getElementById('btn-auth-action').textContent = 'サインイン';
+                return;
+            }
+            try {
+                const res = await fetch('/video/api/users/me', { headers: { 'Authorization': `Bearer ${token}` } });
+                if (res.ok) {
+                    currentUser = await res.json();
+                    const name = currentUser.display_name || currentUser.username || 'User';
+                    const avatarBtn = document.getElementById('user-avatar-btn');
+                    const initialEl = document.getElementById('user-initial');
+                    initialEl.textContent = name.charAt(0).toUpperCase();
+                    if (currentUser.icon && avatarBtn) {
+                        const iconUrl = `/video/uploads/users/${currentUser.icon}`;
+                        const probe = new Image();
+                        probe.onload = () => {
+                            avatarBtn.style.backgroundImage = `url('${iconUrl}')`;
+                            initialEl.classList.add('hidden');
+                        };
+                        probe.src = iconUrl;
+                    } else if (avatarBtn) {
+                        avatarBtn.style.backgroundImage = '';
+                        initialEl.classList.remove('hidden');
+                    }
+                    document.getElementById('dropdown-username').textContent = name;
+                    document.getElementById('btn-auth-action').textContent = 'サインアウト';
+
+                    const dChannel = document.getElementById('dropdown-channel-link');
+                    if (dChannel && currentUser) {
+                        dChannel.href = `/video/channel.html?id=${currentUser.id}`;
+                        dChannel.classList.remove('hidden');
+                        dChannel.classList.add('flex');
+                    }
+
+                    const mUserLink = document.getElementById('mobile-bottom-user-link');
+                    if (mUserLink && currentUser) {
+                        mUserLink.href = `/video/channel.html?id=${currentUser.id}`;
+                    }
+
+                    // ログイン済み（管理者・投稿者）の場合のみ Studio・アップロードボタンを表示
+                    if (currentUser && (currentUser.role === 'admin' || currentUser.role === 'uploader')) {
+                        const hStudio = document.getElementById('header-studio-btn');
+                        const hUpload = document.getElementById('header-upload-btn');
+                        const dStudio = document.getElementById('dropdown-studio-link');
+                        const dUpload = document.getElementById('dropdown-upload-link');
+                        const mStudio = document.getElementById('mobile-studio-btn');
+                        if (hStudio) { hStudio.classList.remove('hidden'); hStudio.classList.add('flex'); }
+                        if (hUpload) { hUpload.classList.remove('hidden'); hUpload.classList.add('flex'); }
+                        if (dStudio) { dStudio.classList.remove('hidden'); dStudio.classList.add('flex'); }
+                        if (dUpload) { dUpload.classList.remove('hidden'); dUpload.classList.add('flex'); }
+                        if (mStudio) { mStudio.classList.remove('hidden'); mStudio.classList.add('flex'); }
+                    }
+                } else {
+                    localStorage.removeItem('token');
+                }
+            } catch(e) {}
+        }
+
+        function toggleUserDropdown() {
+            const menu = document.getElementById('user-dropdown');
+            menu.classList.toggle('hidden');
+        }
+
+        document.addEventListener('click', (e) => {
+            const container = document.getElementById('user-menu-container');
+            const menu = document.getElementById('user-dropdown');
+            if (container && !container.contains(e.target)) {
+                menu.classList.add('hidden');
+            }
+        });
+
+        function handleAuthAction() {
+            if (currentUser) {
+                if (typeof scLogout === 'function') return scLogout();
+                localStorage.removeItem('token');
+                window.location.reload();
+            } else {
+                window.location.href = '/video/login.html';
+            }
+        }
+
+        let recommendedList = [];
+        let homePlaylistsCache = [];
+
+        // 高速一括ブートストラップ取得 (6リクエスト→1リクエスト + Gzip + 年齢制限フィルタ)
+        async function fetchContent() {
+            const token = localStorage.getItem('token');
+            const authHeader = token ? { 'Authorization': `Bearer ${token}` } : {};
+            const maxR = typeof getMaxRatingPref === 'function' ? getMaxRatingPref() : 'all';
+            const rSel = document.getElementById('rating-filter-select');
+            if (rSel) rSel.value = maxR;
+            if (typeof attachSearchAutocomplete === 'function') attachSearchAutocomplete('global-search-input');
+
+            const featTrack = document.getElementById('track-featured');
+            if (featTrack && !featTrack.children.length) {
+                featTrack.innerHTML = Array.from({ length: 5 }, () =>
+                    '<div class="shrink-0 w-48 sm:w-64 md:w-72 rounded-lg overflow-hidden bg-[#161f30] animate-pulse"><div class="aspect-video bg-white/5"></div><div class="p-3 space-y-2"><div class="h-3 bg-white/10 rounded w-3/4"></div><div class="h-2.5 bg-white/5 rounded w-1/2"></div></div></div>'
+                ).join('');
+            }
+
+            try {
+                const res = await fetch(`/video/api/home-bootstrap?maxRating=${encodeURIComponent(maxR)}`, { headers: authHeader, credentials: 'same-origin' });
+                if (!res.ok) throw new Error('bootstrap failed');
+                const boot = await res.json();
+                allVideos = boot.videos || [];
+                heroList = boot.featured || [];
+                activeLives = boot.liveStreams || [];
+                if (boot.active_profile && typeof setActiveProfile === 'function') {
+                    setActiveProfile(boot.active_profile);
+                    if (typeof applyActiveProfileBadgeToPage === 'function') applyActiveProfileBadgeToPage(boot.active_profile);
+                }
+                homePlaylistsCache = boot.playlists || [];
+                watchlist = boot.watchlist || [];
+                historyList = boot.history || [];
+                recommendedList = boot.recommended || [];
+
+                const sLives = (boot.upcomingLives || []).map(l => ({ ...l, _isLive: true }));
+                const sVids = (boot.upcomingVideos || []).map(v => ({ ...v, _isLive: false }));
+                upcomingList = [...sLives, ...sVids].sort((a, b) => {
+                    const ta = parseSchedDate(a.scheduled_at)?.getTime() || 0;
+                    const tb = parseSchedDate(b.scheduled_at)?.getTime() || 0;
+                    return ta - tb;
+                });
+
+                initHeroBillboard();
+                renderAllCarousels();
+            } catch (e) {
+                console.error("コンテンツ取得エラー:", e);
+            }
+        }
+
+        // ヒーロービルボード初期化
+        function initHeroBillboard() {
+            const track = document.getElementById('hero-slider-track');
+            const dots = document.getElementById('hero-dots');
+            const items = heroList.length > 0 ? heroList : allVideos.slice(0, 6);
+
+            if (items.length === 0) {
+                track.innerHTML = '<div class="w-full h-full flex items-center justify-center text-gray-500 font-bold">配信中の作品がありません</div>';
+                return;
+            }
+
+            track.innerHTML = items.map((v, idx) => `
+                <div class="hero-item absolute inset-0 transition-opacity duration-1000 ${idx === 0 ? 'opacity-100 z-10' : 'opacity-0 z-0'}">
+                    <img src="/video/stream/${v.id}/${v.thumbnail}" loading="lazy" decoding="async" class="w-full h-full object-cover">
+                    <div class="absolute inset-0 hero-vignette"></div>
+                    <div class="absolute inset-0 flex flex-col justify-end p-6 pb-24 sm:p-12 sm:pb-32 lg:p-20 lg:pb-36 max-w-3xl">
+                        <div class="flex items-center gap-2 mb-3 flex-wrap">
+                            <span class="text-xs bg-white/20 text-white font-bold px-2 py-0.5 rounded backdrop-blur uppercase">${v.category || 'movie'}</span>
+                            <span class="text-xs text-gray-300 border border-white/20 px-1.5 py-0.2 rounded font-bold">${v.rating || 'G'}</span>
+                            ${v.duration ? `<span class="text-xs text-gray-300 font-bold">${formatDuration(v.duration)}</span>` : ''}
+                        </div>
+                        <h1 class="text-3xl sm:text-4xl md:text-5xl lg:text-6xl font-black text-white leading-tight mb-3 line-clamp-2 drop-shadow-md">${escapeHtml(v.title)}</h1>
+                        <p class="text-xs sm:text-sm text-gray-200 line-clamp-3 mb-6 leading-relaxed max-w-2xl drop-shadow">${escapeHtml(v.description || '')}</p>
+                        <div class="flex items-center gap-3">
+                            <a href="/video/watch.html?id=${v.id}" class="bg-[#00a8e1] hover:bg-[#1a98ff] text-white font-black px-6 sm:px-8 py-3.5 rounded-lg flex items-center gap-2.5 text-sm sm:text-base shadow-2xl transition-transform hover:scale-105">
+                                <i class="fas fa-play text-xs"></i> 今すぐ観る
+                            </a>
+                            <button onclick="toggleWatchlist('${v.id}')" class="w-12 h-12 rounded-lg bg-white/10 hover:bg-white/20 text-white flex items-center justify-center text-lg border border-white/20 backdrop-blur transition-colors" title="ウォッチリスト">
+                                <i class="fas ${isInWatchlist(v.id) ? 'fa-check text-[#00a8e1]' : 'fa-plus'}"></i>
+                            </button>
+                            <button onclick="openDetailModal('${v.id}')" class="w-12 h-12 rounded-lg bg-white/10 hover:bg-white/20 text-white flex items-center justify-center text-lg border border-white/10 backdrop-blur transition-colors" title="詳細情報">
+                                <i class="fas fa-info"></i>
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            `).join('');
+
+            dots.innerHTML = items.map((_, idx) => `
+                <button onclick="goHero(${idx})" class="h-dot w-8 h-1 rounded-full bg-white/30 transition-all ${idx === 0 ? 'bg-[#00a8e1] w-12' : ''}"></button>
+            `).join('');
+
+            curHeroIdx = 0;
+            resetHeroTimer();
+        }
+
+        function goHero(idx) {
+            const items = document.querySelectorAll('.hero-item');
+            const dots = document.querySelectorAll('.h-dot');
+            if (items.length === 0) return;
+
+            items.forEach((item, i) => {
+                item.className = i === idx ? 'hero-item absolute inset-0 transition-opacity duration-1000 opacity-100 z-10' : 'hero-item absolute inset-0 transition-opacity duration-1000 opacity-0 z-0';
+            });
+            dots.forEach((dot, i) => {
+                dot.className = i === idx ? 'h-dot w-12 h-1 rounded-full bg-[#00a8e1] transition-all' : 'h-dot w-8 h-1 rounded-full bg-white/30 hover:bg-white transition-all';
+            });
+
+            curHeroIdx = idx;
+            resetHeroTimer();
+        }
+
+        function nextHero() {
+            const items = document.querySelectorAll('.hero-item');
+            if (items.length === 0) return;
+            goHero((curHeroIdx + 1) % items.length);
+        }
+
+        function prevHero() {
+            const items = document.querySelectorAll('.hero-item');
+            if (items.length === 0) return;
+            goHero((curHeroIdx - 1 + items.length) % items.length);
+        }
+
+        function resetHeroTimer() {
+            if (heroInterval) clearInterval(heroInterval);
+            heroInterval = setInterval(nextHero, 6500);
+        }
+
+        // 全カルーセルレンダリング
+        function renderAllCarousels() {
+            // 1. ライブ配信
+            const liveRow = document.getElementById('row-live');
+            if (activeLives.length > 0) {
+                liveRow.classList.remove('hidden');
+                document.getElementById('track-live').innerHTML = activeLives.map(l => createLiveCard(l)).join('');
+            } else {
+                liveRow.classList.add('hidden');
+            }
+
+            // 1.5. 配信・公開予定 (カウントダウン付き)
+            loadOfflineAndCalendarRows();
+            const upRow = document.getElementById('row-upcoming');
+            if (upRow) {
+                if (upcomingList.length > 0) {
+                    upRow.classList.remove('hidden');
+                    document.getElementById('track-upcoming').innerHTML = upcomingList.map(item => createUpcomingCard(item)).join('');
+                    if (!upcomingTickTimer) {
+                        upcomingTickTimer = setInterval(refreshUpcomingBadges, 1000);
+                    }
+                } else {
+                    upRow.classList.add('hidden');
+                }
+            }
+
+            // 2. 続けて観る
+            const histRow = document.getElementById('row-history');
+            if (historyList.length > 0) {
+                histRow.classList.remove('hidden');
+                document.getElementById('track-history').innerHTML = historyList.map(h => createHistoryCard(h)).join('');
+            } else {
+                histRow.classList.add('hidden');
+            }
+
+            // 2.5 あなたへのおすすめ
+            const recRow = document.getElementById('row-recommended');
+            if (recRow && recommendedList.length > 0) {
+                recRow.classList.remove('hidden');
+                document.getElementById('track-recommended').innerHTML = recommendedList.map(v => createCard(v)).join('');
+            } else if (recRow) {
+                recRow.classList.add('hidden');
+            }
+
+            // 3. 注目のタイトル
+            document.getElementById('track-featured').innerHTML = allVideos.slice(0, 15).map(v => createCard(v)).join('');
+
+            // 4. ウォッチリスト
+            const wlRow = document.getElementById('row-watchlist');
+            if (watchlist.length > 0) {
+                wlRow.classList.remove('hidden');
+                document.getElementById('track-watchlist').innerHTML = watchlist.map(v => createCard(v)).join('');
+            } else {
+                wlRow.classList.add('hidden');
+            }
+
+            // 5. 新着タイトル
+            const newSorted = allVideos.slice().sort((a,b) => new Date(b.created_at || 0) - new Date(a.created_at || 0));
+            document.getElementById('track-new').innerHTML = newSorted.slice(0, 15).map(v => createCard(v)).join('');
+
+            // 6. 映画セレクション (映画カテゴリ設定作品のみ)
+            const moviesRow = document.getElementById('row-movies');
+            const movies = allVideos.filter(v => v.category === 'movie');
+            if (movies.length > 0) {
+                moviesRow.classList.remove('hidden');
+                document.getElementById('track-movies').innerHTML = movies.slice(0, 15).map(v => createCard(v)).join('');
+            } else {
+                moviesRow.classList.add('hidden');
+            }
+
+            // 7. アニメ・TVシリーズ (アニメ/シリーズ設定作品のみ)
+            const animeRow = document.getElementById('row-anime');
+            const animes = allVideos.filter(v => v.category === 'anime' || v.category === 'series');
+            if (animes.length > 0) {
+                animeRow.classList.remove('hidden');
+                document.getElementById('track-anime').innerHTML = animes.slice(0, 15).map(v => createCard(v)).join('');
+            } else {
+                animeRow.classList.add('hidden');
+            }
+
+            // 8. 音楽・ライブ (音楽カテゴリ設定作品のみ)
+            const musicRow = document.getElementById('row-music');
+            const musics = allVideos.filter(v => v.category === 'music');
+            if (musics.length > 0) {
+                musicRow.classList.remove('hidden');
+                document.getElementById('track-music').innerHTML = musics.slice(0, 15).map(v => createCard(v)).join('');
+            } else {
+                musicRow.classList.add('hidden');
+            }
+
+            // 9. シリーズ・プレイリスト (公開設定のプレイリストをホーム表示)
+            loadHomePlaylists();
+            updateHomeQuickPillsAndProfileBadge();
+        }
+
+        async function loadHomePlaylists() {
+            try {
+                const plRow = document.getElementById('row-playlists');
+                const track = document.getElementById('track-playlists');
+                if (!plRow || !track) return;
+
+                let playlists = homePlaylistsCache;
+                if (!playlists || playlists.length === 0) {
+                    const res = await fetch('/video/api/playlists');
+                    if (res.ok) playlists = await res.json();
+                }
+                if (playlists && playlists.length > 0) {
+                    plRow.classList.remove('hidden');
+                    track.innerHTML = playlists.map(pl => createPlaylistCard(pl)).join('');
+                } else {
+                    plRow.classList.add('hidden');
+                }
+            } catch(e) {}
+        }
+
+        function buildUploaderAvatar(icon, name, sizeCls = 'w-5 h-5 text-[9px]') {
+            const initial = (name || 'U').charAt(0).toUpperCase();
+            if (icon) {
+                const url = `/video/uploads/users/${encodeURIComponent(icon)}`;
+                return `<span class="relative inline-flex items-center justify-center ${sizeCls} rounded-full bg-[#0ea5e9] text-white font-bold overflow-hidden shrink-0"><img src="${url}" loading="lazy" decoding="async" alt="" class="w-full h-full object-cover" onerror="this.style.display='none';if(this.nextElementSibling)this.nextElementSibling.style.display='flex';"><span class="hidden w-full h-full items-center justify-center">${scEscapeHtml(initial)}</span></span>`;
+            }
+            return `<span class="inline-flex items-center justify-center ${sizeCls} rounded-full bg-[#0ea5e9]/80 text-white font-bold shrink-0">${initial}</span>`;
+        }
+
+        function createPlaylistCard(pl) {
+            const thumbUrl = (pl.first_video_id && pl.first_thumbnail)
+                ? `/video/stream/${pl.first_video_id}/${pl.first_thumbnail}`
+                : '/video/thumb/default.jpg';
+            const playUrl = pl.first_video_id 
+                ? `/video/watch.html?id=${pl.first_video_id}&list=${pl.id}&autoplay=1` 
+                : '#';
+            return `
+                <div class="pv-card group w-48 sm:w-64 md:w-72 lg:w-80 cursor-pointer" onclick="window.location.href='${playUrl}'">
+                    <div class="relative w-full aspect-video bg-[#00050d] rounded-lg overflow-hidden border border-white/10">
+                        <img src="${thumbUrl}" loading="lazy" decoding="async" onerror="this.src='/video/default_thumb.jpg'" class="w-full h-full object-cover">
+                        <div class="absolute top-2 left-2 bg-[#00a8e1] text-black text-[10px] font-black px-2 py-0.5 rounded shadow">
+                            SERIES
+                        </div>
+                        <div class="absolute bottom-1.5 right-1.5 bg-black/85 text-[10px] text-white font-bold px-1.5 py-0.5 rounded flex items-center gap-1.5">
+                            <i class="fas fa-list text-[9px] text-[#00a8e1]"></i> 全 ${pl.video_count || 0} 話
+                        </div>
+                    </div>
+                    <div class="p-3 bg-[#161f30] rounded-b-lg">
+                        <h3 class="text-xs sm:text-sm font-bold text-white truncate mb-1 group-hover:text-[#00a8e1] transition-colors">${escapeHtml(pl.title)}</h3>
+                        <div class="flex items-center justify-between text-[11px] text-gray-400 gap-2">
+                            <span class="flex items-center gap-1.5 min-w-0">${buildUploaderAvatar(pl.uploader_icon, escapeHtml(pl.uploader_name || '公式'))}<span class="truncate">${escapeHtml(pl.uploader_name || '公式')}</span></span>
+                            <span class="text-[10px] text-gray-500 font-mono shrink-0">${(pl.created_at || '').split(' ')[0]}</span>
+                        </div>
+                    </div>
+                </div>
+            `;
+        }
+
+        // カード表示 (16:9比率・軽量WebP + 遅延読込 + XSSエスケープ)
+        function createCard(v) {
+            const inWl = isInWatchlist(v.id);
+            const durText = v.duration && v.duration > 0 ? formatDuration(v.duration) : '';
+            const safeTitle = escapeHtml(v.title);
+            const safeUploader = escapeHtml(v.uploader_name || '公式');
+            return `
+                <div class="pv-card group w-48 sm:w-64 md:w-72 lg:w-80" onclick="window.location.href='/video/watch.html?id=${encodeURIComponent(v.id)}'">
+                    <div class="relative w-full aspect-video bg-[#00050d] rounded-lg overflow-hidden border border-white/5">
+                        <img src="${getCardThumbUrl(v.id)}" loading="lazy" decoding="async" onerror="this.src='/video/stream/${encodeURIComponent(v.id)}/${encodeURIComponent(v.thumbnail || 'thumbnail.jpg')}'" class="w-full h-full object-cover">
+                        ${durText ? `<span class="absolute bottom-1.5 right-1.5 bg-black/80 text-[10px] font-bold px-1.5 py-0.5 rounded">${durText}</span>` : ''}
+                    </div>
+
+                    <div class="p-3 bg-[#161f30] rounded-b-lg">
+                        <h3 class="text-xs sm:text-sm font-bold text-white truncate mb-1 group-hover:text-[#00a8e1] transition-colors">${safeTitle}</h3>
+                        <div class="flex items-center justify-between text-[11px] text-gray-400 gap-2">
+                            <span class="flex items-center gap-1.5 min-w-0">${buildUploaderAvatar(v.uploader_icon, safeUploader)}<span class="truncate">${safeUploader}</span></span>
+                            <span class="shrink-0">${(v.views || 0).toLocaleString()} 回</span>
+                        </div>
+
+                        <!-- ホバー展開アクション -->
+                        <div class="pv-card-hover-info mt-2 pt-2 border-t border-white/10 flex items-center justify-between">
+                            <div class="flex items-center gap-2">
+                                <a href="/video/watch.html?id=${v.id}" onclick="event.stopPropagation()" class="w-8 h-8 rounded-full bg-[#00a8e1] text-white flex items-center justify-center text-xs hover:scale-110 transition-transform">
+                                    <i class="fas fa-play ml-0.5"></i>
+                                </a>
+                                <button onclick="event.stopPropagation(); toggleWatchlist('${v.id}')" class="w-8 h-8 rounded-full bg-white/10 text-white flex items-center justify-center text-xs hover:bg-white/20 transition-colors">
+                                    <i class="fas ${inWl ? 'fa-check text-[#00a8e1]' : 'fa-plus'}"></i>
+                                </button>
+                            </div>
+                            <button onclick="event.stopPropagation(); openDetailModal('${v.id}')" class="w-8 h-8 rounded-full bg-white/10 text-gray-300 flex items-center justify-center text-xs hover:bg-white/20 hover:text-white transition-colors">
+                                <i class="fas fa-chevron-down"></i>
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            `;
+        }
+
+        function parseSchedDate(raw) {
+            if (!raw) return null;
+            const d = new Date(String(raw).trim().replace(' ', 'T'));
+            return isNaN(d.getTime()) ? null : d;
+        }
+
+        function formatUpcomingCountdown(targetDate, kindLabel) {
+            if (!targetDate) return '';
+            const diffMs = targetDate.getTime() - Date.now();
+            if (diffMs <= 0) return 'まもなく開始';
+            const totalSec = Math.floor(diffMs / 1000);
+            const days = Math.floor(totalSec / 86400);
+            const hours = Math.floor((totalSec % 86400) / 3600);
+            const mins = Math.floor((totalSec % 3600) / 60);
+            const secs = totalSec % 60;
+            if (days > 0) return `${days}日${hours}時間後に${kindLabel}`;
+            if (hours > 0) return `${hours}時間${mins}分後に${kindLabel}`;
+            if (mins > 0) return `${mins}分後に${kindLabel}`;
+            return `${secs}秒後に${kindLabel}`;
+        }
+
+        function refreshUpcomingBadges() {
+            document.querySelectorAll('[data-home-sched]').forEach(el => {
+                const ts = parseInt(el.getAttribute('data-home-sched'), 10);
+                const kind = el.getAttribute('data-home-kind') || '予定';
+                if (ts) el.textContent = formatUpcomingCountdown(new Date(ts), kind);
+            });
+        }
+
+        function createUpcomingCard(item) {
+            const d = parseSchedDate(item.scheduled_at);
+            const href = item._isLive
+                ? `/video/watch.html?id=${encodeURIComponent(item.id)}&live=1`
+                : `/video/watch.html?id=${encodeURIComponent(item.id)}`;
+            const thumb = item._isLive
+                ? (item.thumbnail ? `/video/uploads/live/${item.thumbnail}` : (item.uploader_icon ? `/video/uploads/users/${item.uploader_icon}` : '/video/default_thumb.jpg'))
+                : (item.thumbnail ? `/video/stream/${item.id}/${item.thumbnail}` : '/video/default_thumb.jpg');
+            const badge = item._isLive ? 'ライブ予定' : '公開予定';
+            const kind = item._isLive ? '配信予定' : '公開予定';
+            const timeStr = d ? `${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}` : '';
+
+            return `
+                <div class="pv-card group w-48 sm:w-64 md:w-72 lg:w-80" onclick="window.location.href='${href}'">
+                    <div class="relative w-full aspect-video bg-[#0b0d11] rounded-lg overflow-hidden border border-white/15">
+                        <img src="${thumb}" loading="lazy" decoding="async" onerror="this.src='/video/default_thumb.jpg'" class="w-full h-full object-cover opacity-85">
+                        <div class="absolute top-2 left-2 bg-black/80 text-amber-300 border border-amber-400/30 text-[10px] font-bold px-2 py-0.5 rounded">
+                            ${badge}
+                        </div>
+                        <div class="absolute bottom-1.5 right-1.5 bg-[#0ea5e9] text-[10px] text-white font-bold px-2 py-0.5 rounded font-mono" data-home-sched="${d ? d.getTime() : 0}" data-home-kind="${kind}">
+                            ${formatUpcomingCountdown(d, kind)}
+                        </div>
+                    </div>
+                    <div class="p-3 bg-[#171a22] rounded-b-lg">
+                        <h3 class="text-xs sm:text-sm font-bold text-white truncate mb-1 group-hover:text-[#0ea5e9] transition-colors">${scEscapeHtml(item.title || '無題')}</h3>
+                        <div class="text-[11px] text-gray-400 flex items-center justify-between gap-2">
+                            <span class="flex items-center gap-1.5 min-w-0">${buildUploaderAvatar(item.uploader_icon, item.uploader_name || '公式')}<span class="truncate">${scEscapeHtml(item.uploader_name || '公式')}</span></span>
+                            <span class="text-gray-300 font-mono shrink-0">${timeStr}</span>
+                        </div>
+                    </div>
+                </div>
+            `;
+        }
+
+        // ライブ配信カード
+        function createLiveCard(l) {
+            const liveThumb = l.thumbnail 
+                ? `/video/uploads/live/${l.thumbnail}` 
+                : (l.uploader_icon ? `/video/uploads/users/${l.uploader_icon}` : '/video/default_thumb.jpg');
+            return `
+                <div class="pv-card group w-48 sm:w-64 md:w-72 lg:w-80" onclick="window.location.href='/video/watch.html?id=${l.id}&live=1'">
+                    <div class="relative w-full aspect-video bg-[#00050d] rounded-lg overflow-hidden border border-red-500/30">
+                        <img src="${liveThumb}" loading="lazy" decoding="async" onerror="this.src='/video/default_thumb.jpg'" class="w-full h-full object-cover">
+                        <div class="absolute top-2 left-2 bg-red-600 text-white text-[10px] font-black px-2 py-0.5 rounded flex items-center gap-1 uppercase tracking-wider animate-pulse">
+                            <span class="w-1.5 h-1.5 rounded-full bg-white"></span> LIVE
+                        </div>
+                        <div class="absolute bottom-1.5 right-1.5 bg-black/80 text-[10px] text-red-400 font-bold px-1.5 py-0.5 rounded flex items-center gap-1">
+                            <i class="fas fa-users"></i> ${l.viewer_count || 0}
+                        </div>
+                    </div>
+                    <div class="p-3 bg-[#161f30] rounded-b-lg">
+                        <h3 class="text-xs sm:text-sm font-bold text-white truncate mb-1 group-hover:text-red-400 transition-colors">${scEscapeHtml(l.title)}</h3>
+                        <div class="text-[11px] text-gray-400 flex items-center justify-between gap-2">
+                            <span class="flex items-center gap-1.5 min-w-0">${buildUploaderAvatar(l.uploader_icon, l.uploader_name || '公式')}<span class="truncate">${scEscapeHtml(l.uploader_name || '公式')}</span></span>
+                            <span class="text-red-400 font-bold shrink-0">生配信中</span>
+                        </div>
+                    </div>
+                </div>
+            `;
+        }
+
+        // 視聴履歴カード (何分まで見たか / 残り何分か & プログレスバー反映)
+        function createHistoryCard(h) {
+            const pos = Math.round(h.position || 0);
+            const dur = Math.round(h.duration || 0);
+            const posMin = Math.floor(pos / 60);
+            
+            let pct = 0;
+            if (dur > 0) {
+                pct = Math.min(100, Math.max(3, Math.round((pos / dur) * 100)));
+            } else if (pos > 0) {
+                pct = 50;
+            }
+
+            let progressText = `${posMin}分まで視聴`;
+            if (dur > pos) {
+                const remainMin = Math.max(1, Math.ceil((dur - pos) / 60));
+                progressText = `残り ${remainMin}分 (${posMin}分まで視聴)`;
+            }
+
+            const durText = dur > 0 ? formatDuration(dur) : '';
+            const watchHref = h.playlist_id
+                ? `/video/watch.html?id=${h.id}&list=${encodeURIComponent(h.playlist_id)}`
+                : `/video/watch.html?id=${h.id}`;
+            const seriesBadge = h.playlist_title
+                ? `<div class="absolute top-2 left-2 max-w-[85%] bg-black/80 backdrop-blur border border-white/15 text-[10px] font-bold text-cyan-300 px-2 py-0.5 rounded truncate">${escapeHtml(h.playlist_title)} S${h.season_number || 1}</div>`
+                : '';
+            const seasonProg = (h.playlist_id && h.season_total_episodes > 1)
+                ? `<div class="text-[10px] text-gray-400 font-mono">シーズン進捗: ${h.season_watched_episodes || 0}/${h.season_total_episodes}話 視聴済</div>`
+                : '';
+
+            return `
+                <div class="pv-card group w-52 sm:w-64 md:w-72" onclick="window.location.href='${watchHref}'">
+                    <div class="relative w-full aspect-video bg-[#00050d] rounded-lg overflow-hidden border border-white/5">
+                        <img src="${getCardThumbUrl(h.id)}" loading="lazy" decoding="async" onerror="this.src='/video/stream/${encodeURIComponent(h.id)}/${encodeURIComponent(h.thumbnail || 'thumbnail.jpg')}'" class="w-full h-full object-cover">
+                        ${seriesBadge}
+                        ${durText ? `<span class="absolute bottom-2 right-2 bg-black/80 text-[10px] font-bold px-1.5 py-0.5 rounded">${durText}</span>` : ''}
+                        <!-- プログレスバー -->
+                        <div class="absolute bottom-0 left-0 right-0 h-1.5 bg-black/60">
+                            <div class="h-full bg-[#00a8e1] transition-all" style="width: ${pct}%"></div>
+                        </div>
+                    </div>
+                    <div class="p-3 bg-[#161f30] rounded-b-lg space-y-1">
+                        <h3 class="text-xs sm:text-sm font-bold text-white truncate mb-1">${escapeHtml(h.title)}</h3>
+                        <div class="text-[11px] text-[#00a8e1] font-bold flex items-center justify-between">
+                            <span>${h.is_completed ? '視聴完了・続きから' : progressText}</span>
+                            <span class="text-gray-400 font-mono text-[10px]">${pct}%</span>
+                        </div>
+                        ${seasonProg}
+                    </div>
+                </div>
+            `;
+        }
+
+        // カルーセル横スクロール制御
+        function scrollRow(trackId, dir) {
+            const track = document.getElementById(trackId);
+            if (!track) return;
+            const scrollAmt = track.clientWidth * 0.75 * dir;
+            track.scrollBy({ left: scrollAmt, behavior: 'smooth' });
+        }
+
+        // 詳細モーダル表示
+        function openDetailModal(vId) {
+            const v = allVideos.find(x => x.id === vId);
+            if (!v) return;
+
+            const inWl = isInWatchlist(v.id);
+            const content = document.getElementById('modal-content');
+            content.innerHTML = `
+                <div class="relative w-full aspect-video bg-black">
+                    <img src="/video/stream/${v.id}/${v.thumbnail}" loading="lazy" decoding="async" class="w-full h-full object-cover">
+                    <div class="absolute inset-0 bg-gradient-to-t from-[#161f30] via-transparent to-transparent"></div>
+                    <div class="absolute bottom-6 left-6 right-6 flex items-center justify-between">
+                        <div class="flex items-center gap-3">
+                            <a href="/video/watch.html?id=${v.id}" class="bg-[#00a8e1] hover:bg-[#1a98ff] text-white font-black px-6 py-2.5 rounded-lg flex items-center gap-2 text-sm shadow-xl transition-transform hover:scale-105">
+                                <i class="fas fa-play text-xs"></i> 今すぐ観る
+                            </a>
+                            <button onclick="toggleWatchlist('${v.id}')" class="w-10 h-10 rounded-lg bg-white/20 hover:bg-white/30 text-white flex items-center justify-center text-sm backdrop-blur">
+                                <i class="fas ${inWl ? 'fa-check text-[#00a8e1]' : 'fa-plus'}"></i>
+                            </button>
+                        </div>
+                    </div>
+                </div>
+                <div class="p-6 space-y-4">
+                    <div>
+                        <div class="flex items-center gap-2 text-xs text-gray-300 mb-2">
+                            <span class="border border-white/20 px-1 rounded">${v.rating || 'G'}</span>
+                            ${v.duration ? `<span>${formatDuration(v.duration)}</span>` : ''}
+                            <span class="text-gray-400">公開: ${(v.created_at || '').split(' ')[0]}</span>
+                        </div>
+                        <h2 class="text-2xl font-black text-white mb-2">${scEscapeHtml(v.title)}</h2>
+                        <p class="text-xs sm:text-sm text-gray-300 leading-relaxed">${scEscapeHtml(v.description || '説明文はありません。')}</p>
+                    </div>
+                    <div class="pt-4 border-t border-white/10 text-xs text-gray-400 flex items-center justify-between">
+                        <span>配信者: <strong class="text-white">${scEscapeHtml(v.uploader_name || '公式')}</strong></span>
+                        <span>総再生回数: <strong class="text-white">${(v.views || 0).toLocaleString()} 回</strong></span>
+                    </div>
+                </div>
+            `;
+
+            const modal = document.getElementById('detail-modal');
+            const card = document.getElementById('detail-modal-card');
+            modal.classList.remove('hidden');
+            modal.classList.add('flex');
+            setTimeout(() => card.classList.remove('scale-95'), 10);
+        }
+
+        function closeDetailModal() {
+            const modal = document.getElementById('detail-modal');
+            const card = document.getElementById('detail-modal-card');
+            card.classList.add('scale-95');
+            setTimeout(() => {
+                modal.classList.add('hidden');
+                modal.classList.remove('flex');
+            }, 200);
+        }
+
+        // ウォッチリスト切り替え
+        async function toggleWatchlist(vId) {
+            if (!currentUser) { window.location.href = '/video/login.html'; return; }
+            const token = localStorage.getItem('token');
+            const res = await fetch(`/video/api/watchlist/${vId}`, { method: 'POST', headers: { 'Authorization': `Bearer ${token}` } });
+            const d = await res.json();
+            if (d.inWatchlist) {
+                if (!watchlist.find(x => x.id === vId)) {
+                    const found = allVideos.find(x => x.id === vId);
+                    if (found) watchlist.push(found);
+                }
+            } else {
+                watchlist = watchlist.filter(x => x.id !== vId);
+            }
+            renderAllCarousels();
+        }
+
+        function isInWatchlist(vId) {
+            return watchlist.some(x => x.id === vId);
+        }
+
+        // 検索機能
+        function setupSearch() {
+            const input = document.getElementById('global-search-input');
+            const box = document.getElementById('search-dropdown');
+            let timer = null;
+
+            input.addEventListener('input', () => {
+                clearTimeout(timer);
+                const q = input.value.trim().toLowerCase();
+                if (!q) { box.classList.add('hidden'); return; }
+
+                timer = setTimeout(() => {
+                    const results = allVideos.filter(v => 
+                        (v.title && v.title.toLowerCase().includes(q)) || 
+                        (v.description && v.description.toLowerCase().includes(q)) ||
+                        (v.category && v.category.toLowerCase().includes(q))
+                    ).slice(0, 8);
+
+                    if (results.length === 0) {
+                        box.innerHTML = '<div class="p-3 text-xs text-gray-400 text-center">一致する作品が見つかりません</div>';
+                    } else {
+                        box.innerHTML = results.map(r => `
+                            <a href="/video/watch.html?id=${r.id}" class="flex items-center gap-3 p-2 hover:bg-white/10 rounded-lg transition-colors">
+                                <img src="/video/stream/${r.id}/${r.thumbnail}" loading="lazy" decoding="async" class="w-14 h-9 object-cover rounded bg-black flex-shrink-0">
+                                <div class="min-w-0 flex-1">
+                                    <h4 class="text-xs font-bold text-white truncate">${scEscapeHtml(r.title)}</h4>
+                                    <p class="text-[10px] text-gray-400">${r.category || 'movie'} · ${formatDuration(r.duration)}</p>
+                                </div>
+                            </a>
+                        `).join('');
+                    }
+                    box.classList.remove('hidden');
+                }, 200);
+            });
+
+            input.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter') {
+                    const q = input.value.trim();
+                    if (q) window.location.href = `/video/search.html?q=${encodeURIComponent(q)}`;
+                }
+            });
+
+            document.addEventListener('click', (e) => {
+                if (!input.contains(e.target) && !box.contains(e.target)) {
+                    box.classList.add('hidden');
+                }
+            });
+        }
+
+        // スクロールでヘッダー背景をソリッドに変化
+        function setupHeaderScroll() {
+            const header = document.getElementById('main-header');
+            window.addEventListener('scroll', () => {
+                if (window.scrollY > 50) {
+                    header.classList.add('bg-[#00050d]', 'shadow-2xl');
+                    header.classList.remove('bg-gradient-to-b');
+                } else {
+                    header.classList.remove('bg-[#00050d]', 'shadow-2xl');
+                    header.classList.add('bg-gradient-to-b');
+                }
+            });
+        }
+
+        function formatDuration(sec) {
+            const s = Math.round(sec || 0);
+            if (s <= 0) return '';
+            const m = Math.floor(s / 60);
+            const h = Math.floor(m / 60);
+            const remainM = m % 60;
+            if (h > 0) return `${h}時間${remainM}分`;
+            return `${m}分`;
+        }
+
+        function scrollToHomeSection(secId) {
+            const el = document.getElementById(secId);
+            if (!el || el.classList.contains('hidden')) return;
+            const y = el.getBoundingClientRect().top + window.scrollY - 96;
+            window.scrollTo({ top: Math.max(0, y), behavior: 'smooth' });
+        }
+
+        function updateHomeQuickPillsAndProfileBadge() {
+            const togglePill = (pillId, rowId) => {
+                const p = document.getElementById(pillId);
+                const r = document.getElementById(rowId);
+                if (p && r) p.classList.toggle('hidden', r.classList.contains('hidden'));
+            };
+            togglePill('qpill-movies', 'row-movies');
+            togglePill('qpill-anime', 'row-anime');
+            togglePill('qpill-music', 'row-music');
+
+            if (typeof applyActiveProfileBadgeToPage === 'function') applyActiveProfileBadgeToPage();
+        }
+
+        async function loadOfflineAndCalendarRows() {
+            updateHomeQuickPillsAndProfileBadge();
+            const profBadge = document.getElementById('dropdown-active-profile-name');
+            if (profBadge && typeof getActiveProfile === 'function') {
+                const p = getActiveProfile();
+                if (p && p.name) profBadge.textContent = p.name;
+            }
+            // 放送・配信スケジュールカレンダー
+            try {
+                const res = await fetch('/video/api/calendar/schedule');
+                if (!res.ok) return;
+                const cal = await res.json();
+                const items = [];
+                (cal.airingSeries || []).forEach(a => items.push({
+                    timeMs: a.airingAtMs,
+                    badge: `第${a.episode}話 放送予定`,
+                    title: a.title,
+                    sub: a.studio || (a.autoSyncHours ? '自動同期ON' : 'シリーズ'),
+                    href: `/video/playlist.html?id=${encodeURIComponent(a.playlistId)}`,
+                    color: 'border-sky-500/30 text-sky-300'
+                }));
+                (cal.scheduledLives || []).forEach(l => items.push({
+                    timeMs: new Date(String(l.scheduled_at).replace(' ', 'T')).getTime(),
+                    badge: 'LIVE 配信予定',
+                    title: l.title,
+                    sub: l.scheduled_at,
+                    href: `/video/watch.html?live=${encodeURIComponent(l.id)}`,
+                    color: 'border-red-500/30 text-red-300'
+                }));
+                (cal.scheduledVideos || []).forEach(v => items.push({
+                    timeMs: new Date(String(v.scheduled_at).replace(' ', 'T')).getTime(),
+                    badge: 'プレミア公開',
+                    title: v.title,
+                    sub: v.scheduled_at,
+                    href: `/video/watch.html?id=${encodeURIComponent(v.id)}`,
+                    color: 'border-amber-500/30 text-amber-300'
+                }));
+                items.sort((a, b) => a.timeMs - b.timeMs);
+                const row = document.getElementById('row-calendar');
+                const track = document.getElementById('track-calendar');
+                if (row && track && items.length > 0) {
+                    row.classList.remove('hidden');
+                    track.innerHTML = items.slice(0, 8).map(it => {
+                        const dt = isNaN(it.timeMs) ? '' : new Date(it.timeMs).toLocaleString('ja-JP', { month: 'numeric', day: 'numeric', weekday: 'short', hour: '2-digit', minute: '2-digit' });
+                        return `
+                            <a href="${it.href}" class="bg-[#121927]/90 hover:bg-[#192338] border ${it.color.split(' ')[0]} rounded-xl p-3.5 transition-all flex flex-col gap-1.5 shadow-lg">
+                                <div class="flex items-center justify-between text-[10px] font-bold">
+                                    <span class="${it.color.split(' ')[1]}">${scEscapeHtml(it.badge)}</span>
+                                    <span class="text-gray-400 font-mono">${scEscapeHtml(dt)}</span>
+                                </div>
+                                <div class="text-xs sm:text-sm font-bold text-white truncate">${scEscapeHtml(it.title)}</div>
+                                <div class="text-[10px] text-gray-400 truncate">${scEscapeHtml(it.sub)}</div>
+                            </a>
+                        `;
+                    }).join('');
+                } else if (row) {
+                    row.classList.add('hidden');
+                }
+            } catch (e) {}
+        }
+    </script>
+    <script>
+        if ('serviceWorker' in navigator) {
+            window.addEventListener('load', () => {
+                navigator.serviceWorker.register('/video/sw.js').catch(() => {});
+            });
+        }
+    </script>
+</body>
+</html>

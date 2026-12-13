@@ -1,0 +1,1001 @@
+<!DOCTYPE html>
+<html lang="ja" class="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>動画投稿 - StreamCast</title>
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22 fill=%22%2300a8e1%22>▶</text></svg>">
+    
+    <link rel="preconnect" href="https://cdn.tailwindcss.com" crossorigin>
+    <link rel="preconnect" href="https://cdnjs.cloudflare.com" crossorigin>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="/video/ui-dialog.js"></script>
+    <script src="/video/common.js"></script>
+    <script>
+        tailwind.config = {
+            darkMode: 'class',
+            theme: {
+                extend: {
+                    colors: {
+                        prime: {
+                            blue: '#00a8e1',
+                            blueHover: '#1a98ff',
+                            dark: '#0f172a',
+                            darker: '#090d16',
+                            card: '#161f30'
+                        }
+                    }
+                }
+            }
+        }
+    </script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@300;400;500;700;900&display=swap');
+        body {
+            font-family: 'Noto Sans JP', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            background-color: #090d16;
+            color: #ffffff;
+        }
+        .custom-scroll::-webkit-scrollbar { width: 6px; height: 6px; }
+        .custom-scroll::-webkit-scrollbar-thumb { background: #334155; border-radius: 4px; }
+        .custom-scroll::-webkit-scrollbar-thumb:hover { background: #00a8e1; }
+    </style>
+</head>
+<body class="bg-[#090d16] text-white min-h-screen flex flex-col pb-28 md:pb-8">
+
+    <!-- ヘッダー -->
+    <header class="h-16 flex justify-between items-center px-4 md:px-6 bg-[#161f30] border-b border-white/10 z-20 flex-shrink-0 sticky top-0">
+        <div class="flex items-center gap-4">
+            <a href="/video/manage.html" class="w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-gray-300 hover:text-white transition-colors" title="Studioに戻る">
+                <i class="fas fa-arrow-left"></i>
+            </a>
+            <div class="flex items-center gap-2">
+                <a href="/video/" class="text-lg font-black tracking-tight text-white flex items-center">
+                    <i class="fas fa-play-circle text-[#00a8e1] mr-1.5"></i><span>Stream</span><span class="text-[#00a8e1]">Cast</span>
+                </a>
+                <span class="text-xs text-gray-400">動画投稿</span>
+            </div>
+        </div>
+    </header>
+
+    <div class="flex-1 p-3 sm:p-6 md:p-8 flex justify-center w-full">
+        <div class="w-full max-w-5xl bg-[#161f30] border border-white/10 rounded-2xl shadow-2xl p-4 sm:p-6 md:p-10 flex flex-col gap-6 md:gap-8">
+            
+            <div class="flex flex-col md:flex-row gap-8">
+                
+                <!-- 左ペイン: 基本情報 -->
+                <div class="flex-1 space-y-5">
+                    <h2 class="text-base font-bold text-white flex items-center gap-2 border-b border-white/10 pb-3">
+                        基本情報
+                    </h2>
+
+                    <div>
+                        <label class="block text-xs font-bold text-gray-300 mb-1">タイトル <span class="text-red-400">*</span></label>
+                        <input id="title" type="text" placeholder="タイトルを入力（空欄時はファイル名を使用）" class="w-full bg-black/40 border border-white/10 p-3 rounded-lg text-sm text-white focus:outline-none focus:border-[#00a8e1]">
+                    </div>
+
+                    <div>
+                        <label class="block text-xs font-bold text-gray-300 mb-1">説明文</label>
+                        <textarea id="description" placeholder="動画の概要やメモを入力" rows="3" class="w-full bg-black/40 border border-white/10 p-3 rounded-lg text-sm text-white focus:outline-none focus:border-[#00a8e1] resize-none"></textarea>
+                    </div>
+
+                    <div>
+                        <label class="block text-xs font-bold text-gray-300 mb-1">タグ</label>
+                        <input id="tags" type="text" placeholder="カンマ区切り (例: アニメ, 音楽, ライブ)" class="w-full bg-black/40 border border-white/10 p-2.5 rounded-lg text-xs text-white focus:outline-none focus:border-[#00a8e1]">
+                    </div>
+
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        <div>
+                            <label class="block text-xs font-bold text-gray-300 mb-1">カテゴリ</label>
+                            <select id="category" class="w-full bg-black/40 border border-white/10 p-2.5 rounded-lg text-xs text-white focus:outline-none focus:border-[#00a8e1]">
+                                <option value="movie">映画</option>
+                                <option value="series">シリーズ・アニメ</option>
+                                <option value="entertainment">バラエティ</option>
+                                <option value="music">音楽・ライブ</option>
+                                <option value="documentary">ドキュメンタリー</option>
+                                <option value="gaming">ゲーム</option>
+                            </select>
+                        </div>
+
+                        <div>
+                            <label class="block text-xs font-bold text-gray-300 mb-1">視聴制限</label>
+                            <select id="rating" class="w-full bg-black/40 border border-white/10 p-2.5 rounded-lg text-xs text-white focus:outline-none focus:border-[#00a8e1]">
+                                <option value="G">全年齢 (G)</option>
+                                <option value="PG-12">12歳以上推奨 (PG-12)</option>
+                                <option value="R15+">R15+</option>
+                                <option value="R18+">R18+</option>
+                            </select>
+                        </div>
+                    </div>
+
+                    <div>
+                        <label class="block text-xs font-bold text-gray-300 mb-1">公開範囲</label>
+                        <select id="visibility" onchange="toggleVis()" class="w-full bg-black/40 border border-white/10 p-2.5 rounded-lg text-xs text-white focus:outline-none focus:border-[#00a8e1]">
+                            <option value="public">公開</option>
+                            <option value="scheduled">予約公開</option>
+                            <option value="shared">限定公開（URLを知っている人のみ）</option>
+                            <option value="specific">指定ユーザーのみ</option>
+                            <option value="password">パスワード保護</option>
+                            <option value="private">非公開（自分のみ）</option>
+                        </select>
+                    </div>
+
+                    <!-- 特定ユーザー限定共有ピッカー -->
+                    <div id="specific_container" class="hidden bg-white/[0.03] border border-white/15 p-3 rounded-lg space-y-2">
+                        <label class="block text-xs font-bold text-gray-200"><i class="fas fa-user-lock mr-1 text-gray-400"></i> 共有ユーザー</label>
+                        <div id="upload-allowed-chips" class="flex flex-wrap gap-1.5"></div>
+                        <input type="text" id="upload-user-search" oninput="searchUploadUsers(this.value)" placeholder="ユーザー名・表示名で検索..." class="w-full bg-black/50 border border-white/15 rounded-lg p-2 text-xs text-white focus:outline-none focus:border-[#00a8e1]">
+                        <div id="upload-user-results" class="hidden max-h-32 overflow-y-auto bg-[#0b0d11] border border-white/10 rounded-lg divide-y divide-white/10"></div>
+                    </div>
+
+                    <!-- チャプター登録 -->
+                    <div class="bg-black/30 border border-white/10 rounded-lg p-3 space-y-2">
+                        <div class="flex items-center justify-between">
+                            <label class="text-xs font-bold text-gray-200">チャプター（任意）</label>
+                            <button type="button" onclick="addUploadChapterRow()" class="bg-white/10 hover:bg-white/15 text-gray-200 border border-white/10 px-2.5 py-1 rounded-md text-[11px] font-semibold">
+                                + 追加
+                            </button>
+                        </div>
+                        <div id="upload-chapters-list" class="space-y-1.5"></div>
+                    </div>
+
+                    <!-- 管理者専用: 変換方式 -->
+                    <div id="admin-transcode-mode-box" class="hidden bg-black/30 border border-white/10 rounded-lg p-3 space-y-1.5">
+                        <label class="block text-xs font-bold text-gray-200">変換方式（管理者設定）</label>
+                        <select id="transcode_mode" class="w-full bg-black/50 border border-white/15 p-2 rounded-lg text-xs text-white focus:outline-none focus:border-[#00a8e1]">
+                            <option value="">既定の設定を使用</option>
+                            <option value="pre">事前変換（全画質を先に生成）</option>
+                            <option value="ondemand">オンデマンド変換（視聴時に変換）</option>
+                        </select>
+                    </div>
+
+                    <!-- 予約公開日時ピッカー -->
+                    <div id="scheduled_container" class="hidden">
+                        <label class="block text-xs font-bold text-[#ff9900] mb-1">公開予定日時 (カレンダーから指定)</label>
+                        <input id="scheduled_at" type="datetime-local" class="w-full bg-black/40 border border-[#ff9900]/40 p-2.5 rounded-lg text-xs text-white focus:outline-none focus:border-[#ff9900]">
+                    </div>
+
+                    <!-- パスワード入力エリア -->
+                    <div id="password_container" class="hidden space-y-2">
+                        <label class="block text-xs font-bold text-[#00a8e1] mb-1">パスワード</label>
+                        <input id="video_pwd" type="text" placeholder="視聴用パスワード" class="w-full bg-black/40 border border-[#00a8e1]/40 p-2.5 rounded-lg text-xs text-white focus:outline-none">
+                        <label class="flex items-center gap-2 text-xs text-gray-300">
+                            <input type="checkbox" id="show_on_home" class="rounded text-[#00a8e1] focus:ring-0 bg-black/40 border-white/20">
+                            ホームや検索結果に表示する (サムネイルは表示、再生時にパスワード要求)
+                        </label>
+                    </div>
+
+                    
+                </div>
+
+                <!-- 右ペイン: 動画ソース -->
+                <div class="flex-1 flex flex-col justify-between space-y-5">
+                    <div>
+                        <h2 class="text-base font-bold text-white flex items-center gap-2 border-b border-white/10 pb-3 mb-4">
+                            動画ファイル / URL
+                        </h2>
+
+                        <div class="flex border-b border-white/10 mb-6 gap-6 text-sm font-bold">
+                            <button id="tab-file" onclick="setMediaTab('file')" class="pb-2 border-b-2 border-[#00a8e1] text-[#00a8e1] transition-colors">ファイル</button>
+                            <button id="tab-yt" onclick="setMediaTab('yt')" class="pb-2 text-gray-400 hover:text-white transition-colors">Webから取得</button>
+                        </div>
+
+                        <!-- ファイルアップロードドロップゾーン -->
+                        <div id="panel-file" class="space-y-4">
+                            <div id="dropzone" onclick="document.getElementById('videoFile').click()" class="border-2 border-dashed border-white/15 hover:border-[#00a8e1] rounded-xl p-8 flex flex-col items-center justify-center cursor-pointer bg-black/20 hover:bg-black/35 transition-colors text-center">
+                                <i class="fas fa-cloud-upload-alt text-4xl text-gray-500 mb-3"></i>
+                                <p class="text-sm font-bold text-gray-200">動画ファイルをドロップ</p>
+                                <p class="text-xs text-gray-500 mt-1">またはクリックして選択 (MP4, MOV, MKV, WebM)</p>
+                                <input type="file" id="videoFile" accept="video/*" class="hidden" onchange="handleFileSelect(event)">
+                            </div>
+                            <div id="file-info" class="hidden p-3 bg-black/40 border border-white/10 rounded-lg flex items-center justify-between text-xs">
+                                <span id="file-name" class="font-bold text-white truncate max-w-xs">--</span>
+                                <span id="file-size" class="text-gray-400 font-mono">-- MB</span>
+                            </div>
+                        </div>
+
+                        <!-- Web動画ダウンロード -->
+                        <div id="panel-yt" class="hidden space-y-4">
+                            <div>
+                                <label class="block text-xs font-bold text-gray-300 mb-1">動画 / プレイリスト / チャンネル URL</label>
+                                <div class="flex gap-2">
+                                    <input id="yt_url" type="text" oninput="onYtUrlInput()" placeholder="動画URL, YouTubeチャンネル(@...), 再生リスト, ABEMAシリーズ等" class="flex-1 bg-black/40 border border-white/10 p-3 rounded-lg text-sm text-white focus:outline-none focus:border-[#00a8e1]">
+                                    <button type="button" onclick="detectWebStream()" id="btn-detect-stream" class="bg-white/10 hover:bg-white/15 text-gray-200 border border-white/15 px-3 rounded-lg text-xs font-bold whitespace-nowrap">
+                                        URL解析
+                                    </button>
+                                </div>
+                                <div id="detect-stream-result" class="hidden mt-2 p-2.5 rounded-lg bg-black/40 border border-white/10 text-[11px] space-y-1.5"></div>
+                                <p class="text-[11px] text-gray-500 mt-1.5">
+                                    主な対応: YouTube (単体/プレイリスト/チャンネル) / TVer / ABEMA / ニコニコ動画 / X / Vimeo / 直リンク
+                                </p>
+                            </div>
+
+                            <!-- 取得範囲切替 (単体 / プレイリスト・チャンネル一括) -->
+                            <div class="bg-black/30 border border-white/10 rounded-xl p-3.5 space-y-3">
+                                <div class="flex items-center justify-between flex-wrap gap-2">
+                                    <span class="text-xs font-bold text-gray-200">取得モード (yt-dlp)</span>
+                                    <div class="flex items-center gap-2 text-xs">
+                                        <label class="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-black/40 border border-white/10 cursor-pointer">
+                                            <input type="radio" name="yt_download_mode" value="single" checked onchange="setYtDownloadMode('single', true)">
+                                            <span>単体動画 (1本)</span>
+                                        </label>
+                                        <label class="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-black/40 border border-white/10 cursor-pointer">
+                                            <input type="radio" name="yt_download_mode" value="batch" onchange="setYtDownloadMode('batch', true)">
+                                            <span class="text-[#0ea5e9] font-semibold">チャンネル / プレイリスト一括</span>
+                                        </label>
+                                    </div>
+                                </div>
+
+                                <div id="batch-options-box" class="hidden pt-2 border-t border-white/10 space-y-3 text-xs">
+                                    <p class="text-[11px] text-[#0ea5e9]">
+                                        <i class="fas fa-magic mr-1"></i> チャンネル・再生リスト・ABEMA作品URL (<code class="font-mono">abema.tv/video/title/...</code>) から全シーズン＆全話を自動取得し、プレイリストへ自動登録します。
+                                    </p>
+                                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                        <div>
+                                            <label class="block text-[11px] font-bold text-gray-300 mb-1">追加先プレイリスト</label>
+                                            <select id="batch_target_playlist" onchange="toggleBatchPlaylistNameInput()" class="w-full bg-black/50 border border-white/15 rounded-lg p-2 text-xs text-white focus:outline-none focus:border-[#0ea5e9]">
+                                                <option value="">✨ 新規プレイリストを自動作成</option>
+                                            </select>
+                                        </div>
+                                        <div id="batch-new-pl-name-wrap">
+                                            <label class="block text-[11px] font-bold text-gray-300 mb-1">自動作成するプレイリスト名（任意）</label>
+                                            <input id="batch_playlist_title" type="text" placeholder="空欄ならチャンネル・再生リスト名を自動使用" class="w-full bg-black/50 border border-white/15 rounded-lg p-2 text-xs text-white focus:outline-none focus:border-[#0ea5e9]">
+                                        </div>
+                                    </div>
+                                    <div class="grid grid-cols-2 gap-3">
+                                        <div>
+                                            <label class="block text-[11px] font-bold text-gray-300 mb-1">追加先シーズン番号</label>
+                                            <input id="batch_season_number" type="number" min="1" max="99" value="1" class="w-full bg-black/50 border border-white/15 rounded-lg p-2 text-xs text-white font-mono focus:outline-none focus:border-[#0ea5e9]">
+                                        </div>
+                                        <div>
+                                            <label class="block text-[11px] font-bold text-gray-300 mb-1">最大取得本数 (1〜300)</label>
+                                            <input id="batch_max_items" type="number" min="1" max="300" value="200" class="w-full bg-black/50 border border-white/15 rounded-lg p-2 text-xs text-white font-mono focus:outline-none focus:border-[#0ea5e9]">
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                <div>
+                                    <label class="block text-xs font-bold text-gray-300 mb-1">取得画質</label>
+                                    <select id="yt_quality" class="w-full bg-black/40 border border-white/10 p-2.5 rounded-lg text-xs text-white focus:outline-none focus:border-[#00a8e1]">
+                                        <option value="best" selected>最高画質・最高音質</option>
+                                        <option value="2160">最大 2160p (4K)</option>
+                                        <option value="1440">最大 1440p</option>
+                                        <option value="1080">最大 1080p</option>
+                                        <option value="720">最大 720p</option>
+                                        <option value="480">最大 480p</option>
+                                        <option value="360">最大 360p</option>
+                                    </select>
+                                </div>
+                                <div>
+                                    <label class="block text-xs font-bold text-gray-300 mb-1">Referer URL（任意）</label>
+                                    <input id="yt_referer" type="text" placeholder="https://example.com/" class="w-full bg-black/40 border border-white/10 p-2.5 rounded-lg text-xs text-white focus:outline-none focus:border-[#00a8e1]">
+                                </div>
+                            </div>
+                            <div id="cookie-admin-box" class="hidden pt-3 border-t border-white/10">
+                                <button type="button" onclick="toggleCookiePanel()" class="text-xs font-semibold text-gray-300 hover:text-white flex items-center gap-1.5">
+                                    <i class="fas fa-cookie-bite text-gray-400"></i> サイト認証 Cookie 管理（管理者）
+                                    <i id="cookie-chevron" class="fas fa-chevron-down text-[9px] text-gray-500"></i>
+                                </button>
+                                <div id="cookie-panel-body" class="hidden mt-2.5 p-3 rounded-lg bg-black/45 border border-white/10 space-y-2.5">
+                                    <p class="text-[11px] text-gray-400">Netscape (.txt) / JSON 形式対応</p>
+                                    <div id="cookie-list" class="text-[11px] text-gray-300 space-y-1.5">読み込み中...</div>
+                                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                                        <input id="cookie_name" type="text" placeholder="保存名 (例: cookies.txt)" class="bg-black/60 border border-white/15 rounded px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-[#00a8e1]">
+                                        <input id="cookie_file_input" type="file" accept=".txt,.json,text/plain,application/json" onchange="loadCookieFileToTextarea(this)" class="sm:col-span-2 text-[11px] text-gray-400 file:mr-2 file:py-1 file:px-2.5 file:rounded file:border-0 file:bg-white/10 file:text-gray-200 hover:file:bg-white/20 cursor-pointer">
+                                    </div>
+                                    <textarea id="cookie_content" rows="3" placeholder="# Netscape HTTP Cookie File... または JSON" class="w-full bg-black/60 border border-white/15 rounded p-2 text-[11px] font-mono text-gray-200 focus:outline-none focus:border-[#00a8e1]"></textarea>
+                                    <button type="button" id="btn-save-cookie" onclick="saveSiteCookie()" class="bg-[#0ea5e9] hover:bg-[#0284c7] text-white text-xs font-semibold px-3.5 py-1.5 rounded-lg transition-colors">Cookieを保存</button>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- プログレスバー & 送信ボタン -->
+                    <div class="space-y-3 pt-6 border-t border-white/10 hidden md:block">
+                        <div id="upload-progress-container" class="hidden space-y-1">
+                            <div class="flex justify-between text-xs text-gray-400">
+                                <span>アップロード中...</span>
+                                <span id="upload-pct">0%</span>
+                            </div>
+                            <div class="w-full h-2 bg-black/50 rounded-full overflow-hidden">
+                                <div id="upload-progress-bar" class="h-full bg-[#00a8e1] transition-all" style="width: 0%"></div>
+                            </div>
+                        </div>
+
+                        <button id="btn-submit" onclick="submitVideo()" class="w-full bg-[#0ea5e9] hover:bg-[#0284c7] text-white font-bold py-3 rounded-lg text-sm transition-colors flex items-center justify-center gap-2">
+                            <i class="fas fa-upload"></i>
+                            <span>投稿する</span>
+                        </button>
+                    </div>
+
+                </div>
+
+            </div>
+
+        </div>
+    </div>
+
+    <!-- モバイル専用: 画面下部に常時固定されるアップロードボタン (絶対に隠れない) -->
+    <div class="md:hidden fixed bottom-0 left-0 right-0 bg-[#161f30]/95 backdrop-blur-xl border-t border-white/15 p-3.5 z-50 shadow-[0_-10px_25px_rgba(0,0,0,0.5)] space-y-2">
+        <div id="upload-progress-container-m" class="hidden space-y-1">
+            <div class="flex justify-between text-[11px] text-gray-300">
+                <span class="font-bold">アップロード中...</span>
+                <span id="upload-pct-m" class="font-mono text-[#00a8e1]">0%</span>
+            </div>
+            <div class="w-full h-2 bg-black/60 rounded-full overflow-hidden border border-white/10">
+                <div id="upload-progress-bar-m" class="h-full bg-[#00a8e1] transition-all" style="width: 0%"></div>
+            </div>
+        </div>
+        <button id="btn-submit-m" onclick="submitVideo()" class="w-full bg-[#00a8e1] active:bg-[#1a98ff] text-white font-black py-3.5 rounded-xl text-sm shadow-xl flex items-center justify-center gap-2 transition-transform active:scale-[0.98]">
+            <i class="fas fa-cloud-upload-alt text-base"></i>
+            <span id="btn-submit-m-text">動画を登録してトランスコード開始</span>
+        </button>
+    </div>
+
+    <script>
+        let currentSource = 'file';
+        let selectedFile = null;
+        let currentUploadUser = null;
+        let uploadAllowedUsers = [];
+        let uploadUserTimer = null;
+
+        document.addEventListener('DOMContentLoaded', async () => {
+            const token = localStorage.getItem('token');
+            if (!token) {
+                window.location.replace('/video/login.html?redirect=' + encodeURIComponent(window.location.pathname));
+                return;
+            }
+            try {
+                const meRes = await fetch('/video/api/users/me', { headers: { 'Authorization': `Bearer ${token}` } });
+                if (!meRes.ok) {
+                    localStorage.removeItem('token');
+                    window.location.replace('/video/login.html?redirect=' + encodeURIComponent(window.location.pathname));
+                    return;
+                }
+                currentUploadUser = await meRes.json();
+                if (currentUploadUser.role === 'admin') {
+                    document.getElementById('admin-transcode-mode-box')?.classList.remove('hidden');
+                    document.getElementById('cookie-admin-box')?.classList.remove('hidden');
+                }
+            } catch (e) {}
+            setupDropzone();
+            loadCategories();
+            renderUploadAllowedChips();
+        });
+
+        function addUploadChapterRow(timeVal = '', titleVal = '') {
+            const wrap = document.getElementById('upload-chapters-list');
+            if (!wrap) return;
+            const row = document.createElement('div');
+            row.className = 'upload-chap-row flex items-center gap-2';
+            row.innerHTML = `
+                <input type="text" value="${timeVal}" placeholder="00:00" class="uchap-time w-20 bg-black/50 border border-white/15 rounded-lg px-2 py-1.5 text-white font-mono text-xs">
+                <input type="text" value="${titleVal}" placeholder="チャプター名" class="uchap-title flex-1 bg-black/50 border border-white/15 rounded-lg px-2 py-1.5 text-white text-xs">
+                <button type="button" onclick="this.parentElement.remove()" class="text-red-400 hover:text-red-300 px-1.5 text-xs"><i class="fas fa-times"></i></button>
+            `;
+            wrap.appendChild(row);
+        }
+
+        function renderUploadAllowedChips() {
+            const box = document.getElementById('upload-allowed-chips');
+            if (!box) return;
+            if (!uploadAllowedUsers.length) {
+                box.innerHTML = '<span class="text-[11px] text-gray-500">共有ユーザーが未選択です</span>';
+                return;
+            }
+            box.innerHTML = uploadAllowedUsers.map(u => `
+                <span class="inline-flex items-center gap-1.5 bg-purple-500/20 border border-purple-500/40 text-purple-200 px-2.5 py-0.5 rounded-full text-[11px] font-bold">
+                    <span>${scEscapeHtml(u.display_name || u.username)} (@${scEscapeHtml(u.username)})</span>
+                    <button type="button" onclick="removeUploadAllowedUser('${u.id}')"><i class="fas fa-times"></i></button>
+                </span>
+            `).join('');
+        }
+
+        function addUploadAllowedUser(id, username, displayName) {
+            if (!uploadAllowedUsers.some(u => String(u.id) === String(id))) {
+                uploadAllowedUsers.push({ id: String(id), username, display_name: displayName });
+                renderUploadAllowedChips();
+            }
+            document.getElementById('upload-user-results')?.classList.add('hidden');
+            const inp = document.getElementById('upload-user-search');
+            if (inp) inp.value = '';
+        }
+
+        function removeUploadAllowedUser(id) {
+            uploadAllowedUsers = uploadAllowedUsers.filter(u => String(u.id) !== String(id));
+            renderUploadAllowedChips();
+        }
+
+        function searchUploadUsers(q) {
+            clearTimeout(uploadUserTimer);
+            const resBox = document.getElementById('upload-user-results');
+            if (!resBox) return;
+            if (!q.trim()) { resBox.classList.add('hidden'); return; }
+            uploadUserTimer = setTimeout(async () => {
+                const token = localStorage.getItem('token');
+                try {
+                    const res = await fetch(`/video/api/users/search?q=${encodeURIComponent(q.trim())}`, {
+                        headers: { 'Authorization': `Bearer ${token}` }
+                    });
+                    if (!res.ok) return;
+                    const users = await res.json();
+                    resBox.innerHTML = users.length
+                        ? users.map(u => `<button type="button" onclick="addUploadAllowedUser('${scEscapeHtml(u.id)}', '${scEscapeHtml(String(u.username || '').replace(/'/g, ''))}', '${scEscapeHtml(String(u.display_name || u.username || '').replace(/'/g, ''))}')" class="w-full text-left px-3 py-1.5 hover:bg-white/10 text-xs text-white flex justify-between"><span>${scEscapeHtml(u.display_name || u.username)} <span class="text-gray-400">@${scEscapeHtml(u.username)}</span></span><span class="text-[#00a8e1]">+ 追加</span></button>`).join('')
+                        : '<div class="p-2 text-[11px] text-gray-500">一致するユーザーなし</div>';
+                    resBox.classList.remove('hidden');
+                } catch (e) {}
+            }, 200);
+        }
+
+        function setDetectedStreamUrl(chosenUrl, refUrl) {
+            const urlEl = document.getElementById('yt_url');
+            const refEl = document.getElementById('yt_referer');
+            if (urlEl) urlEl.value = chosenUrl;
+            if (refEl && refUrl && !refEl.value.trim()) refEl.value = refUrl;
+        }
+
+        function toggleCookiePanel() {
+            const body = document.getElementById('cookie-panel-body');
+            if (!body) return;
+            const willShow = body.classList.contains('hidden');
+            body.classList.toggle('hidden');
+            if (willShow) loadSiteCookies();
+        }
+
+        function loadCookieFileToTextarea(input) {
+            const f = input.files && input.files[0];
+            if (!f) return;
+            const nameEl = document.getElementById('cookie_name');
+            if (nameEl) nameEl.value = f.name.replace(/\.json$/i, '.txt');
+            const reader = new FileReader();
+            reader.onload = () => {
+                document.getElementById('cookie_content').value = String(reader.result || '');
+            };
+            reader.onerror = () => {
+                uiAlert('ファイルの読み込みに失敗しました。', '読み込みエラー');
+            };
+            reader.readAsText(f);
+        }
+
+        async function loadSiteCookies() {
+            const box = document.getElementById('cookie-list');
+            if (!box) return;
+            const token = localStorage.getItem('token');
+            try {
+                const res = await fetch('/video/api/admin/cookies', { headers: { 'Authorization': `Bearer ${token}` } });
+                if (!res.ok) {
+                    const errD = await res.json().catch(() => ({}));
+                    box.innerHTML = `<span class="text-red-400">${errD.error || '取得に失敗しました'}</span>`;
+                    return;
+                }
+                const d = await res.json();
+                if (!d.files || d.files.length === 0) {
+                    box.innerHTML = '<span class="text-gray-500">登録済みCookieはありません</span>';
+                    return;
+                }
+                box.innerHTML = d.files.map(f => {
+                    const scopeLabel = f.scope === 'root' ? ' [ルート]' : '';
+                    const kb = f.size ? `${Math.max(1, Math.round(f.size / 1024))}KB` : '';
+                    const safeName = encodeURIComponent(f.name);
+                    const safeScope = encodeURIComponent(f.scope || 'dir');
+                    return `
+                        <div class="flex items-center justify-between bg-black/40 px-2.5 py-1.5 rounded border border-white/10">
+                            <div class="truncate pr-2">
+                                <span class="font-semibold text-white">${f.name}${scopeLabel}</span>
+                                <span class="text-gray-400 ml-1">${kb} (${(f.domains || []).slice(0, 3).join(', ') || 'all'})</span>
+                            </div>
+                            <button type="button" onclick="deleteSiteCookie('${safeName}', '${safeScope}')" class="shrink-0 text-red-400 hover:text-red-300 px-2 py-0.5 rounded hover:bg-red-500/10 text-[11px]">削除</button>
+                        </div>
+                    `;
+                }).join('');
+            } catch (e) {
+                box.innerHTML = `<span class="text-red-400">読み込みエラー: ${e.message}</span>`;
+            }
+        }
+
+        async function saveSiteCookie() {
+            const nameInput = document.getElementById('cookie_name');
+            const contentInput = document.getElementById('cookie_content');
+            const btn = document.getElementById('btn-save-cookie');
+            const name = (nameInput.value || '').trim() || 'site_cookies.txt';
+            const content = contentInput.value;
+            if (!content || !content.trim()) {
+                return uiAlert('Cookie のファイルを選択するか、内容を貼り付けてください。');
+            }
+            const token = localStorage.getItem('token');
+            if (btn) { btn.disabled = true; btn.textContent = '保存中...'; }
+            try {
+                const res = await fetch('/video/api/admin/cookies', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+                    body: JSON.stringify({ name, content })
+                });
+                const text = await res.text();
+                let d = {};
+                try { d = JSON.parse(text); } catch (e) {}
+                if (res.ok) {
+                    contentInput.value = '';
+                    nameInput.value = '';
+                    const fi = document.getElementById('cookie_file_input');
+                    if (fi) fi.value = '';
+                    await loadSiteCookies();
+                    await uiAlert(d.message || 'Cookieを保存しました。', '保存完了');
+                } else {
+                    await uiAlert(d.error || `保存に失敗しました (HTTP ${res.status})`, '保存エラー');
+                }
+            } catch (e) {
+                await uiAlert('通信エラーが発生しました: ' + e.message, '通信エラー');
+            } finally {
+                if (btn) { btn.disabled = false; btn.textContent = 'Cookieを保存'; }
+            }
+        }
+
+        async function deleteSiteCookie(encName, encScope = 'dir') {
+            const name = decodeURIComponent(encName);
+            const scope = decodeURIComponent(encScope || 'dir');
+            if (!(await uiConfirm(`${name} を削除しますか？`, 'Cookieの削除', { danger: true, confirmText: '削除する' }))) return;
+            const token = localStorage.getItem('token');
+            try {
+                const res = await fetch(`/video/api/admin/cookies/${encodeURIComponent(name)}?scope=${encodeURIComponent(scope)}`, {
+                    method: 'DELETE',
+                    headers: { 'Authorization': `Bearer ${token}` }
+                });
+                const d = await res.json().catch(() => ({}));
+                if (res.ok) {
+                    await loadSiteCookies();
+                    await uiAlert(d.message || `${name} を削除しました。`, '削除完了');
+                } else {
+                    await uiAlert(d.error || `削除に失敗しました (HTTP ${res.status})`, '削除エラー');
+                }
+            } catch (e) {
+                await uiAlert('通信エラーが発生しました: ' + e.message, '通信エラー');
+            }
+        }
+
+        async function detectWebStream() {
+            const url = document.getElementById('yt_url').value.trim();
+            const referer = (document.getElementById('yt_referer')?.value || '').trim();
+            if (!url) return uiAlert('URLを入力してください。');
+            const btn = document.getElementById('btn-detect-stream');
+            const out = document.getElementById('detect-stream-result');
+            const token = localStorage.getItem('token');
+            btn.disabled = true;
+            btn.textContent = '解析中...';
+            out.classList.remove('hidden');
+            out.innerHTML = '<span class="text-gray-400">URLを解析しています...</span>';
+            try {
+                const res = await fetch('/video/api/extract-stream', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+                    body: JSON.stringify({ url, referer })
+                });
+                const d = await res.json();
+                const hasStreams = Boolean(d.streamUrl);
+                const hasEmbeds = Array.isArray(d.embedUrls) && d.embedUrls.length > 0;
+                if (hasStreams || hasEmbeds) {
+                    const titleEl = document.getElementById('title');
+                    if (titleEl && !titleEl.value.trim() && d.title) titleEl.value = d.title;
+                    let html = '';
+                    if (hasStreams) {
+                        html += `<div class="text-emerald-400 font-semibold">${d.streamType?.toUpperCase() || 'STREAM'} 候補 (${d.candidates?.length || 1}件)</div>`;
+                        html += (d.candidates || []).slice(0, 5).map((c, idx) => `
+                            <div class="flex items-center justify-between gap-2 bg-black/50 border border-white/10 rounded px-2 py-1">
+                                <div class="truncate text-gray-300 font-mono text-[10px]"><span class="text-[#0ea5e9] font-bold mr-1">[${(c.type || 'stream').toUpperCase()}]</span>${c.url}</div>
+                                <button type="button" onclick='setDetectedStreamUrl(${JSON.stringify(c.url)}, ${JSON.stringify(c.referer || url)})' class="shrink-0 bg-white/10 hover:bg-white/20 text-white px-2 py-0.5 rounded text-[10px]">${idx === 0 ? 'これを使う' : '選択'}</button>
+                            </div>
+                        `).join('');
+                    }
+                    if (hasEmbeds) {
+                        html += `<div class="text-gray-300 font-semibold pt-1">埋め込みURL (${d.embedUrls.length}件)</div>`;
+                        html += d.embedUrls.slice(0, 4).map(eu => `
+                            <div class="flex items-center justify-between gap-2 bg-black/50 border border-white/10 rounded px-2 py-1">
+                                <div class="truncate text-gray-300 font-mono text-[10px]">${eu}</div>
+                                <button type="button" onclick='setDetectedStreamUrl(${JSON.stringify(eu)}, ${JSON.stringify(url)})' class="shrink-0 bg-white/10 hover:bg-white/20 text-white px-2 py-0.5 rounded text-[10px]">選択</button>
+                            </div>
+                        `).join('');
+                    }
+                    out.innerHTML = html;
+                } else {
+                    out.innerHTML = '<span class="text-amber-300">HTMLからは直接URLが見つかりませんでした。そのまま「投稿する」を押すと yt-dlp で取得を試みます。</span>';
+                }
+            } catch (e) {
+                out.innerHTML = `<span class="text-red-400">解析エラー: ${e.message}</span>`;
+            } finally {
+                btn.disabled = false;
+                btn.textContent = 'URL解析';
+            }
+        }
+
+        async function loadCategories() {
+            try {
+                const res = await fetch('/video/api/categories');
+                if (res.ok) {
+                    const cats = await res.json();
+                    if (cats && cats.length > 0) {
+                        const sel = document.getElementById('category');
+                        sel.innerHTML = cats.map(c => `<option value="${c.slug}">${c.name}</option>`).join('');
+                    }
+                }
+            } catch(e) {}
+        }
+
+        let manualDownloadModeChoice = false;
+
+        function setYtDownloadMode(mode, isManual = false) {
+            if (isManual) manualDownloadModeChoice = true;
+            const radio = document.querySelector(`input[name="yt_download_mode"][value="${mode}"]`);
+            if (radio) radio.checked = true;
+            const box = document.getElementById('batch-options-box');
+            if (box) box.classList.toggle('hidden', mode !== 'batch');
+            if (mode === 'batch') loadUploadUserPlaylists();
+        }
+
+        function onYtUrlInput() {
+            if (manualDownloadModeChoice) return;
+            const url = (document.getElementById('yt_url')?.value || '').trim();
+            const looksBatch = /youtube\.com\/(playlist\?|@|channel\/|c\/|user\/)|abema\.tv\/video\/title\//i.test(url);
+            if (looksBatch) setYtDownloadMode('batch', false);
+        }
+
+        function toggleBatchPlaylistNameInput() {
+            const targetPl = document.getElementById('batch_target_playlist')?.value || '';
+            const wrap = document.getElementById('batch-new-pl-name-wrap');
+            if (wrap) wrap.classList.toggle('opacity-40', Boolean(targetPl));
+        }
+
+        async function loadUploadUserPlaylists() {
+            const sel = document.getElementById('batch_target_playlist');
+            if (!sel || sel.options.length > 1) return;
+            const token = localStorage.getItem('token');
+            if (!token) return;
+            try {
+                const res = await fetch('/video/api/playlists', { headers: { 'Authorization': `Bearer ${token}` } });
+                if (res.ok) {
+                    const lists = await res.json();
+                    sel.innerHTML = '<option value="">✨ 新規プレイリストを自動作成</option>' +
+                        lists.map(p => `<option value="${scEscapeHtml(p.id)}">${scEscapeHtml(p.title)} (${p.video_count || 0}話)</option>`).join('');
+                }
+            } catch (e) {}
+        }
+
+        function setMediaTab(type) {
+            currentSource = type;
+            const tabFile = document.getElementById('tab-file');
+            const tabYt = document.getElementById('tab-yt');
+            const panelFile = document.getElementById('panel-file');
+            const panelYt = document.getElementById('panel-yt');
+
+            if (type === 'file') {
+                tabFile.className = 'pb-2 border-b-2 border-[#00a8e1] text-[#00a8e1] transition-colors';
+                tabYt.className = 'pb-2 text-gray-400 hover:text-white transition-colors';
+                panelFile.classList.remove('hidden');
+                panelYt.classList.add('hidden');
+            } else {
+                tabYt.className = 'pb-2 border-b-2 border-[#00a8e1] text-[#00a8e1] transition-colors';
+                tabFile.className = 'pb-2 text-gray-400 hover:text-white transition-colors';
+                panelYt.classList.remove('hidden');
+                panelFile.classList.add('hidden');
+            }
+        }
+
+        function toggleVis() {
+            const v = document.getElementById('visibility').value;
+            document.getElementById('scheduled_container').classList.toggle('hidden', v !== 'scheduled');
+            document.getElementById('password_container').classList.toggle('hidden', v !== 'password');
+            document.getElementById('specific_container')?.classList.toggle('hidden', v !== 'specific');
+        }
+
+        function setupDropzone() {
+            const dz = document.getElementById('dropzone');
+            ['dragenter', 'dragover'].forEach(eventName => {
+                dz.addEventListener(eventName, (e) => {
+                    e.preventDefault();
+                    dz.classList.add('border-[#00a8e1]', 'bg-black/60');
+                }, false);
+            });
+            ['dragleave', 'drop'].forEach(eventName => {
+                dz.addEventListener(eventName, (e) => {
+                    e.preventDefault();
+                    dz.classList.remove('border-[#00a8e1]', 'bg-black/60');
+                }, false);
+            });
+            dz.addEventListener('drop', (e) => {
+                const files = e.dataTransfer.files;
+                if (files.length > 0) processFile(files[0]);
+            });
+        }
+
+        function handleFileSelect(e) {
+            if (e.target.files.length > 0) processFile(e.target.files[0]);
+        }
+
+        function processFile(file) {
+            selectedFile = file;
+            document.getElementById('file-name').textContent = file.name;
+            document.getElementById('file-size').textContent = `${(file.size / (1024*1024)).toFixed(1)} MB`;
+            document.getElementById('file-info').classList.remove('hidden');
+
+            const titleInput = document.getElementById('title');
+            if (!titleInput.value.trim()) {
+                titleInput.value = file.name.replace(/\.[^/.]+$/, "");
+            }
+        }
+
+        async function submitVideo() {
+            const token = localStorage.getItem('token');
+            const title = document.getElementById('title').value.trim();
+            const rawDescription = document.getElementById('description').value.trim();
+            const chapLines = [];
+            document.querySelectorAll('#upload-chapters-list .upload-chap-row').forEach(r => {
+                const t = r.querySelector('.uchap-time')?.value.trim();
+                const l = r.querySelector('.uchap-title')?.value.trim();
+                if (t && l) chapLines.push(`${t} ${l}`);
+            });
+            const description = chapLines.length > 0
+                ? (rawDescription ? `${rawDescription}\n\n${chapLines.join('\n')}` : chapLines.join('\n'))
+                : rawDescription;
+            const tags = document.getElementById('tags').value.trim();
+            const visibilityType = document.getElementById('visibility').value;
+            const category = document.getElementById('category').value;
+            const rating = document.getElementById('rating').value;
+            const scheduled_at = document.getElementById('scheduled_at').value;
+            const password = document.getElementById('video_pwd').value;
+            const show_on_home = document.getElementById('show_on_home').checked ? '1' : '0';
+            const allowed_users = uploadAllowedUsers.map(u => String(u.id));
+            const transcode_mode = document.getElementById('transcode_mode')?.value || '';
+
+            const actualVisibility = visibilityType === 'scheduled' ? 'public' : visibilityType;
+
+            const btn = document.getElementById('btn-submit');
+            const btnM = document.getElementById('btn-submit-m');
+            const setButtonsDisabled = (dis, text) => {
+                if (btn) { btn.disabled = dis; if (text) btn.innerHTML = `<i class="fas fa-spinner fa-spin"></i> <span>${text}</span>`; else btn.innerHTML = `<i class="fas fa-cloud-upload-alt"></i> <span>動画を登録してトランスコード開始</span>`; }
+                if (btnM) { btnM.disabled = dis; const tEl = document.getElementById('btn-submit-m-text'); if (tEl) tEl.textContent = text || '動画を登録してトランスコード開始'; }
+            };
+            setButtonsDisabled(true, 'アップロード準備中...');
+
+            if (currentSource === 'file') {
+                if (!selectedFile) {
+                    await uiAlert('動画ファイルを選択してください。');
+                    setButtonsDisabled(false);
+                    return;
+                }
+
+                const formData = new FormData();
+                formData.append('video', selectedFile);
+                formData.append('title', title);
+                formData.append('description', description);
+                formData.append('tags', tags);
+                formData.append('visibility', actualVisibility);
+                formData.append('allowed_users', JSON.stringify(allowed_users));
+                if (transcode_mode) formData.append('transcode_mode', transcode_mode);
+                formData.append('category', category);
+                formData.append('rating', rating);
+                if (visibilityType === 'scheduled' && scheduled_at) {
+                    formData.append('scheduled_at', scheduled_at);
+                }
+                if (visibilityType === 'password') {
+                    formData.append('password', password);
+                    formData.append('show_on_home', show_on_home);
+                }
+
+                // プログレスバー表示 (PC & スマホ双方)
+                const progContainer = document.getElementById('upload-progress-container');
+                const progBar = document.getElementById('upload-progress-bar');
+                const progPct = document.getElementById('upload-pct');
+                if (progContainer) progContainer.classList.remove('hidden');
+
+                const progContainerM = document.getElementById('upload-progress-container-m');
+                const progBarM = document.getElementById('upload-progress-bar-m');
+                const progPctM = document.getElementById('upload-pct-m');
+                if (progContainerM) progContainerM.classList.remove('hidden');
+
+                const updateProgUI = (pct, labelText) => {
+                    if (progBar) progBar.style.width = `${pct}%`;
+                    if (progPct) progPct.textContent = `${pct}%`;
+                    if (progBarM) progBarM.style.width = `${pct}%`;
+                    if (progPctM) progPctM.textContent = `${pct}%`;
+                    setButtonsDisabled(true, labelText || `送信中 ${pct}%...`);
+                };
+
+                // 25MB以上の大容量ファイルはチャンク分割 + リトライ付きレジュームアップロードを使用
+                const CHUNK_THRESHOLD = 25 * 1024 * 1024;
+                if (selectedFile.size >= CHUNK_THRESHOLD) {
+                    try {
+                        const CHUNK_SIZE = 8 * 1024 * 1024;
+                        const totalChunks = Math.ceil(selectedFile.size / CHUNK_SIZE);
+                        setButtonsDisabled(true, 'チャンク送信を初期化中...');
+                        const initRes = await fetch('/video/api/upload/chunk/init', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+                            body: JSON.stringify({ filename: selectedFile.name, totalSize: selectedFile.size, totalChunks })
+                        });
+                        if (!initRes.ok) throw new Error('チャンク初期化に失敗しました');
+                        const { uploadId } = await initRes.json();
+
+                        for (let idx = 0; idx < totalChunks; idx++) {
+                            const start = idx * CHUNK_SIZE;
+                            const end = Math.min(selectedFile.size, start + CHUNK_SIZE);
+                            const blob = selectedFile.slice(start, end);
+                            let sent = false;
+                            for (let attempt = 1; attempt <= 3; attempt++) {
+                                try {
+                                    const cfd = new FormData();
+                                    cfd.append('chunkIndex', String(idx));
+                                    cfd.append('totalChunks', String(totalChunks));
+                                    cfd.append('chunk', blob, `part_${idx}`);
+                                    const cRes = await fetch(`/video/api/upload/chunk/${encodeURIComponent(uploadId)}`, {
+                                        method: 'POST',
+                                        headers: { 'Authorization': `Bearer ${token}` },
+                                        body: cfd
+                                    });
+                                    if (cRes.ok) { sent = true; break; }
+                                } catch (e) {}
+                                if (attempt < 3) await new Promise(r => setTimeout(r, 1000 * attempt));
+                            }
+                            if (!sent) throw new Error(`チャンク #${idx + 1}/${totalChunks} の送信に失敗しました`);
+                            const pct = Math.min(99, Math.round(((idx + 1) / totalChunks) * 100));
+                            updateProgUI(pct, `分割送信中 ${pct}% (${idx + 1}/${totalChunks})`);
+                        }
+
+                        updateProgUI(100, 'ファイル結合中...');
+                        const compRes = await fetch(`/video/api/upload/chunk/${encodeURIComponent(uploadId)}/complete`, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+                            body: JSON.stringify({
+                                totalChunks, title, description, tags,
+                                visibility: actualVisibility, allowed_users,
+                                transcode_mode, category, rating,
+                                scheduled_at: visibilityType === 'scheduled' ? scheduled_at : null,
+                                password: visibilityType === 'password' ? password : '',
+                                show_on_home
+                            })
+                        });
+                        const compData = await compRes.json();
+                        if (!compRes.ok) throw new Error(compData.error || '結合処理に失敗しました');
+                        setButtonsDisabled(true, '完了');
+                        await uiAlert('大容量ファイルの分割アップロードが完了しました。変換処理を開始します。', '投稿完了');
+                        window.location.href = '/video/manage.html';
+                    } catch (chunkErr) {
+                        await uiAlert('エラーが発生しました: ' + chunkErr.message, 'エラー');
+                        setButtonsDisabled(false);
+                    }
+                    return;
+                }
+
+                setButtonsDisabled(true, 'アップロード中...');
+
+                const xhr = new XMLHttpRequest();
+                xhr.open('POST', '/video/api/upload');
+                xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+
+                xhr.upload.onprogress = (e) => {
+                    if (e.lengthComputable) {
+                        const pct = Math.round((e.loaded / e.total) * 100);
+                        updateProgUI(pct, `送信中 ${pct}%...`);
+                    }
+                };
+
+                xhr.onload = async () => {
+                    window._fileUploadInFlight = false;
+                    if (xhr.status >= 200 && xhr.status < 300) {
+                        clearUploadDraft();
+                        setButtonsDisabled(true, '完了');
+                        await uiAlert('アップロード完了。変換を開始します。', '完了');
+                        window.location.href = '/video/manage.html#videos';
+                    } else if (xhr.status === 502 || xhr.status === 504) {
+                        await uiAlert('応答に時間がかかっています。管理画面で状態を確認してください。', '確認');
+                        setButtonsDisabled(false);
+                    } else {
+                        await uiAlert('アップロードに失敗しました: ' + (xhr.responseText || `HTTP ${xhr.status}`), 'エラー');
+                        setButtonsDisabled(false);
+                    }
+                };
+
+                xhr.onerror = async () => {
+                    window._fileUploadInFlight = false;
+                    await uiAlert('送信が中断されました。通信状況を確認して再度お試しください。', 'エラー');
+                    setButtonsDisabled(false);
+                };
+
+                window._fileUploadInFlight = true;
+                xhr.send(formData);
+
+            } else {
+                const url = document.getElementById('yt_url').value.trim();
+                const quality = document.getElementById('yt_quality').value;
+                const referer = (document.getElementById('yt_referer')?.value || '').trim();
+                const downloadMode = document.querySelector('input[name="yt_download_mode"]:checked')?.value || 'single';
+                if (!url || !/^https?:\/\/\S+/i.test(url)) {
+                    await uiAlert('有効なURL（https://...）を入力してください。', '入力エラー');
+                    setButtonsDisabled(false);
+                    return;
+                }
+
+                const payload = {
+                    url, quality, referer, title, description, tags,
+                    visibility: actualVisibility, allowed_users, category, rating,
+                    transcode_mode,
+                    scheduled_at: visibilityType === 'scheduled' ? scheduled_at : null,
+                    password: visibilityType === 'password' ? password : '',
+                    show_on_home,
+                    download_mode: downloadMode
+                };
+
+                if (downloadMode === 'batch') {
+                    payload.target_playlist_id = document.getElementById('batch_target_playlist')?.value || '';
+                    payload.playlist_title = (document.getElementById('batch_playlist_title')?.value || '').trim();
+                    payload.season_number = Math.max(1, parseInt(document.getElementById('batch_season_number')?.value, 10) || 1);
+                    payload.max_items = Math.max(1, Math.min(200, parseInt(document.getElementById('batch_max_items')?.value, 10) || 50));
+                    setButtonsDisabled(true, '受付中...');
+                } else {
+                    setButtonsDisabled(true, '受付中...');
+                }
+
+                if (window._ytSubmitInFlight) return;
+                window._ytSubmitInFlight = true;
+                try {
+                    const r = await scSafeFetchJson('/video/api/yt-download', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+                        body: JSON.stringify(payload)
+                    });
+                    if (r.aborted) return;
+                    if (r.ok) {
+                        clearUploadDraft();
+                        await uiAlert(r.data.message || 'キューに追加しました。', '受付完了');
+                        window.location.href = r.data.playlistId ? `/video/playlist.html?id=${encodeURIComponent(r.data.playlistId)}` : '/video/manage.html#videos';
+                    } else if (r.maybeBackgroundRunning) {
+                        clearUploadDraft();
+                        await uiAlert('裏側で受付処理を継続しています。管理画面で進捗を確認してください。', '受付中');
+                        window.location.href = '/video/manage.html#videos';
+                    } else {
+                        await uiAlert(r.error || 'エラーが発生しました。', 'エラー');
+                        setButtonsDisabled(false);
+                    }
+                } finally {
+                    window._ytSubmitInFlight = false;
+                }
+            }
+        }
+
+        // リロード耐性: 入力中の下書きを自動保存・復元 & ファイル送信中の誤離脱防止
+        const UPLOAD_DRAFT_KEY = 'sc_upload_draft_v1';
+        function clearUploadDraft() {
+            try { sessionStorage.removeItem(UPLOAD_DRAFT_KEY); } catch (e) {}
+        }
+        (function setupUploadDraftPersistence() {
+            const ids = ['yt_url', 'title', 'description', 'tags', 'batch_playlist_title'];
+            const save = () => {
+                const obj = {};
+                ids.forEach(id => { const el = document.getElementById(id); if (el) obj[id] = el.value; });
+                try { sessionStorage.setItem(UPLOAD_DRAFT_KEY, JSON.stringify(obj)); } catch (e) {}
+            };
+            document.addEventListener('DOMContentLoaded', () => {
+                try {
+                    const raw = sessionStorage.getItem(UPLOAD_DRAFT_KEY);
+                    if (raw) {
+                        const obj = JSON.parse(raw);
+                        ids.forEach(id => {
+                            const el = document.getElementById(id);
+                            if (el && !el.value && obj[id]) el.value = obj[id];
+                        });
+                    }
+                } catch (e) {}
+                ids.forEach(id => {
+                    const el = document.getElementById(id);
+                    if (el) el.addEventListener('input', save);
+                });
+            });
+            window.addEventListener('beforeunload', (e) => {
+                if (window._fileUploadInFlight) {
+                    e.preventDefault();
+                    e.returnValue = '';
+                }
+            });
+        })();
+    </script>
+</body>
+</html>

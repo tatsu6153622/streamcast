@@ -1,0 +1,886 @@
+<!DOCTYPE html>
+<html lang="ja" class="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>検索 - StreamCast</title>
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22 fill=%22%2300a8e1%22>▶</text></svg>">
+    <link rel="manifest" href="/video/manifest.json">
+    <meta name="theme-color" content="#00a8e1">
+    
+    <link rel="preconnect" href="https://cdn.tailwindcss.com" crossorigin>
+    <link rel="preconnect" href="https://cdnjs.cloudflare.com" crossorigin>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="/video/common.js"></script>
+    <script src="/video/ui-dialog.js"></script>
+    <script>
+        tailwind.config = {
+            darkMode: 'class',
+            theme: {
+                extend: {
+                    colors: {
+                        prime: {
+                            blue: '#00a8e1',
+                            blueHover: '#1a98ff',
+                            dark: '#0f172a',
+                            darker: '#090d16',
+                            card: '#161f30'
+                        }
+                    }
+                }
+            }
+        }
+    </script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@300;400;500;700;900&display=swap');
+        body {
+            font-family: 'Noto Sans JP', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            background-color: #090d16;
+            color: #ffffff;
+        }
+        .custom-scroll::-webkit-scrollbar { width: 6px; height: 6px; }
+        .custom-scroll::-webkit-scrollbar-track { background: #090d16; }
+        .custom-scroll::-webkit-scrollbar-thumb { background: #1f2d47; border-radius: 3px; }
+        .custom-scroll::-webkit-scrollbar-thumb:hover { background: #00a8e1; }
+    </style>
+</head>
+<body class="bg-[#090d16] text-white min-h-screen flex flex-col">
+
+    <!-- ヘッダー -->
+    <header class="fixed top-0 w-full h-16 bg-[#090d16]/95 border-b border-white/10 backdrop-blur-md flex items-center justify-between px-4 md:px-8 z-50 gap-4">
+        <!-- ロゴ -->
+        <a href="/video/" class="flex items-center gap-1.5 text-xl font-black tracking-tight text-white flex-shrink-0">
+            <i class="fas fa-play-circle text-[#00a8e1] text-2xl sm:text-xl"></i>
+            <span class="hidden sm:inline">Stream</span><span class="hidden sm:inline text-[#00a8e1]">Cast</span>
+        </a>
+
+        <!-- 検索バー -->
+        <div class="flex-1 max-w-2xl relative">
+            <form onsubmit="handleSearchSubmit(event)" class="relative flex items-center">
+                <input type="text" id="search-input" placeholder="タイトル、タグ、チャンネル、キーワードで検索..."
+                    autocomplete="off"
+                    class="w-full bg-[#161f30] border border-white/10 rounded-full py-2.5 pl-11 pr-24 text-sm text-white placeholder-gray-400 focus:outline-none focus:border-[#00a8e1] transition-all">
+                <i class="fas fa-search absolute left-4 text-gray-400 text-sm"></i>
+                <button type="button" id="clear-search-btn" onclick="clearSearch()" class="hidden absolute right-14 text-gray-400 hover:text-white text-xs p-1">
+                    <i class="fas fa-times-circle"></i>
+                </button>
+                <button type="submit" class="absolute right-1.5 bg-[#00a8e1] hover:bg-[#1a98ff] text-white px-3.5 py-1.5 rounded-full text-xs font-bold transition-colors">
+                    検索
+                </button>
+            </form>
+            <!-- オートサジェスト ドロップダウン -->
+            <div id="search-suggestions" class="hidden absolute top-12 left-0 w-full bg-[#161f30] border border-white/15 rounded-2xl shadow-2xl overflow-hidden z-50 divide-y divide-white/5">
+                <!-- JS動的挿入 -->
+            </div>
+        </div>
+
+        <!-- 右側メニュー -->
+        <div class="flex items-center gap-2.5 flex-shrink-0">
+            <a href="/video/" class="hidden sm:flex text-xs font-bold text-gray-300 hover:text-white px-3 py-1.5 rounded-full bg-white/5 hover:bg-white/10 transition-colors items-center gap-1.5">
+                <i class="fas fa-home"></i> <span>ホーム</span>
+            </a>
+            <a href="/video/playlist.html" class="hidden sm:flex text-xs font-bold text-gray-300 hover:text-white px-3 py-1.5 rounded-full bg-white/5 hover:bg-white/10 transition-colors items-center gap-1.5">
+                <i class="fas fa-list"></i> <span>プレイリスト</span>
+            </a>
+            <a href="/video/manage.html" id="nav-studio-btn" class="hidden text-xs font-bold text-white px-3.5 py-1.5 rounded-full bg-[#00a8e1]/20 hover:bg-[#00a8e1]/30 text-[#00a8e1] border border-[#00a8e1]/30 transition-colors flex items-center gap-1.5">
+                <i class="fas fa-sliders-h"></i> <span>Studio</span>
+            </a>
+            <div id="user-area" class="flex items-center">
+                <a href="/video/login.html" id="btn-login" class="bg-[#00a8e1] hover:bg-[#1a98ff] text-white px-4 py-1.5 rounded-full text-xs font-bold shadow-md transition-colors">ログイン</a>
+                <a href="#" id="user-profile-link" class="hidden flex items-center gap-2">
+                    <div id="user-avatar" class="w-8 h-8 rounded-full bg-[#00a8e1] flex items-center justify-center text-xs font-bold text-white bg-cover bg-center border border-white/20">?</div>
+                </a>
+            </div>
+        </div>
+    </header>
+
+    <!-- メインコンテンツ -->
+    <main class="flex-1 max-w-[1500px] w-full mx-auto px-4 md:px-8 pt-24 pb-16">
+
+        <!-- 検索結果サマリー & フィルタートグル -->
+        <div class="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-6 pb-4 border-b border-white/10">
+            <div>
+                <h1 id="search-title" class="text-xl md:text-2xl font-black text-white flex items-center gap-2">
+                    <i class="fas fa-search text-[#00a8e1]"></i>
+                    <span id="search-query-text">検索結果</span>
+                </h1>
+                <p id="search-count-text" class="text-xs text-gray-400 mt-1">読み込み中...</p>
+            </div>
+
+            <!-- フィルター開閉ボタン & ビュー切替 -->
+            <div class="flex items-center gap-2 self-start md:self-auto">
+                <button onclick="toggleFilterDrawer()" id="btn-toggle-filter" class="px-3.5 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-bold text-gray-300 flex items-center gap-2 transition-colors">
+                    <i class="fas fa-filter text-[#00a8e1]"></i>
+                    <span>フィルター</span>
+                    <i id="filter-chevron" class="fas fa-chevron-down text-[10px] text-gray-400 transition-transform"></i>
+                </button>
+                <div class="flex items-center bg-white/5 rounded-xl border border-white/10 p-0.5">
+                    <button onclick="setViewMode('list')" id="btn-view-list" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-[#00a8e1] text-white transition-colors" title="リスト表示">
+                        <i class="fas fa-bars"></i>
+                    </button>
+                    <button onclick="setViewMode('grid')" id="btn-view-grid" class="px-3 py-1.5 rounded-lg text-xs font-bold text-gray-400 hover:text-white transition-colors" title="グリッド表示">
+                        <i class="fas fa-th-large"></i>
+                    </button>
+                </div>
+            </div>
+        </div>
+
+        <!-- フィルター展開ドロワー -->
+        <div id="filter-drawer" class="hidden bg-[#161f30] border border-white/10 rounded-2xl p-6 mb-8 shadow-2xl space-y-6">
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-6">
+                <!-- コンテンツタイプ -->
+                <div>
+                    <label class="block text-xs font-bold text-gray-400 uppercase tracking-wider mb-2">種別</label>
+                    <div class="space-y-1.5">
+                        <button onclick="setFilter('type', 'all')" class="filter-type-btn w-full text-left px-3 py-1.5 rounded-lg text-xs font-bold transition-colors" data-value="all">すべて</button>
+                        <button onclick="setFilter('type', 'video')" class="filter-type-btn w-full text-left px-3 py-1.5 rounded-lg text-xs font-bold transition-colors" data-value="video">動画</button>
+                        <button onclick="setFilter('type', 'live')" class="filter-type-btn w-full text-left px-3 py-1.5 rounded-lg text-xs font-bold transition-colors" data-value="live">ライブ配信</button>
+                        <button onclick="setFilter('type', 'channel')" class="filter-type-btn w-full text-left px-3 py-1.5 rounded-lg text-xs font-bold transition-colors" data-value="channel">チャンネル</button>
+                        <button onclick="setFilter('type', 'playlist')" class="filter-type-btn w-full text-left px-3 py-1.5 rounded-lg text-xs font-bold transition-colors" data-value="playlist">プレイリスト</button>
+                        <button onclick="setFilter('type', 'transcript')" class="filter-type-btn w-full text-left px-3 py-1.5 rounded-lg text-xs font-bold transition-colors" data-value="transcript">セリフ (字幕)</button>
+                    </div>
+                </div>
+
+                <!-- 並び替え (ソート) -->
+                <div>
+                    <label class="block text-xs font-bold text-gray-400 uppercase tracking-wider mb-2">並び替え</label>
+                    <div class="space-y-1.5">
+                        <button onclick="setFilter('sort', 'relevance')" class="filter-sort-btn w-full text-left px-3 py-1.5 rounded-lg text-xs font-bold transition-colors" data-value="relevance">関連度順</button>
+                        <button onclick="setFilter('sort', 'newest')" class="filter-sort-btn w-full text-left px-3 py-1.5 rounded-lg text-xs font-bold transition-colors" data-value="newest">アップロード日</button>
+                        <button onclick="setFilter('sort', 'views')" class="filter-sort-btn w-full text-left px-3 py-1.5 rounded-lg text-xs font-bold transition-colors" data-value="views">再生回数</button>
+                        <button onclick="setFilter('sort', 'duration')" class="filter-sort-btn w-full text-left px-3 py-1.5 rounded-lg text-xs font-bold transition-colors" data-value="duration">再生時間</button>
+                    </div>
+                </div>
+
+                <!-- 動画の長さ -->
+                <div>
+                    <label class="block text-xs font-bold text-gray-400 uppercase tracking-wider mb-2">動画の長さ</label>
+                    <div class="space-y-1.5">
+                        <button onclick="setFilter('duration', 'all')" class="filter-duration-btn w-full text-left px-3 py-1.5 rounded-lg text-xs font-bold transition-colors" data-value="all">すべて</button>
+                        <button onclick="setFilter('duration', 'short')" class="filter-duration-btn w-full text-left px-3 py-1.5 rounded-lg text-xs font-bold transition-colors" data-value="short">4分未満</button>
+                        <button onclick="setFilter('duration', 'medium')" class="filter-duration-btn w-full text-left px-3 py-1.5 rounded-lg text-xs font-bold transition-colors" data-value="medium">4〜20分</button>
+                        <button onclick="setFilter('duration', 'long')" class="filter-duration-btn w-full text-left px-3 py-1.5 rounded-lg text-xs font-bold transition-colors" data-value="long">20分以上</button>
+                    </div>
+                </div>
+
+                <!-- アップロード時期 -->
+                <div>
+                    <label class="block text-xs font-bold text-gray-400 uppercase tracking-wider mb-2">アップロード時期</label>
+                    <div class="space-y-1.5">
+                        <button onclick="setFilter('date', 'all')" class="filter-date-btn w-full text-left px-3 py-1.5 rounded-lg text-xs font-bold transition-colors" data-value="all">すべて</button>
+                        <button onclick="setFilter('date', 'today')" class="filter-date-btn w-full text-left px-3 py-1.5 rounded-lg text-xs font-bold transition-colors" data-value="today">今日</button>
+                        <button onclick="setFilter('date', 'week')" class="filter-date-btn w-full text-left px-3 py-1.5 rounded-lg text-xs font-bold transition-colors" data-value="week">今週</button>
+                        <button onclick="setFilter('date', 'month')" class="filter-date-btn w-full text-left px-3 py-1.5 rounded-lg text-xs font-bold transition-colors" data-value="month">今月</button>
+                        <button onclick="setFilter('date', 'year')" class="filter-date-btn w-full text-left px-3 py-1.5 rounded-lg text-xs font-bold transition-colors" data-value="year">今年</button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- リセットボタン -->
+            <div class="flex justify-end border-t border-white/5 pt-4">
+                <button onclick="resetFilters()" class="text-xs text-gray-400 hover:text-white font-bold flex items-center gap-1.5 transition-colors">
+                    <i class="fas fa-undo"></i> フィルターをリセット
+                </button>
+            </div>
+        </div>
+
+        <!-- タイプ別クイックピル (常時表示) -->
+        <div class="flex items-center gap-2 overflow-x-auto pb-4 mb-6 custom-scroll">
+            <button onclick="setFilter('type', 'all')" id="pill-type-all" class="type-pill px-4 py-1.5 rounded-full text-xs font-bold bg-[#00a8e1] text-white whitespace-nowrap transition-colors">すべて</button>
+            <button onclick="setFilter('type', 'video')" id="pill-type-video" class="type-pill px-4 py-1.5 rounded-full text-xs font-bold bg-white/5 hover:bg-white/10 text-gray-300 whitespace-nowrap transition-colors">動画</button>
+            <button onclick="setFilter('type', 'live')" id="pill-type-live" class="type-pill px-4 py-1.5 rounded-full text-xs font-bold bg-white/5 hover:bg-white/10 text-gray-300 whitespace-nowrap transition-colors">🔴 ライブ配信</button>
+            <button onclick="setFilter('type', 'channel')" id="pill-type-channel" class="type-pill px-4 py-1.5 rounded-full text-xs font-bold bg-white/5 hover:bg-white/10 text-gray-300 whitespace-nowrap transition-colors">チャンネル</button>
+            <button onclick="setFilter('type', 'playlist')" id="pill-type-playlist" class="type-pill px-4 py-1.5 rounded-full text-xs font-bold bg-white/5 hover:bg-white/10 text-gray-300 whitespace-nowrap transition-colors">プレイリスト</button>
+            <button onclick="setFilter('type', 'transcript')" id="pill-type-transcript" class="type-pill px-4 py-1.5 rounded-full text-xs font-bold bg-white/5 hover:bg-white/10 text-gray-300 whitespace-nowrap transition-colors"><i class="fas fa-closed-captioning mr-1"></i>セリフ検索</button>
+        </div>
+
+        <!-- 最近の検索履歴チップ -->
+        <div id="recent-searches-bar" class="hidden flex-wrap items-center gap-2 mb-6 text-xs">
+            <span class="text-[11px] text-gray-400 font-semibold"><i class="fas fa-history mr-1"></i>最近の検索:</span>
+            <div id="recent-searches-list" class="flex flex-wrap items-center gap-1.5"></div>
+            <button type="button" onclick="clearRecentSearches()" class="text-[10px] text-gray-500 hover:text-red-400 ml-1">履歴を消去</button>
+        </div>
+
+        <!-- 検索結果コンテンツ -->
+        <div id="search-results-area" class="space-y-8">
+            <!-- ライブ配信セクション -->
+            <div id="section-lives" class="hidden space-y-4">
+                <h2 class="text-sm font-bold text-red-400 uppercase tracking-wider flex items-center gap-2">
+                    <span class="w-2.5 h-2.5 rounded-full bg-red-500 animate-pulse"></span>
+                    <span>開催中のライブ配信</span>
+                </h2>
+                <div id="lives-container" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6"></div>
+            </div>
+
+            <!-- チャンネルセクション -->
+            <div id="section-channels" class="hidden space-y-4">
+                <h2 class="text-sm font-bold text-gray-400 uppercase tracking-wider">チャンネル</h2>
+                <div id="channels-container" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4"></div>
+            </div>
+
+            <!-- プレイリストセクション -->
+            <div id="section-playlists" class="hidden space-y-4">
+                <h2 class="text-sm font-bold text-gray-400 uppercase tracking-wider">プレイリスト</h2>
+                <div id="playlists-container" class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-6"></div>
+            </div>
+
+            <!-- セリフ (字幕全文検索) セクション -->
+            <div id="section-transcript" class="hidden space-y-3">
+                <h2 class="text-sm font-bold text-sky-400 uppercase tracking-wider flex items-center gap-2">
+                    <i class="fas fa-closed-captioning"></i>
+                    <span>字幕・セリフから一致したシーン</span>
+                </h2>
+                <div id="transcript-container" class="grid grid-cols-1 md:grid-cols-2 gap-3"></div>
+            </div>
+
+            <!-- 動画セクション -->
+            <div id="section-videos" class="space-y-4">
+                <h2 id="videos-header-title" class="text-sm font-bold text-gray-400 uppercase tracking-wider">動画</h2>
+                <div id="videos-container" class="space-y-4">
+                    <!-- JS動的挿入 -->
+                </div>
+            </div>
+
+            <!-- 0件表示 -->
+            <div id="empty-state" class="hidden text-center py-20 px-4 space-y-4">
+                <div class="w-20 h-20 mx-auto rounded-full bg-white/5 flex items-center justify-center text-3xl text-gray-500">
+                    <i class="fas fa-search"></i>
+                </div>
+                <h3 class="text-lg font-bold text-white">該当する結果が見つかりませんでした</h3>
+                <p class="text-xs text-gray-400 max-w-md mx-auto">条件を変えて再検索してください。</p>
+                <div class="pt-4 flex flex-wrap justify-center gap-2">
+                    <button onclick="quickSearch('テスト')" class="px-3 py-1.5 rounded-full bg-white/5 hover:bg-white/10 text-xs font-bold text-[#00a8e1]">#テスト</button>
+                    <button onclick="quickSearch('ディズニー')" class="px-3 py-1.5 rounded-full bg-white/5 hover:bg-white/10 text-xs font-bold text-[#00a8e1]">#ディズニー</button>
+                    <button onclick="quickSearch('音楽')" class="px-3 py-1.5 rounded-full bg-white/5 hover:bg-white/10 text-xs font-bold text-[#00a8e1]">#音楽</button>
+                    <button onclick="resetFilters(); runSearch();" class="px-3 py-1.5 rounded-full bg-white/5 hover:bg-white/10 text-xs font-bold text-gray-300">すべての動画を見る</button>
+                </div>
+            </div>
+        </div>
+    </main>
+
+    <!-- フッター -->
+    <footer class="mt-auto border-t border-white/10 bg-[#090d16] py-8 pb-24 md:pb-8 text-center text-xs text-gray-500">
+        <div class="flex items-center justify-center gap-1.5 text-base font-black text-white mb-2">
+            <i class="fas fa-play-circle text-[#00a8e1]"></i><span>Stream</span><span class="text-[#00a8e1]">Cast</span>
+        </div>
+        <p>&copy; 2026 StreamCast. All rights reserved.</p>
+    </footer>
+
+    <!-- モバイル用 ボトムナビゲーションバー -->
+    <nav class="md:hidden fixed bottom-0 left-0 right-0 h-16 bg-[#00050d]/95 backdrop-blur-xl border-t border-white/10 z-50 flex items-center justify-around px-2 text-[10px] font-bold">
+        <a href="/video/" class="flex flex-col items-center gap-1 text-gray-400 hover:text-white transition-colors">
+            <i class="fas fa-home text-base"></i>
+            <span>ホーム</span>
+        </a>
+        <a href="/video/search.html" class="flex flex-col items-center gap-1 text-[#00a8e1]">
+            <i class="fas fa-search text-base"></i>
+            <span>検索</span>
+        </a>
+        <a href="/video/playlist.html" class="flex flex-col items-center gap-1 text-gray-400 hover:text-white transition-colors">
+            <i class="fas fa-list text-base"></i>
+            <span>リスト</span>
+        </a>
+        <a href="/video/live.html" class="flex flex-col items-center gap-1 text-gray-400 hover:text-white transition-colors">
+            <span class="relative">
+                <i class="fas fa-broadcast-tower text-base"></i>
+                <span class="absolute -top-1 -right-1 w-2 h-2 rounded-full bg-red-500 animate-pulse"></span>
+            </span>
+            <span>ライブTV</span>
+        </a>
+        <a href="/video/login.html" id="mobile-bottom-user-link" class="flex flex-col items-center gap-1 text-gray-400 hover:text-white transition-colors">
+            <i class="fas fa-user-circle text-base"></i>
+            <span>マイページ</span>
+        </a>
+    </nav>
+
+    <script>
+        let currentQuery = '';
+        let currentType = 'all';
+        let currentSort = 'relevance';
+        let currentDuration = 'all';
+        let currentDate = 'all';
+        let viewMode = 'list'; // 'list' or 'grid'
+        let currentUser = null;
+
+        // 初期化
+        window.addEventListener('DOMContentLoaded', async () => {
+            await checkAuth();
+
+            // URLパラメータから初期値を復元
+            const params = new URLSearchParams(window.location.search);
+            currentQuery = params.get('q') || '';
+            currentType = params.get('type') || 'all';
+            currentSort = params.get('sort') || 'relevance';
+            currentDuration = params.get('duration') || 'all';
+            currentDate = params.get('date') || 'all';
+
+            document.getElementById('search-input').value = currentQuery;
+            if (currentQuery) {
+                document.getElementById('clear-search-btn').classList.remove('hidden');
+            }
+
+            updateFilterUI();
+            runSearch();
+
+            // サジェスト設定
+            setupSuggestions();
+        });
+
+        async function checkAuth() {
+            const token = localStorage.getItem('token');
+            if (!token) return;
+            try {
+                const res = await fetch('/video/api/users/me', {
+                    headers: { 'Authorization': `Bearer ${token}` }
+                });
+                if (res.ok) {
+                    currentUser = await res.json();
+                    document.getElementById('btn-login').classList.add('hidden');
+                    const link = document.getElementById('user-profile-link');
+                    link.classList.remove('hidden');
+                    link.href = `/video/channel.html?id=${currentUser.id}`;
+                    const mLink = document.getElementById('mobile-bottom-user-link');
+                    if (mLink) mLink.href = `/video/channel.html?id=${currentUser.id}`;
+                    const avatar = document.getElementById('user-avatar');
+                    if (currentUser.icon) {
+                        avatar.style.backgroundImage = `url('/video/uploads/users/${currentUser.icon}')`;
+                        avatar.textContent = '';
+                    } else {
+                        avatar.textContent = (currentUser.display_name || currentUser.username || '?').charAt(0).toUpperCase();
+                    }
+                    if (currentUser.role === 'uploader' || currentUser.role === 'admin') {
+                        document.getElementById('nav-studio-btn').classList.remove('hidden');
+                    }
+                }
+            } catch(e) {}
+        }
+
+        function formatDuration(sec) {
+            if (!sec || isNaN(sec)) return '0:00';
+            const s = Math.floor(sec);
+            const m = Math.floor(s / 60);
+            const remainS = s % 60;
+            const h = Math.floor(m / 60);
+            const remainM = m % 60;
+            if (h > 0) {
+                return `${h}:${String(remainM).padStart(2, '0')}:${String(remainS).padStart(2, '0')}`;
+            }
+            return `${remainM}:${String(remainS).padStart(2, '0')}`;
+        }
+
+        function formatDate(dt) {
+            if (!dt) return '';
+            const d = new Date(dt);
+            const now = new Date();
+            const diffMs = now - d;
+            const diffSec = Math.floor(diffMs / 1000);
+            const diffMin = Math.floor(diffSec / 60);
+            const diffHours = Math.floor(diffMin / 60);
+            const diffDays = Math.floor(diffHours / 24);
+
+            if (diffDays > 30) return `${d.getFullYear()}/${d.getMonth()+1}/${d.getDate()}`;
+            if (diffDays > 0) return `${diffDays}日前`;
+            if (diffHours > 0) return `${diffHours}時間前`;
+            if (diffMin > 0) return `${diffMin}分前`;
+            return 'たった今';
+        }
+
+        function handleSearchSubmit(e) {
+            e.preventDefault();
+            const q = document.getElementById('search-input').value.trim();
+            currentQuery = q;
+            hideSuggestions();
+            syncUrlAndSearch();
+        }
+
+        function clearSearch() {
+            document.getElementById('search-input').value = '';
+            document.getElementById('clear-search-btn').classList.add('hidden');
+            currentQuery = '';
+            syncUrlAndSearch();
+        }
+
+        function quickSearch(q) {
+            document.getElementById('search-input').value = q;
+            currentQuery = q;
+            syncUrlAndSearch();
+        }
+
+        function setFilter(key, val) {
+            if (key === 'type') currentType = val;
+            if (key === 'sort') currentSort = val;
+            if (key === 'duration') currentDuration = val;
+            if (key === 'date') currentDate = val;
+            updateFilterUI();
+            syncUrlAndSearch();
+        }
+
+        function resetFilters() {
+            currentType = 'all';
+            currentSort = 'relevance';
+            currentDuration = 'all';
+            currentDate = 'all';
+            updateFilterUI();
+            syncUrlAndSearch();
+        }
+
+        function toggleFilterDrawer() {
+            const drawer = document.getElementById('filter-drawer');
+            const chevron = document.getElementById('filter-chevron');
+            const isHidden = drawer.classList.contains('hidden');
+            drawer.classList.toggle('hidden');
+            chevron.style.transform = isHidden ? 'rotate(180deg)' : 'rotate(0deg)';
+        }
+
+        function setViewMode(mode) {
+            viewMode = mode;
+            document.getElementById('btn-view-list').className = mode === 'list' 
+                ? 'px-3 py-1.5 rounded-lg text-xs font-bold bg-[#00a8e1] text-white transition-colors' 
+                : 'px-3 py-1.5 rounded-lg text-xs font-bold text-gray-400 hover:text-white transition-colors';
+            document.getElementById('btn-view-grid').className = mode === 'grid' 
+                ? 'px-3 py-1.5 rounded-lg text-xs font-bold bg-[#00a8e1] text-white transition-colors' 
+                : 'px-3 py-1.5 rounded-lg text-xs font-bold text-gray-400 hover:text-white transition-colors';
+            renderVideos(lastVideosData);
+        }
+
+        function updateFilterUI() {
+            // ピル
+            document.querySelectorAll('.type-pill').forEach(btn => {
+                const isSelected = btn.id === `pill-type-${currentType}`;
+                btn.className = isSelected
+                    ? 'type-pill px-4 py-1.5 rounded-full text-xs font-bold bg-[#00a8e1] text-white whitespace-nowrap transition-colors shadow-md'
+                    : 'type-pill px-4 py-1.5 rounded-full text-xs font-bold bg-white/5 hover:bg-white/10 text-gray-300 whitespace-nowrap transition-colors';
+            });
+
+            // ドロワー内のボタンスタイル
+            const updateGroup = (selector, activeVal) => {
+                document.querySelectorAll(selector).forEach(b => {
+                    const isActive = b.getAttribute('data-value') === activeVal;
+                    b.className = isActive
+                        ? `${selector.replace('.', '')} w-full text-left px-3 py-1.5 rounded-lg text-xs font-bold bg-[#00a8e1]/20 text-[#00a8e1] border border-[#00a8e1]/40`
+                        : `${selector.replace('.', '')} w-full text-left px-3 py-1.5 rounded-lg text-xs font-bold text-gray-400 hover:text-white hover:bg-white/5 transition-colors`;
+                });
+            };
+
+            updateGroup('.filter-type-btn', currentType);
+            updateGroup('.filter-sort-btn', currentSort);
+            updateGroup('.filter-duration-btn', currentDuration);
+            updateGroup('.filter-date-btn', currentDate);
+        }
+
+        function syncUrlAndSearch() {
+            const params = new URLSearchParams();
+            if (currentQuery) params.set('q', currentQuery);
+            if (currentType !== 'all') params.set('type', currentType);
+            if (currentSort !== 'relevance') params.set('sort', currentSort);
+            if (currentDuration !== 'all') params.set('duration', currentDuration);
+            if (currentDate !== 'all') params.set('date', currentDate);
+
+            const newUrl = `${window.location.pathname}?${params.toString()}`;
+            window.history.pushState({}, '', newUrl);
+
+            runSearch();
+        }
+
+        let lastVideosData = [];
+
+        async function runSearch() {
+            const countText = document.getElementById('search-count-text');
+            const qText = document.getElementById('search-query-text');
+            qText.textContent = currentQuery ? `「${currentQuery}」の検索結果` : 'すべてのコンテンツ';
+            countText.textContent = '検索中...';
+            if (currentQuery) saveRecentSearch(currentQuery);
+            renderRecentSearches();
+
+            const params = new URLSearchParams({
+                q: currentQuery,
+                type: currentType,
+                sort: currentSort,
+                duration: currentDuration,
+                date: currentDate
+            });
+
+            try {
+                let transcriptRows = [];
+                if (currentQuery && (currentType === 'all' || currentType === 'transcript')) {
+                    try {
+                        const tRes = await fetch(`/video/api/search/transcript?q=${encodeURIComponent(currentQuery)}`);
+                        if (tRes.ok) transcriptRows = await tRes.json();
+                    } catch (e) {}
+                }
+
+                const trSec = document.getElementById('section-transcript');
+                const trBox = document.getElementById('transcript-container');
+                const fmtSec = (s) => {
+                    const sec = Math.max(0, Math.floor(s || 0));
+                    const m = Math.floor(sec / 60);
+                    const r = sec % 60;
+                    return `${m}:${String(r).padStart(2, '0')}`;
+                };
+                if (trSec && trBox) {
+                    if (Array.isArray(transcriptRows) && transcriptRows.length > 0) {
+                        trSec.classList.remove('hidden');
+                        trBox.innerHTML = transcriptRows.map(c => `
+                            <a href="/video/watch.html?id=${encodeURIComponent(c.video_id)}&t=${Number(c.start_sec) || 0}" class="flex items-start gap-3 bg-[#141c2c] hover:bg-[#1b273d] border border-white/10 hover:border-sky-400/50 rounded-xl p-3 transition-all">
+                                <img src="${c.thumbnail ? `/video/stream/${encodeURIComponent(c.video_id)}/${encodeURIComponent(c.thumbnail)}` : '/video/default_thumb.jpg'}" loading="lazy" decoding="async" onerror="this.src='/video/default_thumb.jpg'" class="w-24 aspect-video rounded-lg object-cover bg-black shrink-0">
+                                <div class="min-w-0 flex-1 space-y-1">
+                                    <div class="flex items-center gap-2">
+                                        <span class="px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 font-mono text-[10px] font-bold shrink-0">${fmtSec(c.start_sec)}</span>
+                                        <span class="text-xs font-bold text-white truncate">${scEscapeHtml(c.video_title || c.video_id)}</span>
+                                    </div>
+                                    <p class="text-xs text-gray-300 line-clamp-2">「${highlightSafeText(c.text, currentQuery)}」</p>
+                                </div>
+                            </a>
+                        `).join('');
+                    } else {
+                        trSec.classList.add('hidden');
+                    }
+                }
+
+                if (currentType === 'transcript') {
+                    document.getElementById('section-lives').classList.add('hidden');
+                    document.getElementById('section-channels').classList.add('hidden');
+                    document.getElementById('section-playlists').classList.add('hidden');
+                    document.getElementById('section-videos').classList.add('hidden');
+                    countText.textContent = `セリフ一致 ${transcriptRows.length} 件`;
+                    document.getElementById('empty-state').classList.toggle('hidden', transcriptRows.length > 0);
+                    return;
+                }
+
+                const res = await fetch(`/video/api/search?${params.toString()}`);
+                const data = await res.json();
+
+                const totalWithTr = (data.total || 0) + transcriptRows.length;
+                countText.textContent = `約 ${totalWithTr} 件の結果`;
+
+                if (totalWithTr === 0) {
+                    document.getElementById('section-lives').classList.add('hidden');
+                    document.getElementById('section-channels').classList.add('hidden');
+                    document.getElementById('section-playlists').classList.add('hidden');
+                    document.getElementById('section-videos').classList.add('hidden');
+                    document.getElementById('empty-state').classList.remove('hidden');
+                    return;
+                }
+
+                document.getElementById('empty-state').classList.add('hidden');
+
+                // 1. ライブ
+                const livesSec = document.getElementById('section-lives');
+                const livesContainer = document.getElementById('lives-container');
+                if (data.lives && data.lives.length > 0) {
+                    livesSec.classList.remove('hidden');
+                    livesContainer.innerHTML = data.lives.map(l => {
+                        const thumbUrl = l.thumbnail 
+                            ? `/video/uploads/live/${l.thumbnail}` 
+                            : (l.uploader_icon ? `/video/uploads/users/${l.uploader_icon}` : '/video/default_thumb.jpg');
+                        return `
+                        <div onclick="window.location.href='/video/watch.html?id=${l.id}&live=1'" class="bg-[#161f30] border border-red-500/30 hover:border-red-500 rounded-2xl overflow-hidden group cursor-pointer shadow-xl transition-all hover:scale-[1.02]">
+                            <div class="relative aspect-video bg-black flex items-center justify-center overflow-hidden">
+                                <img src="${thumbUrl}" loading="lazy" decoding="async" onerror="this.src='/video/default_thumb.jpg'" class="w-full h-full object-cover">
+                                <div class="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-black/20"></div>
+                                <div class="absolute top-3 left-3 bg-red-600 text-white font-black text-[10px] px-2.5 py-1 rounded-md uppercase tracking-wider flex items-center gap-1.5 shadow-lg animate-pulse">
+                                    <span class="w-2 h-2 rounded-full bg-white"></span> LIVE
+                                </div>
+                                <div class="absolute bottom-3 right-3 bg-black/70 backdrop-blur-md text-white font-bold text-[11px] px-2 py-0.5 rounded flex items-center gap-1">
+                                    <i class="fas fa-user text-red-400"></i> ${l.viewer_count || 0}人
+                                </div>
+                            </div>
+                            <div class="p-4">
+                                <h3 class="text-sm font-bold text-white group-hover:text-red-400 transition-colors line-clamp-1 mb-1">${escapeHtml(l.title)}</h3>
+                                <p class="text-xs text-gray-400 flex items-center gap-2">
+                                    <i class="fas fa-user-circle text-[#00a8e1]"></i>
+                                    <span>${escapeHtml(l.uploader_name || '配信者')}</span>
+                                </p>
+                            </div>
+                        </div>
+                    `;}).join('');
+                } else {
+                    livesSec.classList.add('hidden');
+                }
+
+                // 2. チャンネル
+                const chanSec = document.getElementById('section-channels');
+                const chanContainer = document.getElementById('channels-container');
+                if (data.channels && data.channels.length > 0) {
+                    chanSec.classList.remove('hidden');
+                    chanContainer.innerHTML = data.channels.map(c => `
+                        <div onclick="window.location.href='/video/channel.html?id=${c.id}'" class="bg-[#161f30] hover:bg-[#1a253a] border border-white/10 hover:border-[#00a8e1]/40 rounded-2xl p-4 flex items-center gap-4 cursor-pointer transition-all shadow-lg group">
+                            <div class="w-14 h-14 rounded-full bg-[#00a8e1] flex items-center justify-center text-xl font-black text-white bg-cover bg-center border-2 border-white/10 flex-shrink-0"
+                                style="${c.icon ? `background-image:url('/video/uploads/users/${c.icon}')` : ''}">
+                                ${c.icon ? '' : scEscapeHtml((c.display_name || c.username || '?').charAt(0).toUpperCase())}
+                            </div>
+                            <div class="flex-1 min-w-0">
+                                <h3 class="text-sm font-bold text-white group-hover:text-[#00a8e1] transition-colors truncate">${escapeHtml(c.display_name || c.username)}</h3>
+                                <p class="text-xs text-gray-400 font-mono truncate">@${escapeHtml(c.username)}</p>
+                                <p class="text-[11px] text-gray-500 mt-1 flex items-center gap-2">
+                                    <span>登録者 ${c.subscriber_count || 0}人</span>
+                                    <span>•</span>
+                                    <span>動画 ${c.video_count || 0}本</span>
+                                </p>
+                            </div>
+                            <span class="text-xs text-[#00a8e1] font-bold px-3 py-1 rounded-full bg-[#00a8e1]/10 border border-[#00a8e1]/30 flex-shrink-0 group-hover:bg-[#00a8e1] group-hover:text-white transition-colors">
+                                表示
+                            </span>
+                        </div>
+                    `).join('');
+                } else {
+                    chanSec.classList.add('hidden');
+                }
+
+                // 3. プレイリスト
+                const plSec = document.getElementById('section-playlists');
+                const plContainer = document.getElementById('playlists-container');
+                if (data.playlists && data.playlists.length > 0) {
+                    plSec.classList.remove('hidden');
+                    plContainer.innerHTML = data.playlists.map(pl => {
+                        const thumbUrl = (pl.first_thumbnail && pl.first_video_id) 
+                            ? `/video/stream/${pl.first_video_id}/${pl.first_thumbnail}` 
+                            : '/video/default_thumb.jpg';
+                        return `
+                            <div onclick="window.location.href='/video/playlist.html?id=${pl.id}'" class="bg-[#161f30] border border-white/10 hover:border-[#00a8e1]/40 rounded-2xl overflow-hidden group cursor-pointer shadow-xl transition-all hover:scale-[1.02]">
+                                <div class="relative aspect-video bg-black">
+                                    <img src="${thumbUrl}" loading="lazy" decoding="async" class="w-full h-full object-cover">
+                                    <div class="absolute inset-y-0 right-0 w-2/5 bg-black/80 backdrop-blur-sm flex flex-col items-center justify-center text-white">
+                                        <i class="fas fa-list text-xl mb-1 text-[#00a8e1]"></i>
+                                        <span class="text-xs font-black">${pl.video_count || 0}</span>
+                                        <span class="text-[9px] uppercase tracking-wider text-gray-400">VIDEOS</span>
+                                    </div>
+                                </div>
+                                <div class="p-3.5">
+                                    <h3 class="text-xs font-bold text-white group-hover:text-[#00a8e1] transition-colors truncate mb-1">${escapeHtml(pl.title)}</h3>
+                                    <p class="text-[11px] text-gray-400 flex items-center gap-1.5">
+                                        <span>${escapeHtml(pl.uploader_name || 'StreamCast')}</span>
+                                        <span>•</span>
+                                        <span>プレイリスト</span>
+                                    </p>
+                                </div>
+                            </div>
+                        `;
+                    }).join('');
+                } else {
+                    plSec.classList.add('hidden');
+                }
+
+                // 4. 動画
+                lastVideosData = data.videos || [];
+                renderVideos(lastVideosData);
+
+            } catch (e) {
+                console.error(e);
+                countText.textContent = '検索中にエラーが発生しました';
+            }
+        }
+
+        function renderVideos(videos) {
+            const vSec = document.getElementById('section-videos');
+            const vContainer = document.getElementById('videos-container');
+
+            if (!videos || videos.length === 0) {
+                vSec.classList.add('hidden');
+                return;
+            }
+            vSec.classList.remove('hidden');
+
+            if (viewMode === 'grid') {
+                vContainer.className = 'grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-6';
+                vContainer.innerHTML = videos.map(v => {
+                    const thumbUrl = v.thumbnail ? `/video/stream/${v.id}/${v.thumbnail}` : '/video/default_thumb.jpg';
+                    return `
+                        <div onclick="window.location.href='/video/watch.html?id=${v.id}'" class="bg-[#161f30] border border-white/10 hover:border-[#00a8e1]/40 rounded-2xl overflow-hidden group cursor-pointer shadow-xl transition-all hover:scale-[1.02]">
+                            <div class="relative aspect-video bg-black">
+                                <img src="${thumbUrl}" loading="lazy" decoding="async" class="w-full h-full object-cover">
+                                <div class="absolute bottom-2 right-2 bg-black/80 text-white font-mono font-bold text-[10px] px-1.5 py-0.5 rounded">
+                                    ${formatDuration(v.duration)}
+                                </div>
+                            </div>
+                            <div class="p-3.5 flex gap-3">
+                                <a href="/video/channel.html?id=${v.uploader_id}" onclick="event.stopPropagation()" class="flex-shrink-0">
+                                    <div class="w-8 h-8 rounded-full bg-[#00a8e1] flex items-center justify-center text-xs font-bold text-white bg-cover bg-center border border-white/10"
+                                        style="${v.uploader_icon ? `background-image:url('/video/uploads/users/${v.uploader_icon}')` : ''}">
+                                        ${v.uploader_icon ? '' : scEscapeHtml((v.uploader_name || '?').charAt(0).toUpperCase())}
+                                    </div>
+                                </a>
+                                <div class="flex-1 min-w-0">
+                                    <h3 class="text-xs font-bold text-white group-hover:text-[#00a8e1] transition-colors line-clamp-2 leading-tight mb-1">${escapeHtml(v.title)}</h3>
+                                    <p class="text-[11px] text-gray-400 hover:text-white truncate">
+                                        <a href="/video/channel.html?id=${v.uploader_id}" onclick="event.stopPropagation()">${escapeHtml(v.uploader_name || 'クリエイター')}</a>
+                                    </p>
+                                    <p class="text-[10px] text-gray-500 mt-0.5">
+                                        ${v.views || 0} 回視聴 • ${formatDate(v.created_at)}
+                                    </p>
+                                </div>
+                            </div>
+                        </div>
+                    `;
+                }).join('');
+            } else {
+                // リスト表示 (YouTube風ワイドカード)
+                vContainer.className = 'space-y-4';
+                vContainer.innerHTML = videos.map(v => {
+                    const thumbUrl = v.thumbnail ? `/video/stream/${v.id}/${v.thumbnail}` : '/video/default_thumb.jpg';
+                    return `
+                        <div onclick="window.location.href='/video/watch.html?id=${v.id}'" class="bg-[#161f30] hover:bg-[#1a253a] border border-white/10 hover:border-[#00a8e1]/40 rounded-2xl overflow-hidden group cursor-pointer transition-all shadow-xl flex flex-col sm:flex-row gap-4 p-3 md:p-4">
+                            <!-- サムネイル -->
+                            <div class="relative sm:w-64 md:w-80 aspect-video bg-black rounded-xl overflow-hidden flex-shrink-0">
+                                <img src="${thumbUrl}" loading="lazy" decoding="async" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300">
+                                <div class="absolute bottom-2 right-2 bg-black/80 backdrop-blur-md text-white font-mono font-bold text-[10px] px-2 py-0.5 rounded shadow">
+                                    ${formatDuration(v.duration)}
+                                </div>
+                            </div>
+                            <!-- 詳細情報 -->
+                            <div class="flex-1 min-w-0 flex flex-col justify-between py-1">
+                                <div>
+                                    <h3 class="text-sm md:text-base font-bold text-white group-hover:text-[#00a8e1] transition-colors line-clamp-2 mb-2 leading-snug">
+                                        ${escapeHtml(v.title)}
+                                    </h3>
+                                    <p class="text-xs text-gray-400 flex items-center gap-2 mb-3">
+                                        <span>${v.views || 0} 回視聴</span>
+                                        <span>•</span>
+                                        <span>${formatDate(v.created_at)}</span>
+                                        ${v.category ? `<span class="bg-white/10 px-2 py-0.5 rounded text-[10px] text-gray-300 font-bold uppercase">${escapeHtml(v.category)}</span>` : ''}
+                                    </p>
+                                    <!-- 投稿者 -->
+                                    <div class="flex items-center gap-2 mb-3">
+                                        <a href="/video/channel.html?id=${v.uploader_id}" onclick="event.stopPropagation()" class="flex-shrink-0">
+                                            <div class="w-6 h-6 rounded-full bg-[#00a8e1] flex items-center justify-center text-[10px] font-bold text-white bg-cover bg-center"
+                                                style="${v.uploader_icon ? `background-image:url('/video/uploads/users/${v.uploader_icon}')` : ''}">
+                                                ${v.uploader_icon ? '' : scEscapeHtml((v.uploader_name || '?').charAt(0).toUpperCase())}
+                                            </div>
+                                        </a>
+                                        <a href="/video/channel.html?id=${v.uploader_id}" onclick="event.stopPropagation()" class="text-xs text-gray-300 hover:text-white font-medium hover:underline">
+                                            ${escapeHtml(v.uploader_name || 'クリエイター')}
+                                        </a>
+                                    </div>
+                                    <!-- 説明文プレビュー -->
+                                    <p class="text-xs text-gray-400 line-clamp-2 leading-relaxed">
+                                        ${escapeHtml(v.description || '説明はありません。')}
+                                    </p>
+                                </div>
+                            </div>
+                        </div>
+                    `;
+                }).join('');
+            }
+        }
+
+        // サジェスト処理
+        let suggestTimer = null;
+        function setupSuggestions() {
+            const input = document.getElementById('search-input');
+            const clearBtn = document.getElementById('clear-search-btn');
+
+            input.addEventListener('input', () => {
+                const q = input.value.trim();
+                clearBtn.classList.toggle('hidden', !q);
+                clearTimeout(suggestTimer);
+                if (!q) {
+                    hideSuggestions();
+                    return;
+                }
+                suggestTimer = setTimeout(() => fetchSuggestions(q), 250);
+            });
+
+            document.addEventListener('click', (e) => {
+                if (!e.target.closest('#search-input') && !e.target.closest('#search-suggestions')) {
+                    hideSuggestions();
+                }
+            });
+        }
+
+        async function fetchSuggestions(q) {
+            try {
+                const res = await fetch(`/video/api/search/suggestions?q=${encodeURIComponent(q)}`);
+                const items = await res.json();
+                const box = document.getElementById('search-suggestions');
+                if (!items || items.length === 0) {
+                    hideSuggestions();
+                    return;
+                }
+                box.innerHTML = items.map(it => `
+                    <div onclick="selectSuggestion('${escapeJs(it.title)}')" class="px-4 py-2.5 hover:bg-white/10 cursor-pointer flex items-center justify-between transition-colors">
+                        <div class="flex items-center gap-3 truncate">
+                            <i class="fas fa-search text-gray-400 text-xs"></i>
+                            <span class="text-xs text-white truncate font-medium">${escapeHtml(it.title)}</span>
+                        </div>
+                        <span class="text-[10px] text-gray-400 bg-white/5 px-2 py-0.5 rounded font-mono uppercase">${escapeHtml(it.category || 'video')}</span>
+                    </div>
+                `).join('');
+                box.classList.remove('hidden');
+            } catch(e) {}
+        }
+
+        function hideSuggestions() {
+            document.getElementById('search-suggestions').classList.add('hidden');
+        }
+
+        function selectSuggestion(title) {
+            document.getElementById('search-input').value = title;
+            currentQuery = title;
+            hideSuggestions();
+            syncUrlAndSearch();
+        }
+
+        function escapeHtml(str) {
+            if (!str) return '';
+            return String(str)
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#039;');
+        }
+
+        function escapeJs(str) {
+            if (!str) return '';
+            return String(str).replace(/'/g, "\\'").replace(/"/g, '\\"');
+        }
+
+        function highlightSafeText(raw, query) {
+            const safe = scEscapeHtml(raw || '');
+            const q = String(query || '').trim();
+            if (!q) return safe;
+            const escQ = scEscapeHtml(q).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            try {
+                return safe.replace(new RegExp(`(${escQ})`, 'gi'), '<mark class="bg-sky-500/30 text-sky-200 px-0.5 rounded">$1</mark>');
+            } catch (e) {
+                return safe;
+            }
+        }
+
+        function saveRecentSearch(q) {
+            const term = String(q || '').trim();
+            if (!term || term.length > 60) return;
+            try {
+                const cur = JSON.parse(localStorage.getItem('sc_recent_searches') || '[]');
+                const next = [term, ...(Array.isArray(cur) ? cur.filter(x => x !== term) : [])].slice(0, 6);
+                localStorage.setItem('sc_recent_searches', JSON.stringify(next));
+            } catch (e) {}
+        }
+
+        function renderRecentSearches() {
+            const bar = document.getElementById('recent-searches-bar');
+            const listEl = document.getElementById('recent-searches-list');
+            if (!bar || !listEl) return;
+            let items = [];
+            try { items = JSON.parse(localStorage.getItem('sc_recent_searches') || '[]'); } catch (e) {}
+            if (!Array.isArray(items) || items.length === 0) {
+                bar.classList.add('hidden');
+                bar.classList.remove('flex');
+                return;
+            }
+            bar.classList.remove('hidden');
+            bar.classList.add('flex');
+            listEl.innerHTML = items.map(term => `
+                <button type="button" onclick="quickSearch('${escapeJs(term)}')" class="px-2.5 py-1 rounded-full bg-white/5 hover:bg-white/15 border border-white/10 text-[11px] text-gray-200 transition-colors">${scEscapeHtml(term)}</button>
+            `).join('');
+        }
+
+        function clearRecentSearches() {
+            localStorage.removeItem('sc_recent_searches');
+            renderRecentSearches();
+            if (typeof uiToast === 'function') uiToast('検索履歴を消去しました');
+        }
+    </script>
+</body>
+</html>

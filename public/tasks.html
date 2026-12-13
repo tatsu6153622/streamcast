@@ -1,0 +1,913 @@
+<!DOCTYPE html>
+<html lang="ja" class="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>処理モニター - StreamCast</title>
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22 fill=%22%2300a8e1%22>▶</text></svg>">
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="/video/ui-dialog.js"></script>
+    <script src="/video/common.js"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+    <style>
+        body {
+            background-color: #0b0d11;
+            color: #f3f4f6;
+            font-family: "Noto Sans JP", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        }
+    </style>
+</head>
+<body class="min-h-screen flex flex-col opacity-0 transition-opacity duration-200">
+
+    <header class="sticky top-0 z-40 h-14 sm:h-16 bg-[#0e1626]/95 backdrop-blur-md border-b border-white/10">
+        <div class="max-w-[1680px] mx-auto h-full px-3.5 sm:px-6 flex items-center justify-between gap-2">
+            <div class="flex items-center gap-2.5 min-w-0">
+                <a href="/video/manage.html" class="px-2.5 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-gray-300 hover:text-white text-xs font-bold flex items-center gap-1.5 shrink-0">
+                    <i class="fas fa-arrow-left"></i><span class="hidden sm:inline">管理画面</span>
+                </a>
+                <h1 class="text-sm sm:text-base font-bold text-white truncate flex items-center gap-2">
+                    <i class="fas fa-layer-group text-[#0ea5e9]"></i>
+                    <span>サーバー処理モニター</span>
+                </h1>
+            </div>
+            <div class="flex items-center gap-1.5 sm:gap-2 shrink-0">
+                <button type="button" id="btn-auto-poll" onclick="toggleAutoPoll()" class="px-2.5 py-1.5 rounded-lg bg-sky-500/15 border border-sky-500/35 text-sky-300 text-xs font-bold flex items-center gap-1.5">
+                    <i class="fas fa-sync-alt"></i><span class="hidden sm:inline">自動更新 ON</span>
+                </button>
+                <button type="button" onclick="loadTasksNow(false)" class="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-gray-200 text-xs font-bold" title="今すぐ更新">
+                    <i class="fas fa-rotate-right"></i>
+                </button>
+                <a href="/video/" class="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-gray-200 text-xs font-bold hidden sm:inline-flex items-center gap-1">
+                    <i class="fas fa-home"></i><span>サイト</span>
+                </a>
+            </div>
+        </div>
+    </header>
+
+    <main class="flex-1 w-full max-w-[1680px] mx-auto px-3.5 sm:px-6 py-5 space-y-5">
+
+        <!-- 全体ステータス & 一括制御バー -->
+        <section class="bg-[#141e33] border border-white/10 rounded-2xl p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <div class="grid grid-cols-2 sm:grid-cols-5 gap-3 flex-1 text-xs">
+                <div class="bg-black/30 border border-white/5 rounded-xl px-3 py-2.5">
+                    <div class="text-[10px] text-gray-400">実行中</div>
+                    <div id="stat-active" class="text-lg font-black text-[#0ea5e9] font-mono">0</div>
+                </div>
+                <div class="bg-black/30 border border-white/5 rounded-xl px-3 py-2.5">
+                    <div class="text-[10px] text-gray-400">待機中</div>
+                    <div id="stat-queued" class="text-lg font-black text-amber-300 font-mono">0</div>
+                </div>
+                <div class="bg-black/30 border border-white/5 rounded-xl px-3 py-2.5">
+                    <div class="text-[10px] text-gray-400">CPU</div>
+                    <div id="stat-cpu" class="text-lg font-black text-white font-mono">--%</div>
+                </div>
+                <div class="bg-black/30 border border-white/5 rounded-xl px-3 py-2.5">
+                    <div class="text-[10px] text-gray-400">メモリ</div>
+                    <div id="stat-mem" class="text-lg font-black text-white font-mono">--%</div>
+                </div>
+                <div class="bg-black/30 border border-white/5 rounded-xl px-3 py-2.5 col-span-2 sm:col-span-1">
+                    <div class="text-[10px] text-gray-400">空き容量</div>
+                    <div id="stat-disk" class="text-lg font-black text-emerald-400 font-mono">-- GB</div>
+                </div>
+            </div>
+            <div class="flex flex-wrap items-center gap-2 shrink-0">
+                <button type="button" onclick="toggleQueuePause('all', true)" class="px-3.5 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/35 text-amber-200 text-xs font-bold flex items-center gap-1.5">
+                    <i class="fas fa-pause"></i><span>すべて一時停止</span>
+                </button>
+                <button type="button" onclick="toggleQueuePause('all', false)" class="px-3.5 py-2 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/35 text-emerald-200 text-xs font-bold flex items-center gap-1.5">
+                    <i class="fas fa-play"></i><span>すべて再開</span>
+                </button>
+            </div>
+        </section>
+
+        <!-- 拡張ROM 処理分散ノード状況バー -->
+        <section id="remote-compute-bar" class="hidden bg-[#141e33] border border-sky-500/25 rounded-2xl px-4 py-3 text-xs flex flex-wrap items-center justify-between gap-3"></section>
+
+        <!-- カテゴリフィルタタブ -->
+        <div class="flex items-center gap-1.5 overflow-x-auto pb-1 text-xs font-bold whitespace-nowrap">
+            <button type="button" onclick="setFilterTab('all')" data-tab="all" class="task-tab px-3.5 py-1.5 rounded-full bg-[#0ea5e9] text-white">すべて</button>
+            <button type="button" onclick="setFilterTab('downloads')" data-tab="downloads" class="task-tab px-3.5 py-1.5 rounded-full bg-white/5 text-gray-300 hover:bg-white/10">ダウンロード <span id="tab-cnt-downloads" class="font-mono opacity-80">0</span></button>
+            <button type="button" onclick="setFilterTab('transcodes')" data-tab="transcodes" class="task-tab px-3.5 py-1.5 rounded-full bg-white/5 text-gray-300 hover:bg-white/10">動画変換 <span id="tab-cnt-transcodes" class="font-mono opacity-80">0</span></button>
+            <button type="button" onclick="setFilterTab('whisper')" data-tab="whisper" class="task-tab px-3.5 py-1.5 rounded-full bg-white/5 text-gray-300 hover:bg-white/10">文字起こし <span id="tab-cnt-whisper" class="font-mono opacity-80">0</span></button>
+            <button type="button" onclick="setFilterTab('intros')" data-tab="intros" class="task-tab px-3.5 py-1.5 rounded-full bg-white/5 text-gray-300 hover:bg-white/10">OP/ED検出 <span id="tab-cnt-intros" class="font-mono opacity-80">0</span></button>
+            <button type="button" onclick="setFilterTab('transfers')" data-tab="transfers" class="task-tab px-3.5 py-1.5 rounded-full bg-white/5 text-gray-300 hover:bg-white/10">ROM転送 <span id="tab-cnt-transfers" class="font-mono opacity-80">0</span></button>
+        </div>
+
+        <!-- 1. ダウンロードキュー -->
+        <section id="sec-downloads" class="task-section bg-[#141e33] border border-white/10 rounded-2xl p-4 sm:p-5 space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-3">
+                <div class="flex items-center gap-2 text-sm font-bold text-white">
+                    <i class="fas fa-download text-sky-400"></i>
+                    <span>ダウンロード</span>
+                    <span id="badge-dl-paused" class="hidden text-[10px] px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-400/35">一時停止中</span>
+                    <span id="badge-dl-bp" class="hidden text-[10px] px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300"></span>
+                </div>
+                <button type="button" id="btn-pause-downloads" onclick="toggleQueuePause('downloads', !lastQueuesState.downloadsPaused)" class="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-xs font-bold text-gray-200 flex items-center gap-1.5">
+                    <i class="fas fa-pause"></i><span>一時停止</span>
+                </button>
+            </div>
+            <div id="list-downloads" class="space-y-2 text-xs"></div>
+        </section>
+
+        <!-- 2. 動画変換 (トランスコード) -->
+        <section id="sec-transcodes" class="task-section bg-[#141e33] border border-white/10 rounded-2xl p-4 sm:p-5 space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-3">
+                <div class="flex items-center gap-2 text-sm font-bold text-white">
+                    <i class="fas fa-film text-emerald-400"></i>
+                    <span>動画変換</span>
+                    <span id="badge-tc-paused" class="hidden text-[10px] px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-400/35">一時停止中</span>
+                </div>
+                <button type="button" id="btn-pause-transcodes" onclick="toggleQueuePause('transcodes', !lastQueuesState.transcodesPaused)" class="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-xs font-bold text-gray-200 flex items-center gap-1.5">
+                    <i class="fas fa-pause"></i><span>一時停止</span>
+                </button>
+            </div>
+            <div id="list-transcodes" class="space-y-2 text-xs"></div>
+        </section>
+
+        <!-- 3. 文字起こし (Whisper) -->
+        <section id="sec-whisper" class="task-section bg-[#141e33] border border-white/10 rounded-2xl p-4 sm:p-5 space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-3">
+                <div class="flex items-center gap-2 text-sm font-bold text-white">
+                    <i class="fas fa-closed-captioning text-purple-400"></i>
+                    <span>文字起こし (Whisper)</span>
+                    <span id="badge-wh-paused" class="hidden text-[10px] px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-400/35">一時停止中</span>
+                </div>
+                <button type="button" id="btn-pause-whisper" onclick="toggleQueuePause('whisper', !lastQueuesState.whisperPaused)" class="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-xs font-bold text-gray-200 flex items-center gap-1.5">
+                    <i class="fas fa-pause"></i><span>一時停止</span>
+                </button>
+            </div>
+            <div id="list-whisper" class="space-y-2 text-xs"></div>
+        </section>
+
+        <!-- 4. OP/ED 自動検出 -->
+        <section id="sec-intros" class="task-section bg-[#141e33] border border-white/10 rounded-2xl p-4 sm:p-5 space-y-3">
+            <div class="flex items-center justify-between gap-2 border-b border-white/10 pb-3">
+                <div class="flex items-center gap-2 text-sm font-bold text-white">
+                    <i class="fas fa-magic text-cyan-400"></i>
+                    <span>OP/ED 検出</span>
+                </div>
+            </div>
+            <div id="list-intros" class="space-y-2 text-xs"></div>
+        </section>
+
+        <!-- 5. 拡張ROM転送 -->
+        <section id="sec-transfers" class="task-section bg-[#141e33] border border-white/10 rounded-2xl p-4 sm:p-5 space-y-3">
+            <div class="flex items-center justify-between gap-2 border-b border-white/10 pb-3">
+                <div class="flex items-center gap-2 text-sm font-bold text-white">
+                    <i class="fas fa-hard-drive text-amber-400"></i>
+                    <span>拡張ROM転送</span>
+                </div>
+            </div>
+            <div id="list-transfers" class="space-y-2 text-xs"></div>
+        </section>
+
+    </main>
+
+    <script>
+        let autoPollEnabled = true;
+        let pollTimer = null;
+        let activeFilterTab = 'all';
+        let lastQueuesState = { downloadsPaused: false, transcodesPaused: false, whisperPaused: false };
+        let lastRemoteCompute = null;
+
+        document.addEventListener('DOMContentLoaded', async () => {
+            const ok = await verifyAdminAuth();
+            if (!ok) return;
+            document.body.classList.remove('opacity-0');
+            await loadTasksNow(false);
+            startPollLoop();
+        });
+
+        async function verifyAdminAuth() {
+            const token = localStorage.getItem('token');
+            if (!token) {
+                window.location.replace('/video/login.html?redirect=' + encodeURIComponent('/video/tasks.html'));
+                return false;
+            }
+            const r = await scSafeFetchJson('/video/api/users/me', { headers: { 'Authorization': `Bearer ${token}` } });
+            if (!r.ok || !r.data || r.data.role !== 'admin') {
+                await uiAlert('管理者のみ利用できます。', '権限エラー');
+                window.location.replace('/video/');
+                return false;
+            }
+            return true;
+        }
+
+        function startPollLoop() {
+            if (pollTimer) clearInterval(pollTimer);
+            pollTimer = setInterval(() => {
+                if (autoPollEnabled && document.visibilityState === 'visible') {
+                    loadTasksNow(true);
+                }
+            }, 2500);
+        }
+
+        function toggleAutoPoll() {
+            autoPollEnabled = !autoPollEnabled;
+            const btn = document.getElementById('btn-auto-poll');
+            if (btn) {
+                btn.className = autoPollEnabled
+                    ? 'px-2.5 py-1.5 rounded-lg bg-sky-500/15 border border-sky-500/35 text-sky-300 text-xs font-bold flex items-center gap-1.5'
+                    : 'px-2.5 py-1.5 rounded-lg bg-white/5 border border-white/10 text-gray-400 text-xs font-bold flex items-center gap-1.5';
+                btn.innerHTML = `<i class="fas fa-sync-alt"></i><span class="hidden sm:inline">${autoPollEnabled ? '自動更新 ON' : '自動更新 OFF'}</span>`;
+            }
+        }
+
+        function setFilterTab(tab) {
+            activeFilterTab = tab;
+            document.querySelectorAll('.task-tab').forEach(btn => {
+                const isAct = btn.getAttribute('data-tab') === tab;
+                btn.className = isAct
+                    ? 'task-tab px-3.5 py-1.5 rounded-full bg-[#0ea5e9] text-white'
+                    : 'task-tab px-3.5 py-1.5 rounded-full bg-white/5 text-gray-300 hover:bg-white/10';
+            });
+            ['downloads', 'transcodes', 'whisper', 'intros', 'transfers'].forEach(k => {
+                const sec = document.getElementById(`sec-${k}`);
+                if (sec) sec.classList.toggle('hidden', tab !== 'all' && tab !== k);
+            });
+        }
+
+        const openTaskLogKeys = new Set();
+        function toggleTaskLog(key) {
+            if (openTaskLogKeys.has(key)) openTaskLogKeys.delete(key);
+            else openTaskLogKeys.add(key);
+            const el = document.getElementById(`task-log-${key}`);
+            if (el) el.classList.toggle('hidden', !openTaskLogKeys.has(key));
+        }
+
+        function fmtElapsed(ts) {
+            if (!ts) return '';
+            const ms = typeof ts === 'number' ? ts : new Date(ts).getTime();
+            if (!ms || isNaN(ms)) return '';
+            const sec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+            const h = Math.floor(sec / 3600);
+            const m = Math.floor((sec % 3600) / 60);
+            const s = sec % 60;
+            if (h > 0) return `${h}時間${m}分`;
+            return m > 0 ? `${m}分${s}秒` : `${s}秒`;
+        }
+
+        function fmtSecClock(sec) {
+            const s = Math.max(0, Math.floor(Number(sec) || 0));
+            const h = Math.floor(s / 3600);
+            const m = Math.floor((s % 3600) / 60);
+            const r = s % 60;
+            if (h > 0) return `${h}:${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
+            return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
+        }
+
+        function fmtEtaJp(sec) {
+            const s = Math.max(0, Math.ceil(Number(sec) || 0));
+            if (s <= 0) return '';
+            if (s < 60) return `${s}秒`;
+            const m = Math.floor(s / 60);
+            const r = s % 60;
+            if (m < 60) return r > 0 ? `${m}分${r}秒` : `${m}分`;
+            const h = Math.floor(m / 60);
+            return `${h}時間${m % 60}分`;
+        }
+
+        function fmtBytesUi(bytes) {
+            const b = Number(bytes) || 0;
+            if (b >= 1024 * 1024 * 1024) return `${(b / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+            if (b >= 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(1)} MB`;
+            if (b >= 1024) return `${Math.round(b / 1024)} KB`;
+            return `${Math.round(b)} B`;
+        }
+
+        function priorityValueToKey(p) {
+            const n = Number(p) || 0;
+            if (n >= 5) return 'high';
+            if (n <= -5) return 'low';
+            return 'normal';
+        }
+
+        function renderPriorityBadge(p) {
+            const k = priorityValueToKey(p);
+            if (k === 'high') return '<span class="px-1.5 py-0.5 rounded bg-red-500/20 text-red-300 font-bold text-[10px]">優先:高</span>';
+            if (k === 'low') return '<span class="px-1.5 py-0.5 rounded bg-white/5 text-gray-400 text-[10px]">優先:低</span>';
+            return '<span class="px-1.5 py-0.5 rounded bg-white/10 text-gray-300 text-[10px]">標準</span>';
+        }
+
+        function renderTargetBadge(targetNode) {
+            if (targetNode === 'remote') return '<span class="px-1.5 py-0.5 rounded bg-sky-500/20 border border-sky-400/35 text-sky-300 font-bold text-[10px]"><i class="fas fa-network-wired mr-1"></i>指定: 拡張ROM</span>';
+            if (targetNode === 'local') return '<span class="px-1.5 py-0.5 rounded bg-white/10 text-gray-300 text-[10px]">指定: メイン</span>';
+            return '';
+        }
+
+        function renderWorkerSelect(type, id, targetNode) {
+            if (type !== 'transcode' && type !== 'whisper') return '';
+            const rc = lastRemoteCompute || {};
+            const caps = Array.isArray(rc.capabilities) ? rc.capabilities : [];
+            const canRemote = Boolean(rc.online && caps.includes(type === 'transcode' ? 'compute-transcode' : 'compute-whisper'));
+            const cur = ['auto', 'local', 'remote'].includes(targetNode) ? targetNode : 'auto';
+            const safeId = scEscapeHtml(id);
+            const borderCls = cur === 'remote' ? 'border-sky-400/60 bg-sky-500/15 text-sky-200' : 'border-white/15 bg-black/50 text-white';
+            return `
+                <select onchange="setJobTarget('${type}','${safeId}',this.value,false)" class="border rounded-lg px-1.5 py-1 text-[11px] font-bold ${borderCls}" title="実行先サーバーを選択">
+                    <option value="auto" class="bg-[#0e1626] text-white" ${cur === 'auto' ? 'selected' : ''}>実行先: 自動</option>
+                    <option value="local" class="bg-[#0e1626] text-white" ${cur === 'local' ? 'selected' : ''}>メイン</option>
+                    <option value="remote" class="bg-[#0e1626] text-sky-300" ${cur === 'remote' ? 'selected' : ''} ${!canRemote && cur !== 'remote' ? 'disabled' : ''}>拡張ROM${!canRemote ? ' (未対応)' : ''}</option>
+                </select>
+            `;
+        }
+
+        function renderQueueControls(type, id, isPaused, priorityVal, idx, total, targetNode = 'auto') {
+            const pKey = priorityValueToKey(priorityVal);
+            const safeId = scEscapeHtml(id);
+            return `
+                <div class="flex flex-wrap items-center gap-1 shrink-0">
+                    ${renderWorkerSelect(type, id, targetNode)}
+                    <select onchange="doItemAction('${type}','${safeId}','priority',this.value)" class="bg-black/50 border border-white/15 rounded-lg px-1.5 py-1 text-[11px] text-white" title="優先度">
+                        <option value="high" ${pKey === 'high' ? 'selected' : ''}>高</option>
+                        <option value="normal" ${pKey === 'normal' ? 'selected' : ''}>標準</option>
+                        <option value="low" ${pKey === 'low' ? 'selected' : ''}>低</option>
+                    </select>
+                    <button type="button" onclick="doItemAction('${type}','${safeId}','top')" ${idx === 0 ? 'disabled' : ''} class="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 disabled:opacity-35 text-[11px] text-sky-300" title="最優先へ">
+                        <i class="fas fa-angles-up"></i>
+                    </button>
+                    <button type="button" onclick="doItemAction('${type}','${safeId}','up')" ${idx === 0 ? 'disabled' : ''} class="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 disabled:opacity-35 text-[11px]" title="上へ">
+                        <i class="fas fa-arrow-up"></i>
+                    </button>
+                    <button type="button" onclick="doItemAction('${type}','${safeId}','down')" ${idx >= total - 1 ? 'disabled' : ''} class="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 disabled:opacity-35 text-[11px]" title="下へ">
+                        <i class="fas fa-arrow-down"></i>
+                    </button>
+                    <button type="button" onclick="doItemAction('${type}','${safeId}','${isPaused ? 'resume' : 'pause'}')" class="px-2.5 py-1 rounded-lg ${isPaused ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/35' : 'bg-amber-500/20 text-amber-200 border border-amber-500/35'} text-[11px] font-bold">
+                        <i class="fas ${isPaused ? 'fa-play' : 'fa-pause'} mr-1"></i>${isPaused ? '再開' : '一時停止'}
+                    </button>
+                    <button type="button" onclick="doItemAction('${type}','${safeId}','cancel')" class="px-2 py-1 rounded-lg bg-red-500/20 hover:bg-red-500/30 text-red-300 text-[11px]" title="キャンセル">
+                        <i class="fas fa-times"></i>
+                    </button>
+                </div>
+            `;
+        }
+
+        function renderActiveControls(type, id, isPaused, activeNode = 'local') {
+            const safeId = scEscapeHtml(id);
+            let migrateBtn = '';
+            if (type === 'transcode' || type === 'whisper') {
+                const rc = lastRemoteCompute || {};
+                const caps = Array.isArray(rc.capabilities) ? rc.capabilities : [];
+                const canRemote = Boolean(rc.online && caps.includes(type === 'transcode' ? 'compute-transcode' : 'compute-whisper'));
+                if (activeNode === 'remote') {
+                    migrateBtn = `
+                        <button type="button" onclick="setJobTarget('${type}','${safeId}','local',true)" class="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 border border-white/15 text-gray-200 text-[11px] font-bold" title="この処理をメインサーバーへ移動">
+                            <i class="fas fa-server mr-1"></i>メインへ
+                        </button>`;
+                } else if (canRemote) {
+                    migrateBtn = `
+                        <button type="button" onclick="setJobTarget('${type}','${safeId}','remote',true)" class="px-2.5 py-1 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/40 text-sky-200 text-[11px] font-bold" title="この処理を拡張ROMワーカーへ移動">
+                            <i class="fas fa-network-wired mr-1"></i>拡張ROMへ
+                        </button>`;
+                }
+            }
+            return `
+                <div class="flex flex-wrap items-center gap-1.5 shrink-0">
+                    ${migrateBtn}
+                    <button type="button" onclick="doItemAction('${type}','${safeId}','${isPaused ? 'resume' : 'pause'}')" class="px-2.5 py-1 rounded-lg ${isPaused ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/35' : 'bg-amber-500/20 text-amber-200 border border-amber-500/35'} text-[11px] font-bold">
+                        <i class="fas ${isPaused ? 'fa-play' : 'fa-pause'} mr-1"></i>${isPaused ? '再開' : '一時停止'}
+                    </button>
+                    <button type="button" onclick="doItemAction('${type}','${safeId}','cancel')" class="px-2.5 py-1 rounded-lg bg-red-500/20 hover:bg-red-500/30 text-red-300 text-[11px] font-bold">
+                        <i class="fas fa-stop mr-1"></i>停止
+                    </button>
+                </div>
+            `;
+        }
+
+        function updatePauseButton(btnId, badgeId, paused) {
+            const btn = document.getElementById(btnId);
+            const badge = document.getElementById(badgeId);
+            if (badge) badge.classList.toggle('hidden', !paused);
+            if (btn) {
+                btn.className = paused
+                    ? 'px-3 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/35 text-xs font-bold text-emerald-200 flex items-center gap-1.5'
+                    : 'px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-xs font-bold text-gray-200 flex items-center gap-1.5';
+                btn.innerHTML = `<i class="fas ${paused ? 'fa-play' : 'fa-pause'}"></i><span>${paused ? '再開' : '一時停止'}</span>`;
+            }
+        }
+
+        async function loadTasksNow(silent = true) {
+            const token = localStorage.getItem('token');
+            if (!token) return;
+            const r = await scSafeFetchJson('/video/api/admin/tasks', {
+                headers: { 'Authorization': `Bearer ${token}` }
+            });
+            if (r.aborted || !r.ok) {
+                if (!silent && !r.aborted && typeof uiToast === 'function') uiToast(r.error || '取得に失敗しました', 'error');
+                return;
+            }
+            const d = r.data;
+            const sys = d.system || {};
+            document.getElementById('stat-active').textContent = String(sys.activeTotal || 0);
+            document.getElementById('stat-queued').textContent = String(sys.queuedTotal || 0);
+            document.getElementById('stat-cpu').textContent = `${sys.cpuPercent ?? '--'}%`;
+            document.getElementById('stat-mem').textContent = `${sys.memUsedPct ?? '--'}%`;
+            document.getElementById('stat-disk').textContent = `${sys.freeDiskGb ?? '--'} GB`;
+
+            // 拡張ROM 処理分散ノード状況表示
+            const rcBar = document.getElementById('remote-compute-bar');
+            const rc = d.remoteCompute;
+            lastRemoteCompute = rc || null;
+            if (rcBar && rc && (rc.enabled || rc.storageEnabled)) {
+                rcBar.classList.remove('hidden');
+                const polMap = { balanced: 'バランス分散', prefer_remote: '拡張ROM優先', overflow_only: '高負荷時のみ' };
+                const hwLabel = (rc.hwEncoders && rc.hwEncoders.length) ? rc.hwEncoders.map(x => x.toUpperCase()).join('/') : 'CPU';
+                const whLabel = (rc.whisper && rc.whisper.available) ? (rc.whisper.cuda ? 'CUDA' : 'CPU') : '未導入';
+                const badge = !rc.enabled
+                    ? '<span class="px-2 py-0.5 rounded-full bg-white/10 text-gray-400 font-bold">分散OFF</span>'
+                    : (!rc.online
+                        ? '<span class="px-2 py-0.5 rounded-full bg-red-500/20 text-red-300 font-bold">オフライン</span>'
+                        : (!rc.hasComputeApi
+                            ? '<span class="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 font-bold">v1ノード (更新要)</span>'
+                            : '<span class="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 font-bold">分散稼働可</span>'));
+                rcBar.innerHTML = `
+                    <div class="flex items-center gap-2.5 flex-wrap">
+                        <span class="font-bold text-white flex items-center gap-1.5"><i class="fas fa-microchip text-sky-400"></i> 拡張ROMワーカー (${scEscapeHtml(rc.nodeName || 'tatsu-vpn-home')})</span>
+                        ${badge}
+                        ${rc.enabled ? `<span class="text-gray-400">方針: <b class="text-gray-200">${polMap[rc.policy] || rc.policy}</b></span>` : ''}
+                    </div>
+                    ${rc.online && rc.hasComputeApi ? `
+                        <div class="flex items-center gap-3 flex-wrap text-gray-300 font-mono">
+                            <span>CPU <b class="text-white">${rc.cpuPercent ?? 0}%</b></span>
+                            <span>RAM <b class="text-white">${rc.memUsedPercent ?? 0}%</b></span>
+                            <span>FFmpeg <b class="text-emerald-300">${hwLabel}</b></span>
+                            <span>Whisper <b class="text-purple-300">${whLabel}</b></span>
+                            <span>実行中 <b class="text-sky-300">${(rc.activeJobs || []).length}件</b></span>
+                        </div>
+                    ` : `<a href="/video/manage.html#storage" class="text-sky-400 hover:underline font-bold">拡張ROM設定を開く</a>`}
+                `;
+            } else if (rcBar) {
+                rcBar.classList.add('hidden');
+            }
+
+            lastQueuesState = d.queues || lastQueuesState;
+            updatePauseButton('btn-pause-downloads', 'badge-dl-paused', lastQueuesState.downloadsPaused);
+            updatePauseButton('btn-pause-transcodes', 'badge-tc-paused', lastQueuesState.transcodesPaused);
+            updatePauseButton('btn-pause-whisper', 'badge-wh-paused', lastQueuesState.whisperPaused);
+
+            const dlBp = document.getElementById('badge-dl-bp');
+            if (dlBp) {
+                const bp = d.downloads && d.downloads.backpressure;
+                dlBp.textContent = bp || '';
+                dlBp.classList.toggle('hidden', !bp);
+            }
+
+            // 1. ダウンロード描画
+            const dlAct = (d.downloads && d.downloads.active) || [];
+            const dlQ = (d.downloads && d.downloads.queued) || [];
+            const dlBatches = (d.downloads && d.downloads.batches) || [];
+            document.getElementById('tab-cnt-downloads').textContent = String(dlAct.length + dlQ.length);
+            const dlHtml = [];
+            dlBatches.filter(b => b.status === 'running').forEach(b => {
+                const doneCnt = (b.completed || 0) + (b.failed || 0);
+                dlHtml.push(`
+                    <div class="bg-sky-950/25 border border-sky-500/30 rounded-xl p-3 space-y-1.5">
+                        <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+                            <div class="flex items-center gap-2 min-w-0">
+                                <span class="px-2 py-0.5 rounded-full bg-sky-500/20 text-sky-300 text-[10px] font-bold">一括DL</span>
+                                <span class="font-bold text-white truncate">${scEscapeHtml(b.playlistTitle)}</span>
+                            </div>
+                            <span class="font-mono text-[11px] text-sky-200">
+                                完了 <b>${b.completed || 0}</b> / ${b.total || 0}本${b.failed ? ` <span class="text-red-300">(失敗 ${b.failed})</span>` : ''} · <b>${b.percent || 0}%</b>
+                            </span>
+                        </div>
+                        <div class="w-full h-1.5 rounded-full bg-white/10 overflow-hidden">
+                            <div class="h-full bg-sky-400 transition-all duration-300" style="width:${b.percent || 0}%"></div>
+                        </div>
+                    </div>
+                `);
+            });
+            dlAct.forEach(item => {
+                const rawPct = Number(item.progress);
+                const pct = Number.isFinite(rawPct) ? Math.max(0, Math.min(100, rawPct)) : 0;
+                const pctLabel = pct > 0 ? `${pct.toFixed(1).replace(/\.0$/, '')}%` : '準備中';
+                const barW = pct > 0 ? pct : (item.paused ? 0 : 12);
+                const phaseText = item.paused ? '一時停止中' : (item.phase || 'ダウンロード中');
+                const metaParts = [];
+                let dlSizeStr = item.downloadedSize || '';
+                if (!dlSizeStr && pct > 0 && item.totalSize) {
+                    const mSz = String(item.totalSize).match(/^~?([\d.]+)\s*(Ki?B|Mi?B|Gi?B|Ti?B|B)$/i);
+                    if (mSz) {
+                        const mult = { b: 1, k: 1024, m: 1048576, g: 1073741824, t: 1099511627776 }[mSz[2][0].toLowerCase()] || 1;
+                        dlSizeStr = fmtBytesUi(parseFloat(mSz[1]) * mult * (pct / 100));
+                    }
+                }
+                if (dlSizeStr && item.totalSize) {
+                    metaParts.push(`<span class="font-mono text-gray-200">${scEscapeHtml(dlSizeStr)} / ${scEscapeHtml(item.totalSize)}</span>`);
+                } else if (item.totalSize) {
+                    metaParts.push(`<span class="font-mono text-gray-200">合計 ${scEscapeHtml(item.totalSize)}</span>`);
+                } else if (dlSizeStr) {
+                    metaParts.push(`<span class="font-mono text-gray-200">取得済 ${scEscapeHtml(dlSizeStr)}</span>`);
+                }
+                if (item.speed) metaParts.push(`<span class="text-sky-300 font-mono font-semibold">${scEscapeHtml(item.speed)}</span>`);
+                if (item.eta) metaParts.push(`<span class="font-mono text-gray-200">残り ${scEscapeHtml(item.eta)}</span>`);
+                if (item.fragment) metaParts.push(`<span class="font-mono text-gray-300">断片 ${scEscapeHtml(item.fragment)}</span>`);
+                if (item.timeLabel) metaParts.push(`<span class="font-mono text-gray-300">${scEscapeHtml(item.timeLabel)}</span>`);
+                if (item.formatInfo) metaParts.push(`<span class="font-mono text-gray-400">fmt:${scEscapeHtml(item.formatInfo)}</span>`);
+                if (item.detail) metaParts.push(`<span class="text-amber-300">${scEscapeHtml(item.detail)}</span>`);
+                const logKey = `dl_${item.id}`;
+                const hasLogs = Array.isArray(item.logs) && item.logs.length > 0;
+                const logOpen = openTaskLogKeys.has(logKey);
+                dlHtml.push(`
+                    <div class="bg-black/35 border ${item.paused ? 'border-amber-400/40' : 'border-sky-500/30'} rounded-xl p-3 space-y-2">
+                        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                            <div class="min-w-0 flex-1 space-y-1">
+                                <div class="flex items-center gap-2 flex-wrap">
+                                    <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${item.paused ? 'bg-amber-500/20 text-amber-300' : 'bg-sky-500/20 text-sky-300'}">
+                                        <i class="fas ${item.paused ? 'fa-pause' : 'fa-spinner fa-spin'} mr-1"></i>${scEscapeHtml(phaseText)}
+                                    </span>
+                                    <span class="font-bold text-white truncate">${scEscapeHtml(item.title)}</span>
+                                    <span class="text-[10px] font-mono text-gray-400">経過 ${fmtElapsed(item.startedAt)}</span>
+                                    ${hasLogs ? `<button type="button" onclick="toggleTaskLog('${scEscapeHtml(logKey)}')" class="px-1.5 py-0.5 rounded bg-white/5 hover:bg-white/15 text-[10px] text-gray-400 hover:text-white">ログ</button>` : ''}
+                                </div>
+                                <div class="flex items-center gap-2 flex-wrap text-[11px] text-gray-400">
+                                    ${metaParts.length ? metaParts.join('<span class="text-white/20">·</span>') : `<span class="text-[10px] text-gray-500 font-mono truncate">${scEscapeHtml(item.lastLine || item.url || item.id)}</span>`}
+                                </div>
+                            </div>
+                            ${renderActiveControls('download', item.id, item.paused)}
+                        </div>
+                        <div class="flex items-center gap-2">
+                            <div class="flex-1 h-2 rounded-full bg-white/10 overflow-hidden">
+                                <div class="h-full ${item.paused ? 'bg-amber-400/70' : 'bg-sky-400'} ${!item.paused && pct === 0 ? 'animate-pulse' : ''} transition-all duration-300" style="width:${barW}%"></div>
+                            </div>
+                            <span class="font-mono text-[11px] font-bold text-sky-200 min-w-[46px] text-right">${pctLabel}</span>
+                        </div>
+                        ${hasLogs ? `<pre id="task-log-${scEscapeHtml(logKey)}" class="${logOpen ? '' : 'hidden'} bg-black/60 border border-white/10 rounded-lg p-2 text-[10px] font-mono text-gray-300 overflow-x-auto whitespace-pre-wrap max-h-36 overflow-y-auto">${scEscapeHtml(item.logs.join('\n'))}</pre>` : ''}
+                    </div>
+                `);
+            });
+            dlQ.forEach((item, idx) => {
+                dlHtml.push(`
+                    <div class="bg-black/25 border ${item.paused ? 'border-amber-500/30' : 'border-white/10'} rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                        <div class="min-w-0 flex-1 flex items-center gap-2 flex-wrap">
+                            <span class="font-mono text-[11px] text-gray-400 w-6">#${idx + 1}</span>
+                            ${renderPriorityBadge(item.priority)}
+                            ${item.paused ? '<span class="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px] font-bold">停止中</span>' : '<span class="px-1.5 py-0.5 rounded bg-white/5 text-gray-400 text-[10px]">待機中</span>'}
+                            <span class="font-semibold text-gray-200 truncate">${scEscapeHtml(item.title)}</span>
+                        </div>
+                        ${renderQueueControls('download', item.id, item.paused, item.priority, idx, dlQ.length)}
+                    </div>
+                `);
+            });
+            document.getElementById('list-downloads').innerHTML = dlHtml.length ? dlHtml.join('') : '<div class="text-gray-500 py-4 text-center">実行中・待機中のダウンロードはありません</div>';
+
+            // 2. 動画変換描画
+            const tcAct = (d.transcodes && d.transcodes.active) || [];
+            const tcQ = (d.transcodes && d.transcodes.queued) || [];
+            document.getElementById('tab-cnt-transcodes').textContent = String(tcAct.length + tcQ.length);
+            const qOrderMap = { 'audio': 0, '360p': 1, '480p': 2, '720p': 3, '1080p': 4, '1440p': 5, '2160p': 6, '144p': 7 };
+            const tcHtml = [];
+            tcAct.forEach(item => {
+                const avgPct = Math.max(0, Math.min(100, Number(item.progress) || 0));
+                const stagePct = Math.max(0, Math.min(100, Number(item.stageProgress) || 0));
+                const isRem = item.node === 'remote';
+                const nodeBadge = isRem
+                    ? `<span class="px-1.5 py-0.5 rounded bg-sky-500/20 border border-sky-400/35 text-sky-300 font-bold text-[10px]"><i class="fas fa-network-wired mr-1"></i>拡張ROM${item.hwUsed && item.hwUsed !== 'auto' ? ' · ' + scEscapeHtml(String(item.hwUsed).toUpperCase()) : ''}</span>`
+                    : `<span class="px-1.5 py-0.5 rounded bg-white/10 text-gray-300 text-[10px]">メイン${item.hwUsed && item.hwUsed !== 'cpu' ? ' · ' + scEscapeHtml(String(item.hwUsed).toUpperCase()) : ''}</span>`;
+                const tcStageMap = {
+                    probing: '元動画解析中',
+                    uploading_input: '元動画送信中',
+                    starting: '準備中',
+                    audio: '音声抽出中',
+                    poster: 'サムネ生成中',
+                    sprite: 'シーク画像生成中',
+                    thumb: 'サムネ仕上げ中',
+                    ondemand_preload: '先頭事前変換中',
+                    downloading_output: '成果物回収中'
+                };
+                const isRtMode = item.transcodeMode === 'ondemand';
+                const rtModeBadge = isRtMode
+                    ? '<span class="px-1.5 py-0.5 rounded bg-cyan-500/20 border border-cyan-400/35 text-cyan-300 font-bold text-[10px]">RT変換</span>'
+                    : '';
+                const isSubTransfer = item.stage === 'uploading_input' || item.stage === 'downloading_output';
+                const tcBadgeLabel = item.paused
+                    ? '一時停止中'
+                    : (item.currentQuality && !isSubTransfer
+                        ? `${item.currentQuality} 変換中${item.speed ? ' · ' + item.speed : ''}`
+                        : (tcStageMap[item.stage] || (isRtMode ? 'RT準備中' : '変換中')));
+                const displayPct = isSubTransfer ? stagePct : (avgPct > 0 ? avgPct : stagePct);
+                const pctLabel = isSubTransfer
+                    ? `${item.stage === 'uploading_input' ? '送信' : '回収'} ${stagePct}%`
+                    : `${displayPct}%`;
+                const barW = displayPct > 0 ? displayPct : (item.paused ? 0 : 12);
+                const barCls = isSubTransfer ? 'bg-sky-400' : 'bg-emerald-400';
+
+                // 画質別ミニ進捗バッジ
+                const encs = Array.isArray(item.encodings) ? [...item.encodings].sort((a, b) => (qOrderMap[a.quality] ?? 99) - (qOrderMap[b.quality] ?? 99)) : [];
+                const encPillsHtml = encs.length ? `
+                    <div class="flex flex-wrap gap-1.5 pt-0.5">
+                        ${encs.map(e => {
+                            const isDone = e.status === 'ready' || e.progress >= 100;
+                            const isOndemand = e.status === 'ondemand';
+                            const isErr = e.status === 'error';
+                            const isProc = !isOndemand && (e.status === 'processing' || (e.progress > 0 && !isDone && !isErr));
+                            const ep = isDone ? 100 : Math.max(0, Math.min(99, Number(e.progress) || 0));
+                            const cls = isDone
+                                ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                                : (isOndemand
+                                    ? 'bg-cyan-500/15 border-cyan-500/35 text-cyan-300'
+                                    : (isErr
+                                        ? 'bg-red-500/15 border-red-500/35 text-red-300'
+                                        : (isProc
+                                            ? 'bg-sky-500/15 border-sky-400/45 text-sky-200'
+                                            : 'bg-white/5 border-white/10 text-gray-400')));
+                            const lbl = isDone ? '完了' : (isOndemand ? 'RT待機' : (isErr ? 'エラー' : (isProc ? `${ep}%` : '待機')));
+                            return `
+                                <div class="border ${cls} rounded-md px-2 py-0.5 text-[10px] font-mono flex items-center gap-1.5">
+                                    <span class="font-bold">${scEscapeHtml(e.quality)}</span>
+                                    <span>${lbl}</span>
+                                </div>
+                            `;
+                        }).join('')}
+                    </div>
+                ` : '';
+
+                const metaLineParts = [];
+                if (item.stageDetail) metaLineParts.push(`<span class="text-sky-200">${scEscapeHtml(item.stageDetail)}</span>`);
+                else {
+                    if (item.totalSec > 0 && item.currentSec > 0) metaLineParts.push(`<span class="font-mono text-gray-200">${fmtSecClock(item.currentSec)} / ${fmtSecClock(item.totalSec)}</span>`);
+                    if (item.speed) metaLineParts.push(`<span class="font-mono text-emerald-300">${scEscapeHtml(item.speed)}</span>`);
+                    if (item.etaSec > 0) metaLineParts.push(`<span class="font-mono text-gray-200">残り ${fmtEtaJp(item.etaSec)}</span>`);
+                }
+
+                tcHtml.push(`
+                    <div class="bg-black/35 border ${item.paused ? 'border-amber-400/40' : (isRem ? 'border-sky-500/35' : 'border-emerald-500/30')} rounded-xl p-3 space-y-2">
+                        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                            <div class="min-w-0 flex-1 space-y-1">
+                                <div class="flex items-center gap-2 flex-wrap">
+                                    <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${item.paused ? 'bg-amber-500/20 text-amber-300' : 'bg-emerald-500/20 text-emerald-300'}">
+                                        <i class="fas ${item.paused ? 'fa-pause' : 'fa-cog fa-spin'} mr-1"></i>${scEscapeHtml(tcBadgeLabel)}
+                                    </span>
+                                    ${rtModeBadge}
+                                    ${nodeBadge}
+                                    <a href="/video/watch.html?id=${encodeURIComponent(item.id)}" target="_blank" class="font-bold text-white hover:text-sky-400 truncate">${scEscapeHtml(item.title)}</a>
+                                    <span class="text-[10px] font-mono text-gray-400">経過 ${fmtElapsed(item.startedAt)}</span>
+                                </div>
+                                ${metaLineParts.length ? `<div class="flex items-center gap-2 flex-wrap text-[11px] text-gray-300">${metaLineParts.join('<span class="text-white/20">·</span>')}</div>` : ''}
+                                ${encPillsHtml}
+                            </div>
+                            ${renderActiveControls('transcode', item.id, item.paused, item.node || 'local')}
+                        </div>
+                        <div class="flex items-center gap-2">
+                            <div class="flex-1 h-2 rounded-full bg-white/10 overflow-hidden"><div class="h-full ${barCls} ${!item.paused && displayPct === 0 ? 'animate-pulse' : ''} transition-all duration-300" style="width:${barW}%"></div></div>
+                            <span class="font-mono text-[11px] font-bold text-gray-200 min-w-[54px] text-right">${pctLabel}</span>
+                        </div>
+                    </div>
+                `);
+            });
+            tcQ.forEach((item, idx) => {
+                tcHtml.push(`
+                    <div class="bg-black/25 border ${item.paused ? 'border-amber-500/30' : (item.targetNode === 'remote' ? 'border-sky-500/35' : 'border-white/10')} rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                        <div class="min-w-0 flex-1 flex items-center gap-2 flex-wrap">
+                            <span class="font-mono text-[11px] text-gray-400 w-6">#${idx + 1}</span>
+                            ${renderPriorityBadge(item.priority)}
+                            ${renderTargetBadge(item.targetNode)}
+                            ${item.paused ? '<span class="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px] font-bold">停止中</span>' : '<span class="px-1.5 py-0.5 rounded bg-white/5 text-gray-400 text-[10px]">変換待機</span>'}
+                            <span class="font-semibold text-gray-200 truncate">${scEscapeHtml(item.title)}</span>
+                        </div>
+                        ${renderQueueControls('transcode', item.id, item.paused, item.priority, idx, tcQ.length, item.targetNode || 'auto')}
+                    </div>
+                `);
+            });
+            document.getElementById('list-transcodes').innerHTML = tcHtml.length ? tcHtml.join('') : '<div class="text-gray-500 py-4 text-center">実行中・待機中の変換はありません</div>';
+
+            // 3. 文字起こし描画
+            const whAll = (d.whisper && d.whisper.jobs) || [];
+            const whRunning = whAll.filter(j => j.status === 'running');
+            const whQueued = whAll.filter(j => j.status === 'queued');
+            const whRecent = whAll.filter(j => j.status === 'done' || j.status === 'error').slice(0, 6);
+            document.getElementById('tab-cnt-whisper').textContent = String(whRunning.length + whQueued.length);
+            const whHtml = [];
+            whRunning.forEach(j => {
+                const rawPct = j.durationSec > 0 ? Math.min(100, (j.progressSec / j.durationSec) * 100) : 0;
+                const pct = Math.round(rawPct * 10) / 10;
+                let stagePct = Math.max(0, Math.min(100, Math.round(Number(j.stageProgress) || 0)));
+                if (stagePct === 0 && j.stageDetail) {
+                    const mSp = String(j.stageDetail).match(/(\d{1,3})%/);
+                    if (mSp) stagePct = Math.min(100, parseInt(mSp[1], 10) || 0);
+                }
+                let lastCue = j.lastCueText || '';
+                if (!lastCue && Array.isArray(j.logs)) {
+                    for (let li = j.logs.length - 1; li >= 0; li--) {
+                        const pm = String(j.logs[li]).match(/PROGRESS\s+[\d.]+\s+\d+\s+(.+)/);
+                        if (pm && pm[1]) { lastCue = pm[1].trim(); break; }
+                    }
+                }
+                let speedFactor = Number(j.speedFactor) || 0;
+                let etaSec = Number(j.etaSec) || 0;
+                if (speedFactor <= 0 && j.progressSec > 5 && j.durationSec > 0 && j.startedAt) {
+                    const elap = Math.max(1, (Date.now() - new Date(j.startedAt).getTime()) / 1000);
+                    const estFactor = j.progressSec / elap;
+                    if (estFactor > 0.05) {
+                        speedFactor = Math.round(estFactor * 10) / 10;
+                        etaSec = Math.ceil(Math.max(0, j.durationSec - j.progressSec) / estFactor);
+                    }
+                }
+                const isRem = j.node === 'remote';
+                const nodeBadge = isRem
+                    ? `<span class="px-1.5 py-0.5 rounded bg-sky-500/20 border border-sky-400/35 text-sky-300 font-bold text-[10px]"><i class="fas fa-network-wired mr-1"></i>拡張ROM${j.hwUsed ? ' · ' + scEscapeHtml(String(j.hwUsed).toUpperCase()) : ''}</span>`
+                    : '<span class="px-1.5 py-0.5 rounded bg-white/10 text-gray-300 text-[10px]">メイン</span>';
+                const stg = String(j.stage || '');
+                let whBadgeLabel = `文字起こし中 (${j.cuesCount || 0}行)`;
+                let subStageBarTag = '';
+                if (j.paused) whBadgeLabel = '一時停止中';
+                else if (stg === 'uploading_audio') { whBadgeLabel = '音声送信中'; subStageBarTag = '送信'; }
+                else if (stg === 'preparing' || stg === 'starting') whBadgeLabel = '起動準備中';
+                else if (stg === 'decoding_audio') whBadgeLabel = '音声デコード中';
+                else if (stg.startsWith('loading_model')) { whBadgeLabel = 'モデル読込・DL中'; subStageBarTag = 'DL'; }
+                else if (stg === 'downloading_vtt') whBadgeLabel = '字幕保存中';
+                else if (pct === 0 && !j.cuesCount) whBadgeLabel = '音声区間を解析中';
+
+                const useSubPct = pct === 0 && stagePct > 0 && Boolean(subStageBarTag);
+                const barVal = useSubPct ? stagePct : pct;
+                const barW = barVal > 0 ? barVal : (j.paused ? 0 : 12);
+                const barColor = stg === 'uploading_audio' ? 'bg-sky-400' : (stg.startsWith('loading_model') ? 'bg-amber-400' : 'bg-purple-400');
+                const pctLabel = useSubPct
+                    ? `${subStageBarTag} ${stagePct}%`
+                    : (pct > 0 ? `${pct.toFixed(1).replace(/\.0$/, '')}%` : '0%');
+
+                const metaParts = [];
+                if (j.durationSec > 0 && (pct > 0 || stg === 'transcribing')) {
+                    metaParts.push(`<span class="font-mono text-gray-200">${fmtSecClock(j.progressSec)} / ${fmtSecClock(j.durationSec)}</span>`);
+                    metaParts.push(`<span class="font-mono text-purple-200">${j.cuesCount || 0}行</span>`);
+                    if (speedFactor > 0) metaParts.push(`<span class="font-mono text-sky-300">${speedFactor}x</span>`);
+                    if (etaSec > 0) metaParts.push(`<span class="font-mono text-gray-200">残り約 ${fmtEtaJp(etaSec)}</span>`);
+                } else if (j.durationSec > 0) {
+                    metaParts.push(`<span class="font-mono text-gray-300">音声長 ${fmtSecClock(j.durationSec)}</span>`);
+                }
+                const subNote = j.stageDetail || (pct === 0 && !j.paused && stg.startsWith('loading_model') ? `モデル (${j.model || 'small'}) を初回ダウンロード/読込中です` : '');
+                const logKey = `wh_${j.videoId}`;
+                const hasLogs = Array.isArray(j.logs) && j.logs.length > 0;
+                const logOpen = openTaskLogKeys.has(logKey);
+
+                whHtml.push(`
+                    <div class="bg-black/35 border ${j.paused ? 'border-amber-400/40' : (isRem ? 'border-sky-500/35' : 'border-purple-500/35')} rounded-xl p-3 space-y-2">
+                        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                            <div class="min-w-0 flex-1 space-y-1">
+                                <div class="flex items-center gap-2 flex-wrap">
+                                    <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${j.paused ? 'bg-amber-500/20 text-amber-300' : 'bg-purple-500/20 text-purple-300'}">
+                                        <i class="fas ${j.paused ? 'fa-pause' : 'fa-spinner fa-spin'} mr-1"></i>${scEscapeHtml(whBadgeLabel)}
+                                    </span>
+                                    ${nodeBadge}
+                                    <span class="px-1.5 py-0.5 rounded bg-white/10 text-[10px] font-mono text-gray-200">${scEscapeHtml(j.model || 'small')}/${scEscapeHtml(j.lang || 'ja')}</span>
+                                    <a href="/video/watch.html?id=${encodeURIComponent(j.videoId)}" target="_blank" class="font-bold text-white hover:text-sky-400 truncate">${scEscapeHtml(j.title)}</a>
+                                    <span class="text-[10px] font-mono text-gray-400">経過 ${fmtElapsed(j.startedAt)}</span>
+                                    ${hasLogs ? `<button type="button" onclick="toggleTaskLog('${scEscapeHtml(logKey)}')" class="px-1.5 py-0.5 rounded bg-white/5 hover:bg-white/15 text-[10px] text-gray-400 hover:text-white">ログ</button>` : ''}
+                                </div>
+                                ${subNote ? `<div class="text-[11px] ${stg.startsWith('loading_model') ? 'text-amber-300' : 'text-sky-300'} font-medium truncate">${scEscapeHtml(subNote)}</div>` : ''}
+                                ${metaParts.length ? `<div class="flex items-center gap-2 flex-wrap text-[11px] text-gray-400">${metaParts.join('<span class="text-white/20">·</span>')}</div>` : ''}
+                                ${lastCue ? `<div class="text-[11px] text-gray-400 truncate"><i class="fas fa-quote-left text-[9px] mr-1 opacity-60"></i>${scEscapeHtml(lastCue)}</div>` : ''}
+                            </div>
+                            ${renderActiveControls('whisper', j.videoId, j.paused, j.node || 'local')}
+                        </div>
+                        <div class="flex items-center gap-2">
+                            <div class="flex-1 h-2 rounded-full bg-white/10 overflow-hidden"><div class="h-full ${barColor} ${!j.paused && barVal === 0 ? 'animate-pulse' : ''} transition-all duration-300" style="width:${barW}%"></div></div>
+                            <span class="font-mono text-[11px] font-bold text-gray-200 min-w-[54px] text-right">${pctLabel}</span>
+                        </div>
+                        ${hasLogs ? `<pre id="task-log-${scEscapeHtml(logKey)}" class="${logOpen ? '' : 'hidden'} bg-black/60 border border-white/10 rounded-lg p-2 text-[10px] font-mono text-gray-300 overflow-x-auto whitespace-pre-wrap max-h-36 overflow-y-auto">${scEscapeHtml(j.logs.slice(-12).join('\n'))}</pre>` : ''}
+                    </div>
+                `);
+            });
+            whQueued.forEach((j, idx) => {
+                whHtml.push(`
+                    <div class="bg-black/25 border ${j.paused ? 'border-amber-500/30' : (j.targetNode === 'remote' ? 'border-sky-500/35' : 'border-white/10')} rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                        <div class="min-w-0 flex-1 flex items-center gap-2 flex-wrap">
+                            <span class="font-mono text-[11px] text-gray-400 w-6">#${idx + 1}</span>
+                            ${renderPriorityBadge(j.priority)}
+                            ${renderTargetBadge(j.targetNode)}
+                            ${j.paused ? '<span class="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px] font-bold">停止中</span>' : ''}
+                            <span class="px-1.5 py-0.5 rounded bg-white/10 text-[10px] font-mono text-gray-300">${scEscapeHtml(j.model || 'small')}</span>
+                            <span class="font-semibold text-gray-200 truncate">${scEscapeHtml(j.title)}</span>
+                            ${j.durationSec > 0 ? `<span class="text-[10px] font-mono text-gray-500">${fmtSecClock(j.durationSec)}</span>` : ''}
+                        </div>
+                        ${renderQueueControls('whisper', j.videoId, j.paused, j.priority, idx, whQueued.length, j.targetNode || 'auto')}
+                    </div>
+                `);
+            });
+            whRecent.forEach(j => {
+                whHtml.push(`
+                    <div class="bg-black/15 border border-white/5 rounded-xl px-3 py-2 flex flex-wrap items-center justify-between gap-2 opacity-80">
+                        <div class="flex items-center gap-2 min-w-0">
+                            <span class="px-1.5 py-0.5 rounded text-[10px] font-bold ${j.status === 'done' ? 'bg-emerald-500/20 text-emerald-300' : 'bg-red-500/20 text-red-300'}">${j.status === 'done' ? `完了 (${j.cuesCount || 0}行)` : 'エラー'}</span>
+                            <a href="/video/watch.html?id=${encodeURIComponent(j.videoId)}" target="_blank" class="text-gray-300 hover:text-white truncate">${scEscapeHtml(j.title)}</a>
+                        </div>
+                        <span class="text-[10px] font-mono text-gray-500">${scEscapeHtml(j.model || '')}${j.error ? ' · ' + scEscapeHtml(String(j.error).slice(0, 60)) : ''}</span>
+                    </div>
+                `);
+            });
+            document.getElementById('list-whisper').innerHTML = whHtml.length ? whHtml.join('') : '<div class="text-gray-500 py-4 text-center">実行中・待機中の文字起こしはありません</div>';
+
+            // 4. OP/ED 検出描画
+            const intros = d.intros || [];
+            document.getElementById('tab-cnt-intros').textContent = String(intros.filter(x => x.status === 'running').length);
+            document.getElementById('list-intros').innerHTML = intros.length ? intros.map(j => `
+                <div class="bg-black/30 border ${j.status === 'running' ? 'border-sky-500/35' : 'border-white/10'} rounded-xl p-3 space-y-2">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <div class="flex items-center gap-2 min-w-0 flex-wrap">
+                            <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${j.status === 'running' ? 'bg-sky-500/20 text-sky-300' : (j.status === 'done' ? 'bg-emerald-500/20 text-emerald-300' : 'bg-red-500/20 text-red-300')}">
+                                ${j.status === 'running' ? '<i class="fas fa-spinner fa-spin mr-1"></i>解析中' : (j.status === 'done' ? '完了' : 'エラー')}
+                            </span>
+                            <a href="/video/playlist.html?id=${encodeURIComponent(j.playlistId)}&season=${j.seasonNumber}" class="font-bold text-white hover:text-sky-400 truncate">
+                                ${scEscapeHtml(j.playlistTitle)} (シーズン${j.seasonNumber})
+                            </a>
+                            ${j.startedAt && j.status === 'running' ? `<span class="text-[10px] font-mono text-gray-400">経過 ${fmtElapsed(j.startedAt)}</span>` : ''}
+                        </div>
+                        <span class="text-[11px] font-mono text-gray-200">
+                            ${j.status === 'running' ? `${j.percent || 0}%` : (j.status === 'done' ? `OP ${j.detectedOp || 0}件 / ED ${j.detectedEd || 0}件` : scEscapeHtml(j.error || '失敗'))}
+                        </span>
+                    </div>
+                    ${j.stageLabel ? `<div class="text-[11px] text-sky-200">${scEscapeHtml(j.stageLabel)}</div>` : ''}
+                    ${j.status === 'running' ? `
+                        <div class="flex items-center gap-2">
+                            <div class="flex-1 h-2 rounded-full bg-white/10 overflow-hidden"><div class="h-full bg-sky-400 transition-all duration-300" style="width:${j.percent || 0}%"></div></div>
+                            <span class="font-mono text-[11px] font-bold text-sky-200 w-10 text-right">${j.percent || 0}%</span>
+                        </div>
+                    ` : ''}
+                </div>
+            `).join('') : '<div class="text-gray-500 py-4 text-center">OP/ED検出ジョブはありません</div>';
+
+            // 5. 拡張ROM転送描画
+            const trs = d.transfers || [];
+            document.getElementById('tab-cnt-transfers').textContent = String(trs.length);
+            document.getElementById('list-transfers').innerHTML = trs.length ? trs.map(t => {
+                const pct = Math.max(0, Math.min(100, Math.round(Number(t.percent) || 0)));
+                const dirLabel = t.direction === 'recall' ? 'メインへ復元' : '拡張ROMへ移動';
+                const mbps = t.speedBytesPerSec ? `${(t.speedBytesPerSec / (1024 * 1024)).toFixed(1)} MB/s` : '';
+                const trMeta = [];
+                if (t.totalBytes > 0) trMeta.push(`<span class="font-mono text-gray-200">${fmtBytesUi(t.transferredBytes)} / ${fmtBytesUi(t.totalBytes)}</span>`);
+                if (t.filesTotal > 0) trMeta.push(`<span class="font-mono text-gray-300">${t.filesDone || 0} / ${t.filesTotal}ファイル</span>`);
+                if (mbps) trMeta.push(`<span class="font-mono text-amber-300 font-semibold">${mbps}</span>`);
+                if (t.etaSeconds > 0) trMeta.push(`<span class="font-mono text-gray-200">残り ${fmtEtaJp(t.etaSeconds)}</span>`);
+                if (t.currentFile) trMeta.push(`<span class="font-mono text-gray-400 truncate max-w-[200px]">${scEscapeHtml(t.currentFile)}</span>`);
+                return `
+                    <div class="bg-black/35 border border-amber-500/30 rounded-xl p-3 space-y-2">
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                            <div class="flex items-center gap-2 min-w-0 flex-wrap">
+                                <span class="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 text-[10px] font-bold"><i class="fas fa-exchange-alt mr-1"></i>${dirLabel}</span>
+                                <span class="font-bold text-white truncate">${scEscapeHtml(t.title || t.videoId)}</span>
+                                ${t.startedAt ? `<span class="text-[10px] font-mono text-gray-400">経過 ${fmtElapsed(t.startedAt)}</span>` : ''}
+                            </div>
+                            <span class="text-[11px] font-mono font-bold text-amber-300">${pct}%</span>
+                        </div>
+                        ${trMeta.length ? `<div class="flex items-center gap-2 flex-wrap text-[11px] text-gray-400">${trMeta.join('<span class="text-white/20">·</span>')}</div>` : ''}
+                        <div class="w-full h-2 rounded-full bg-white/10 overflow-hidden"><div class="h-full bg-amber-400 transition-all duration-300" style="width:${pct}%"></div></div>
+                    </div>
+                `;
+            }).join('') : '<div class="text-gray-500 py-4 text-center">実行中のROM転送はありません</div>';
+        }
+
+        async function toggleQueuePause(queue, paused) {
+            const token = localStorage.getItem('token');
+            const r = await scSafeFetchJson('/video/api/admin/tasks/queue-pause', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+                body: JSON.stringify({ queue, paused, includeActive: true })
+            });
+            if (r.aborted) return;
+            if (!r.ok) return uiToast(r.error || '操作に失敗しました', 'error');
+            if (typeof uiToast === 'function') uiToast(r.data.message || (paused ? '一時停止しました' : '再開しました'), 'info', 2500);
+            loadTasksNow(true);
+        }
+
+        async function doItemAction(type, id, action, priority = 'normal') {
+            if (action === 'cancel') {
+                if (!(await uiConfirm('この処理を停止・キャンセルしますか？', '確認', { danger: true, confirmText: '停止する' }))) return;
+            }
+            const token = localStorage.getItem('token');
+            const r = await scSafeFetchJson('/video/api/admin/tasks/item-action', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+                body: JSON.stringify({ type, id, action, priority })
+            });
+            if (r.aborted) return;
+            if (!r.ok) return uiToast(r.error || '操作に失敗しました', 'error');
+            if (typeof uiToast === 'function') uiToast(r.data.message || '反映しました', 'success', 2000);
+            loadTasksNow(true);
+        }
+
+        async function setJobTarget(type, id, targetNode, isRunning = false) {
+            if (isRunning) {
+                const destLabel = targetNode === 'remote' ? '拡張ROMワーカー' : 'メインサーバー';
+                const note = type === 'transcode'
+                    ? `実行中の動画変換を ${destLabel} へ移動しますか？（完了済みの画質は引き継がれます）`
+                    : `実行中の文字起こしを ${destLabel} へ移動して最初からやり直しますか？`;
+                if (!(await uiConfirm(note, '実行先の移動', { confirmText: '移動する' }))) return;
+            }
+            const token = localStorage.getItem('token');
+            const r = await scSafeFetchJson('/video/api/admin/tasks/item-action', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+                body: JSON.stringify({ type, id, action: 'target', targetNode })
+            });
+            if (r.aborted) return;
+            if (!r.ok) {
+                if (typeof uiToast === 'function') uiToast(r.error || '実行先の変更に失敗しました', 'error', 3500);
+                loadTasksNow(true);
+                return;
+            }
+            if (typeof uiToast === 'function') uiToast(r.data.message || '実行先を変更しました', 'success', 2500);
+            loadTasksNow(true);
+        }
+    </script>
+</body>
+</html>

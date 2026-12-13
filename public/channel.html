@@ -1,0 +1,718 @@
+<!DOCTYPE html>
+<html lang="ja" class="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>チャンネル - StreamCast</title>
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22 fill=%22%2300a8e1%22>▶</text></svg>">
+    <link rel="manifest" href="/video/manifest.json">
+    <meta name="theme-color" content="#00a8e1">
+    
+    <link rel="preconnect" href="https://cdn.tailwindcss.com" crossorigin>
+    <link rel="preconnect" href="https://cdnjs.cloudflare.com" crossorigin>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="/video/ui-dialog.js"></script>
+    <script src="/video/common.js"></script>
+    <script>
+        tailwind.config = {
+            darkMode: 'class',
+            theme: {
+                extend: {
+                    colors: {
+                        prime: {
+                            blue: '#00a8e1',
+                            blueHover: '#1a98ff',
+                            dark: '#0f172a',
+                            darker: '#090d16',
+                            card: '#161f30'
+                        }
+                    }
+                }
+            }
+        }
+    </script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+    <script src="/video/image-cropper.js"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@300;400;500;700;900&display=swap');
+        body {
+            font-family: 'Noto Sans JP', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            background-color: #090d16;
+            color: #ffffff;
+        }
+    </style>
+</head>
+<body class="bg-[#090d16] text-white min-h-screen flex flex-col">
+
+    <!-- ヘッダー -->
+    <header class="fixed top-0 w-full h-16 bg-[#090d16]/95 border-b border-white/10 backdrop-blur-md flex items-center justify-between px-4 md:px-8 z-50 gap-4">
+        <a href="/video/" class="flex items-center gap-1.5 text-xl font-black tracking-tight text-white flex-shrink-0">
+            <i class="fas fa-play-circle text-[#00a8e1] mr-1"></i><span>Stream</span><span class="text-[#00a8e1]">Cast</span>
+        </a>
+
+        <!-- 検索バー -->
+        <div class="flex-1 max-w-xl relative hidden sm:block">
+            <form onsubmit="handleHeaderSearch(event)" class="relative flex items-center">
+                <input type="text" id="header-search-input" placeholder="検索..."
+                    class="w-full bg-[#161f30] border border-white/10 rounded-full py-2 pl-10 pr-10 text-xs text-white placeholder-gray-400 focus:outline-none focus:border-[#00a8e1] transition-all">
+                <i class="fas fa-search absolute left-3.5 text-gray-400 text-xs"></i>
+            </form>
+        </div>
+
+        <div class="flex items-center gap-2.5 flex-shrink-0">
+            <a href="/video/search.html" class="sm:hidden text-gray-300 hover:text-white p-2">
+                <i class="fas fa-search"></i>
+            </a>
+            <a href="/video/" class="text-xs font-bold text-gray-300 hover:text-white px-3 py-1.5 rounded-full bg-white/5 hover:bg-white/10 transition-colors flex items-center gap-1.5">
+                <i class="fas fa-home"></i> <span class="hidden sm:inline">ホーム</span>
+            </a>
+            <a href="/video/playlist.html" class="text-xs font-bold text-gray-300 hover:text-white px-3 py-1.5 rounded-full bg-white/5 hover:bg-white/10 transition-colors flex items-center gap-1.5">
+                <i class="fas fa-list"></i> <span class="hidden sm:inline">プレイリスト</span>
+            </a>
+            <a href="/video/manage.html" id="nav-studio-btn" class="hidden text-xs font-bold text-white px-3.5 py-1.5 rounded-full bg-[#00a8e1]/20 hover:bg-[#00a8e1]/30 text-[#00a8e1] border border-[#00a8e1]/30 transition-colors flex items-center gap-1.5">
+                <i class="fas fa-sliders-h"></i> <span>Studio</span>
+            </a>
+            <div id="user-area" class="flex items-center">
+                <a href="/video/login.html" id="btn-login" class="bg-[#00a8e1] hover:bg-[#1a98ff] text-white px-4 py-1.5 rounded-full text-xs font-bold shadow-md transition-colors">ログイン</a>
+                <a href="#" id="user-profile-link" class="hidden flex items-center gap-2">
+                    <div id="user-avatar" class="w-8 h-8 rounded-full bg-[#00a8e1] flex items-center justify-center text-xs font-bold text-white bg-cover bg-center border border-white/20">?</div>
+                </a>
+            </div>
+        </div>
+    </header>
+
+    <!-- チャンネル背景カバーバナー -->
+    <div id="ch-bg" class="w-full h-44 sm:h-60 md:h-80 bg-gradient-to-r from-[#161f30] via-[#0f172a] to-[#090d16] bg-cover bg-center mt-16 relative group">
+        <div class="absolute inset-0 bg-gradient-to-t from-[#090d16] via-transparent to-transparent"></div>
+        <!-- 所有者用: 背景変更ボタン -->
+        <label id="btn-edit-bg" class="hidden absolute top-4 right-4 bg-black/70 hover:bg-black/90 text-white px-4 py-2 rounded-xl font-bold cursor-pointer text-xs shadow-xl transition-all border border-white/20 flex items-center gap-2 backdrop-blur-md">
+            <i class="fas fa-camera text-[#00a8e1]"></i> <span>カバー画像を変更</span>
+            <input type="file" class="hidden" accept="image/*" onchange="uploadImage('background', this)">
+        </label>
+    </div>
+
+    <!-- チャンネル基本プロファイル -->
+    <div class="max-w-[1500px] w-full mx-auto px-4 md:px-8">
+        <div class="flex flex-col md:flex-row items-center md:items-end gap-6 -mt-16 md:-mt-20 mb-8 pb-6 border-b border-white/10">
+            <!-- アバター画像 -->
+            <div class="relative group flex-shrink-0">
+                <div id="ch-icon" class="w-28 h-28 md:w-36 md:h-36 rounded-full bg-[#00a8e1] flex items-center justify-center text-4xl md:text-5xl font-black text-white border-4 border-[#090d16] bg-cover bg-center overflow-hidden shadow-2xl">
+                    <span id="ch-icon-text">?</span>
+                </div>
+                <!-- 所有者用: アイコン変更オーバーレイ (PC向けホバー) -->
+                <label id="btn-edit-icon" class="hidden absolute inset-0 flex flex-col items-center justify-center bg-black/60 rounded-full opacity-0 group-hover:opacity-100 cursor-pointer transition-opacity text-xs font-bold text-white">
+                    <i class="fas fa-camera mb-1 text-lg"></i> 変更
+                    <input type="file" class="hidden" accept="image/*" onchange="uploadImage('icon', this)">
+                </label>
+                <!-- 所有者用: 常時表示のカメラアイコンバッジ (スマホでも1タップで変更可能) -->
+                <label id="btn-edit-icon-badge" class="hidden absolute bottom-0 right-0 w-8 h-8 rounded-full bg-[#00a8e1] hover:bg-[#1a98ff] text-white flex items-center justify-center cursor-pointer shadow-xl border-2 border-[#090d16] transition-transform hover:scale-110" title="プロフィール画像を変更">
+                    <i class="fas fa-camera text-xs"></i>
+                    <input type="file" class="hidden" accept="image/*" onchange="uploadImage('icon', this)">
+                </label>
+            </div>
+
+            <!-- 名前 & メタ情報 -->
+            <div class="flex-1 text-center md:text-left flex flex-col md:flex-row items-center md:items-end justify-between w-full gap-4">
+                <div>
+                    <div class="flex items-center justify-center md:justify-start gap-2 mb-1">
+                        <span class="text-[10px] bg-[#00a8e1]/20 text-[#00a8e1] font-bold px-2 py-0.5 rounded-full border border-[#00a8e1]/30 uppercase tracking-wider">CREATOR</span>
+                        <!-- ライブ中バッジ -->
+                        <span id="ch-live-indicator" class="hidden text-[10px] bg-red-600 text-white font-bold px-2.5 py-0.5 rounded-full flex items-center gap-1 animate-pulse shadow-lg">
+                            <span class="w-1.5 h-1.5 rounded-full bg-white"></span> 🔴 配信中
+                        </span>
+                    </div>
+
+                    <h1 id="ch-name" class="text-2xl md:text-4xl font-black text-white leading-tight mb-1">読み込み中...</h1>
+                    <p id="ch-id-text" class="text-xs text-gray-400 font-mono mb-2">@userid</p>
+
+                    <!-- 統計サマリー -->
+                    <div class="flex items-center justify-center md:justify-start gap-3 text-xs text-gray-400">
+                        <span id="ch-subs-count" class="font-bold text-white">登録者 0人</span>
+                        <span>•</span>
+                        <span id="ch-videos-count">動画 0本</span>
+                        <span>•</span>
+                        <span id="ch-views-count">総再生 0回</span>
+                    </div>
+                </div>
+
+                <!-- アクションボタン (登録 / プロフィール編集) -->
+                <div class="flex items-center gap-3">
+                    <button id="sub-btn" onclick="toggleSub()" class="bg-[#00a8e1] hover:bg-[#1a98ff] text-white px-6 py-2.5 rounded-full font-bold text-xs transition-all shadow-xl hover:scale-105">
+                        チャンネル登録
+                    </button>
+                    <!-- 所有者用: プロフィール編集ボタン -->
+                    <button id="btn-edit-profile" onclick="openProfileEditModal()" class="hidden bg-white/10 hover:bg-white/15 text-white px-4 py-2.5 rounded-full font-bold text-xs transition-colors flex items-center gap-1.5">
+                        <i class="fas fa-user-edit"></i> <span>プロフィール編集</span>
+                    </button>
+                </div>
+            </div>
+        </div>
+
+        <!-- 開催中のライブ配信 告知カード (配信中のみ表示) -->
+        <div id="live-banner-card" class="hidden mb-8 bg-gradient-to-r from-red-950/40 via-red-900/20 to-black/40 border border-red-500/40 rounded-3xl p-6 shadow-2xl flex flex-col sm:flex-row items-center justify-between gap-6">
+            <div class="flex items-center gap-4">
+                <div class="w-14 h-14 rounded-2xl bg-red-600/30 border border-red-500/50 flex items-center justify-center text-red-400 text-2xl flex-shrink-0 animate-pulse">
+                    <i class="fas fa-broadcast-tower"></i>
+                </div>
+                <div>
+                    <span class="text-[10px] font-black uppercase tracking-wider bg-red-600 text-white px-2 py-0.5 rounded">NOW STREAMING</span>
+                    <h3 id="live-banner-title" class="text-base font-bold text-white mt-1">ライブ配信中</h3>
+                    <p id="live-banner-viewers" class="text-xs text-gray-400 mt-0.5">0 人が視聴中</p>
+                </div>
+            </div>
+            <a id="live-banner-link" href="#" class="bg-red-600 hover:bg-red-700 text-white px-6 py-3 rounded-2xl font-bold text-xs flex items-center gap-2 shadow-xl hover:scale-105 transition-all whitespace-nowrap">
+                <i class="fas fa-play text-xs"></i> <span>今すぐ視聴する</span>
+            </a>
+        </div>
+
+        <!-- タブナビゲーション -->
+        <div class="flex items-center gap-8 border-b border-white/10 text-xs md:text-sm font-bold mb-8">
+            <button onclick="switchTab('videos')" id="tab-videos" class="pb-3 border-b-2 border-[#00a8e1] text-[#00a8e1] transition-colors flex items-center gap-2">
+                <i class="fas fa-film"></i> <span>動画</span>
+            </button>
+            <button onclick="switchTab('lives')" id="tab-lives" class="pb-3 text-gray-400 hover:text-white border-b-2 border-transparent transition-colors flex items-center gap-2">
+                <i class="fas fa-video"></i> <span>ライブ & アーカイブ</span>
+            </button>
+            <button onclick="switchTab('playlists')" id="tab-playlists" class="pb-3 text-gray-400 hover:text-white border-b-2 border-transparent transition-colors flex items-center gap-2">
+                <i class="fas fa-list"></i> <span>プレイリスト</span>
+            </button>
+            <button onclick="switchTab('about')" id="tab-about" class="pb-3 text-gray-400 hover:text-white border-b-2 border-transparent transition-colors flex items-center gap-2">
+                <i class="fas fa-info-circle"></i> <span>概要</span>
+            </button>
+        </div>
+
+        <!-- タブコンテンツエリア -->
+        <div class="pb-16">
+            <!-- 1. 動画一覧タブ -->
+            <div id="content-videos">
+                <div id="video-grid" class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-6">
+                    <p class="text-xs text-gray-400 col-span-full">読み込み中...</p>
+                </div>
+                <div id="videos-empty" class="hidden text-center py-16 text-gray-500 bg-[#161f30]/40 rounded-3xl border border-white/5 space-y-2">
+                    <i class="fas fa-video-slash text-3xl"></i>
+                    <p class="text-xs font-bold">まだ公開された動画がありません</p>
+                </div>
+            </div>
+
+            <!-- 2. ライブ & アーカイブタブ -->
+            <div id="content-lives" class="hidden space-y-6">
+                <div id="lives-grid" class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-6"></div>
+                <div id="lives-empty" class="hidden text-center py-16 text-gray-500 bg-[#161f30]/40 rounded-3xl border border-white/5 space-y-2">
+                    <i class="fas fa-satellite-dish text-3xl"></i>
+                    <p class="text-xs font-bold">配信履歴はありません</p>
+                </div>
+            </div>
+
+            <!-- 3. プレイリストタブ -->
+            <div id="content-playlists" class="hidden space-y-6">
+                <div id="playlist-grid" class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-6"></div>
+                <div id="playlists-empty" class="hidden text-center py-16 text-gray-500 bg-[#161f30]/40 rounded-3xl border border-white/5 space-y-2">
+                    <i class="fas fa-folder text-3xl"></i>
+                    <p class="text-xs font-bold">公開プレイリストはありません</p>
+                </div>
+            </div>
+
+            <!-- 4. 概要タブ -->
+            <div id="content-about" class="hidden max-w-3xl space-y-8">
+                <!-- 説明文 -->
+                <div class="bg-[#161f30] border border-white/10 rounded-2xl p-6 shadow-xl space-y-3">
+                    <h3 class="text-sm font-bold text-white uppercase tracking-wider">チャンネル紹介</h3>
+                    <p id="about-desc" class="text-xs text-gray-300 whitespace-pre-wrap leading-relaxed">
+                        自己紹介はまだ設定されていません。
+                    </p>
+                </div>
+
+                <!-- 統計詳細 -->
+                <div class="bg-[#161f30] border border-white/10 rounded-2xl p-6 shadow-xl space-y-4">
+                    <h3 class="text-sm font-bold text-white uppercase tracking-wider">チャンネル統計</h3>
+                    <div class="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-2">
+                        <div class="bg-black/30 p-4 rounded-xl border border-white/5 text-center">
+                            <p class="text-[10px] text-gray-400 font-bold mb-1">登録者数</p>
+                            <p id="stat-subs" class="text-lg font-black text-[#00a8e1]">0</p>
+                        </div>
+                        <div class="bg-black/30 p-4 rounded-xl border border-white/5 text-center">
+                            <p class="text-[10px] text-gray-400 font-bold mb-1">公開動画</p>
+                            <p id="stat-videos" class="text-lg font-black text-white">0</p>
+                        </div>
+                        <div class="bg-black/30 p-4 rounded-xl border border-white/5 text-center">
+                            <p class="text-[10px] text-gray-400 font-bold mb-1">総再生回数</p>
+                            <p id="stat-views" class="text-lg font-black text-white">0</p>
+                        </div>
+                        <div class="bg-black/30 p-4 rounded-xl border border-white/5 text-center">
+                            <p class="text-[10px] text-gray-400 font-bold mb-1">開設日</p>
+                            <p id="stat-date" class="text-xs font-bold text-gray-300 mt-1">-</p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- モーダル: プロフィール編集 -->
+    <div id="profile-edit-modal" class="hidden fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+        <div class="bg-[#171a22] border border-white/12 rounded-xl max-w-md w-full p-6 shadow-2xl space-y-5">
+            <div class="flex items-center justify-between border-b border-white/10 pb-3">
+                <h3 class="font-bold text-base text-white flex items-center gap-2">
+                    <i class="fas fa-user-edit text-[#0ea5e9]"></i>
+                    <span>プロフィール編集</span>
+                </h3>
+                <button onclick="closeProfileModal()" class="text-gray-400 hover:text-white text-sm p-1">
+                    <i class="fas fa-times"></i>
+                </button>
+            </div>
+
+            <form onsubmit="handleProfileSubmit(event)" class="space-y-4">
+                <div>
+                    <label class="block text-xs font-bold text-gray-300 mb-1.5">表示名</label>
+                    <input type="text" id="edit-display-name" required
+                        class="w-full bg-black/40 border border-white/15 rounded-lg p-2.5 text-xs text-white focus:outline-none focus:border-[#0ea5e9]">
+                </div>
+                <div>
+                    <label class="block text-xs font-bold text-gray-300 mb-1.5">チャンネル概要</label>
+                    <textarea id="edit-description" rows="4" placeholder="自己紹介やチャンネルの説明を入力"
+                        class="w-full bg-black/40 border border-white/15 rounded-lg p-2.5 text-xs text-white focus:outline-none focus:border-[#0ea5e9]"></textarea>
+                </div>
+                <div class="flex justify-end gap-2 pt-3 border-t border-white/10">
+                    <button type="button" onclick="closeProfileModal()" class="px-4 py-1.5 bg-white/10 hover:bg-white/15 text-gray-300 rounded-lg text-xs font-semibold transition-colors">
+                        キャンセル
+                    </button>
+                    <button type="submit" class="px-5 py-1.5 bg-[#0ea5e9] hover:bg-[#0284c7] text-white rounded-lg text-xs font-semibold transition-colors">
+                        保存
+                    </button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- フッター -->
+    <footer class="mt-auto border-t border-white/10 bg-[#090d16] py-8 pb-24 md:pb-8 text-center text-xs text-gray-500">
+        <div class="flex items-center justify-center gap-1.5 text-base font-black text-white mb-2">
+            <i class="fas fa-play-circle text-[#00a8e1]"></i><span>Stream</span><span class="text-[#00a8e1]">Cast</span>
+        </div>
+        <p>&copy; 2026 StreamCast. All rights reserved.</p>
+    </footer>
+
+    <!-- モバイル用 ボトムナビゲーションバー -->
+    <nav class="md:hidden fixed bottom-0 left-0 right-0 h-16 bg-[#00050d]/95 backdrop-blur-xl border-t border-white/10 z-50 flex items-center justify-around px-2 text-[10px] font-bold">
+        <a href="/video/" class="flex flex-col items-center gap-1 text-gray-400 hover:text-white transition-colors">
+            <i class="fas fa-home text-base"></i>
+            <span>ホーム</span>
+        </a>
+        <a href="/video/search.html" class="flex flex-col items-center gap-1 text-gray-400 hover:text-white transition-colors">
+            <i class="fas fa-search text-base"></i>
+            <span>検索</span>
+        </a>
+        <a href="/video/playlist.html" class="flex flex-col items-center gap-1 text-gray-400 hover:text-white transition-colors">
+            <i class="fas fa-list text-base"></i>
+            <span>リスト</span>
+        </a>
+        <a href="/video/live.html" class="flex flex-col items-center gap-1 text-gray-400 hover:text-white transition-colors">
+            <span class="relative">
+                <i class="fas fa-broadcast-tower text-base"></i>
+                <span class="absolute -top-1 -right-1 w-2 h-2 rounded-full bg-red-500 animate-pulse"></span>
+            </span>
+            <span>ライブTV</span>
+        </a>
+        <a href="/video/login.html" id="mobile-bottom-user-link" class="flex flex-col items-center gap-1 text-[#00a8e1] transition-colors">
+            <i class="fas fa-user-circle text-base"></i>
+            <span>マイページ</span>
+        </a>
+    </nav>
+
+    <script>
+        const urlParams = new URLSearchParams(window.location.search);
+        const channelId = urlParams.get('id');
+        let currentUser = null;
+        let channelData = null;
+
+        window.addEventListener('DOMContentLoaded', async () => {
+            if (!channelId) {
+                window.location.href = '/video/';
+                return;
+            }
+            await checkAuth();
+            loadChannel();
+        });
+
+        async function checkAuth() {
+            const token = localStorage.getItem('token');
+            if (!token) return;
+            try {
+                const res = await fetch('/video/api/users/me', {
+                    headers: { 'Authorization': `Bearer ${token}` }
+                });
+                if (res.ok) {
+                    currentUser = await res.json();
+                    document.getElementById('btn-login').classList.add('hidden');
+                    const link = document.getElementById('user-profile-link');
+                    link.classList.remove('hidden');
+                    link.href = `/video/channel.html?id=${currentUser.id}`;
+                    const mLink = document.getElementById('mobile-bottom-user-link');
+                    if (mLink) mLink.href = `/video/channel.html?id=${currentUser.id}`;
+                    const avatar = document.getElementById('user-avatar');
+                    if (currentUser.icon) {
+                        avatar.style.backgroundImage = `url('/video/uploads/users/${currentUser.icon}')`;
+                        avatar.textContent = '';
+                    } else {
+                        avatar.textContent = (currentUser.display_name || currentUser.username || '?').charAt(0).toUpperCase();
+                    }
+                    if (currentUser.role === 'uploader' || currentUser.role === 'admin') {
+                        document.getElementById('nav-studio-btn').classList.remove('hidden');
+                    }
+                }
+            } catch(e) {}
+        }
+
+        function handleHeaderSearch(e) {
+            e.preventDefault();
+            const q = document.getElementById('header-search-input').value.trim();
+            if (q) window.location.href = `/video/search.html?q=${encodeURIComponent(q)}`;
+        }
+
+        function formatDuration(sec) {
+            if (!sec || isNaN(sec)) return '0:00';
+            const s = Math.floor(sec);
+            const m = Math.floor(s / 60);
+            const remainS = s % 60;
+            const h = Math.floor(m / 60);
+            const remainM = m % 60;
+            if (h > 0) return `${h}:${String(remainM).padStart(2, '0')}:${String(remainS).padStart(2, '0')}`;
+            return `${remainM}:${String(remainS).padStart(2, '0')}`;
+        }
+
+        async function loadChannel() {
+            try {
+                const token = localStorage.getItem('token');
+                const headers = token ? { 'Authorization': `Bearer ${token}` } : {};
+                const res = await fetch(`/video/api/channels/${channelId}`, { headers });
+                if (!res.ok) {
+                    await uiAlert('チャンネルが見つかりません。', 'エラー');
+                    window.location.href = '/video/';
+                    return;
+                }
+                const ch = await res.json();
+                channelData = ch;
+
+                document.title = `${ch.display_name || ch.username} - StreamCast`;
+                document.getElementById('ch-name').textContent = ch.display_name || ch.username;
+                document.getElementById('ch-id-text').textContent = `@${ch.username}`;
+
+                document.getElementById('ch-subs-count').textContent = `登録者 ${ch.subscribers || 0}人`;
+                document.getElementById('ch-videos-count').textContent = `動画 ${ch.video_count || 0}本`;
+                document.getElementById('ch-views-count').textContent = `総再生 ${ch.total_views || 0}回`;
+
+                document.getElementById('stat-subs').textContent = (ch.subscribers || 0).toLocaleString();
+                document.getElementById('stat-videos').textContent = (ch.video_count || 0).toLocaleString();
+                document.getElementById('stat-views').textContent = (ch.total_views || 0).toLocaleString();
+                if (ch.created_at) {
+                    const cd = new Date(ch.created_at);
+                    document.getElementById('stat-date').textContent = `${cd.getFullYear()}/${cd.getMonth()+1}/${cd.getDate()}`;
+                }
+
+                if (ch.description) {
+                    document.getElementById('about-desc').textContent = ch.description;
+                }
+
+                // アイコン
+                const iconBox = document.getElementById('ch-icon');
+                if (ch.icon) {
+                    iconBox.style.backgroundImage = `url('/video/uploads/users/${ch.icon}?t=${Date.now()}')`;
+                    document.getElementById('ch-icon-text').style.display = 'none';
+                } else {
+                    document.getElementById('ch-icon-text').textContent = (ch.display_name || ch.username).charAt(0).toUpperCase();
+                }
+
+                // カバー背景
+                if (ch.background) {
+                    document.getElementById('ch-bg').style.backgroundImage = `url('/video/uploads/users/${ch.background}?t=${Date.now()}')`;
+                }
+
+                // ライブ中インジケータ & バナー
+                if (ch.is_live && ch.live_stream) {
+                    document.getElementById('ch-live-indicator').classList.remove('hidden');
+                    document.getElementById('live-banner-card').classList.remove('hidden');
+                    document.getElementById('live-banner-title').textContent = ch.live_stream.title || 'ライブ配信中';
+                    document.getElementById('live-banner-viewers').textContent = `${ch.live_stream.viewer_count || 0} 人が視聴中`;
+                    document.getElementById('live-banner-link').href = `/video/watch.html?id=${ch.live_stream.id}&live=1`;
+                }
+
+                // 所有者チェック
+                const isOwner = currentUser && (currentUser.id === ch.id || currentUser.username === ch.username || currentUser.role === 'admin');
+                if (isOwner) {
+                    document.getElementById('btn-edit-bg').classList.remove('hidden');
+                    document.getElementById('btn-edit-icon').classList.remove('hidden');
+                    const badge = document.getElementById('btn-edit-icon-badge');
+                    if (badge) badge.classList.remove('hidden');
+                    document.getElementById('btn-edit-profile').classList.remove('hidden');
+                    document.getElementById('sub-btn').classList.add('hidden');
+                } else {
+                    updateSubUI(ch.isSubscribed);
+                }
+
+                // 各種コンテンツ読み込み
+                loadChannelVideos();
+                loadChannelLives();
+                loadChannelPlaylists();
+
+            } catch(e) {
+                console.error(e);
+            }
+        }
+
+        async function loadChannelVideos() {
+            try {
+                const token = localStorage.getItem('token');
+                const headers = token ? { 'Authorization': `Bearer ${token}` } : {};
+                const res = await fetch(`/video/api/channels/${channelId}/videos`, { headers });
+                const videos = await res.json();
+                const grid = document.getElementById('video-grid');
+                const empty = document.getElementById('videos-empty');
+
+                if (!videos || videos.length === 0) {
+                    grid.innerHTML = '';
+                    empty.classList.remove('hidden');
+                    return;
+                }
+
+                empty.classList.add('hidden');
+                grid.innerHTML = videos.map(v => {
+                    const thumb = v.thumbnail ? `/video/stream/${v.id}/${v.thumbnail}` : '/video/default_thumb.jpg';
+                    return `
+                        <div onclick="window.location.href='/video/watch.html?id=${v.id}'" class="bg-[#161f30] border border-white/10 hover:border-[#00a8e1]/40 rounded-2xl overflow-hidden group cursor-pointer shadow-xl transition-all hover:scale-[1.02]">
+                            <div class="relative aspect-video bg-black">
+                                <img src="${thumb}" loading="lazy" decoding="async" class="w-full h-full object-cover">
+                                <span class="absolute bottom-1.5 right-1.5 bg-black/80 font-mono font-bold text-[9px] px-1.5 py-0.5 rounded text-white">
+                                    ${formatDuration(v.duration)}
+                                </span>
+                            </div>
+                            <div class="p-3.5">
+                                <h3 class="text-xs font-bold text-white group-hover:text-[#00a8e1] transition-colors truncate mb-1">${escapeHtml(v.title)}</h3>
+                                <p class="text-[10px] text-gray-400">${v.views || 0} 回視聴</p>
+                            </div>
+                        </div>
+                    `;
+                }).join('');
+            } catch(e) {}
+        }
+
+        async function loadChannelLives() {
+            try {
+                const res = await fetch(`/video/api/channels/${channelId}/lives`);
+                const lives = await res.json();
+                const grid = document.getElementById('lives-grid');
+                const empty = document.getElementById('lives-empty');
+
+                if (!lives || lives.length === 0) {
+                    grid.innerHTML = '';
+                    empty.classList.remove('hidden');
+                    return;
+                }
+
+                empty.classList.add('hidden');
+                grid.innerHTML = lives.map(l => {
+                    const thumbUrl = l.thumbnail 
+                        ? `/video/uploads/live/${l.thumbnail}` 
+                        : (channelData && channelData.icon ? `/video/uploads/users/${channelData.icon}` : '/video/default_thumb.jpg');
+                    return `
+                    <div onclick="window.location.href='/video/watch.html?id=${l.id}&live=1'" class="bg-[#161f30] border border-white/10 hover:border-red-500/40 rounded-2xl overflow-hidden group cursor-pointer shadow-xl transition-all hover:scale-[1.02]">
+                        <div class="relative aspect-video bg-black flex items-center justify-center overflow-hidden">
+                            <img src="${thumbUrl}" loading="lazy" decoding="async" onerror="this.src='/video/default_thumb.jpg'" class="w-full h-full object-cover">
+                            <div class="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-black/20"></div>
+                            ${l.is_live ? `
+                                <div class="absolute top-2 left-2 bg-red-600 text-white font-black text-[9px] px-2 py-0.5 rounded flex items-center gap-1 shadow animate-pulse">
+                                    <span class="w-1.5 h-1.5 rounded-full bg-white"></span> LIVE
+                                </div>
+                                <div class="absolute bottom-2 right-2 bg-black/70 backdrop-blur-md text-white font-bold text-[10px] px-2 py-0.5 rounded flex items-center gap-1">
+                                    <i class="fas fa-user text-red-400"></i> ${l.viewer_count || 0}人
+                                </div>
+                            ` : `
+                                <div class="absolute top-2 left-2 bg-black/70 text-gray-300 font-bold text-[9px] px-2 py-0.5 rounded">
+                                    配信アーカイブ
+                                </div>
+                            `}
+                        </div>
+                        <div class="p-3.5">
+                            <h3 class="text-xs font-bold text-white group-hover:text-red-400 transition-colors truncate mb-1">${escapeHtml(l.title)}</h3>
+                            <p class="text-[10px] text-gray-400">${l.is_live ? `${l.viewer_count || 0}人が視聴中` : '終了した配信'}</p>
+                        </div>
+                    </div>
+                `;}).join('');
+            } catch(e) {}
+        }
+
+        async function loadChannelPlaylists() {
+            try {
+                const token = localStorage.getItem('token');
+                const headers = token ? { 'Authorization': `Bearer ${token}` } : {};
+                const res = await fetch(`/video/api/channels/${channelId}/playlists`, { headers });
+                const playlists = await res.json();
+                const grid = document.getElementById('playlist-grid');
+                const empty = document.getElementById('playlists-empty');
+
+                if (!playlists || playlists.length === 0) {
+                    grid.innerHTML = '';
+                    empty.classList.remove('hidden');
+                    return;
+                }
+
+                empty.classList.add('hidden');
+                grid.innerHTML = playlists.map(pl => {
+                    const thumbUrl = (pl.first_thumbnail && pl.first_video_id) 
+                        ? `/video/stream/${pl.first_video_id}/${pl.first_thumbnail}` 
+                        : '/video/default_thumb.jpg';
+                    return `
+                        <div onclick="window.location.href='/video/playlist.html?id=${pl.id}'" class="bg-[#161f30] border border-white/10 hover:border-[#00a8e1]/40 rounded-2xl overflow-hidden group cursor-pointer shadow-xl transition-all hover:scale-[1.02]">
+                            <div class="relative aspect-video bg-black">
+                                <img src="${thumbUrl}" loading="lazy" decoding="async" class="w-full h-full object-cover">
+                                <div class="absolute inset-y-0 right-0 w-2/5 bg-black/80 backdrop-blur-sm flex flex-col items-center justify-center text-white">
+                                    <i class="fas fa-list text-xl mb-1 text-[#00a8e1]"></i>
+                                    <span class="text-xs font-black">${pl.video_count || 0}</span>
+                                    <span class="text-[9px] uppercase tracking-wider text-gray-400">VIDEOS</span>
+                                </div>
+                            </div>
+                            <div class="p-3.5">
+                                <h3 class="text-xs font-bold text-white group-hover:text-[#00a8e1] transition-colors truncate mb-1">${escapeHtml(pl.title)}</h3>
+                                <p class="text-[10px] text-gray-400">${pl.video_count || 0} 本の動画</p>
+                            </div>
+                        </div>
+                    `;
+                }).join('');
+            } catch(e) {}
+        }
+
+        function switchTab(t) {
+            ['videos', 'lives', 'playlists', 'about'].forEach(tabName => {
+                const tabEl = document.getElementById(`tab-${tabName}`);
+                const contentEl = document.getElementById(`content-${tabName}`);
+                const isActive = tabName === t;
+                if (tabEl) {
+                    tabEl.className = isActive
+                        ? 'pb-3 border-b-2 border-[#00a8e1] text-[#00a8e1] transition-colors flex items-center gap-2'
+                        : 'pb-3 text-gray-400 hover:text-white border-b-2 border-transparent transition-colors flex items-center gap-2';
+                }
+                if (contentEl) {
+                    contentEl.classList.toggle('hidden', !isActive);
+                }
+            });
+        }
+
+        function updateSubUI(isSub) {
+            const btn = document.getElementById('sub-btn');
+            btn.textContent = isSub ? '登録済み ✓' : 'チャンネル登録';
+            btn.className = isSub 
+                ? 'bg-white/15 text-gray-300 px-6 py-2.5 rounded-full font-bold text-xs transition-colors'
+                : 'bg-[#00a8e1] hover:bg-[#1a98ff] text-white px-6 py-2.5 rounded-full font-bold text-xs transition-transform hover:scale-105 shadow-xl';
+        }
+
+        async function toggleSub() {
+            if (!currentUser) {
+                window.location.href = '/video/login.html';
+                return;
+            }
+            const token = localStorage.getItem('token');
+            const res = await fetch(`/video/api/channels/${channelId}/subscribe`, {
+                method: 'POST',
+                headers: { 'Authorization': `Bearer ${token}` }
+            });
+            const d = await res.json();
+            updateSubUI(d.subscribed);
+            loadChannel();
+        }
+
+        async function uploadImage(type, input) {
+            const file = input.files[0];
+            if (!file) return;
+
+            const isIcon = (type === 'icon');
+            const targetRatio = isIcon ? 1 : (16 / 5);
+            const title = isIcon ? 'プロフィールアイコンのトリミング & 最適化' : 'カバー背景画像のトリミング & 最適化';
+            const maxWidth = isIcon ? 600 : 1920;
+            const maxHeight = isIcon ? 600 : 600;
+
+            window.openImageCropper({
+                file: file,
+                aspectRatio: targetRatio,
+                title: title,
+                maxWidth: maxWidth,
+                maxHeight: maxHeight,
+                quality: 0.85,
+                onCrop: async (blob) => {
+                    const token = localStorage.getItem('token');
+                    if (!token) {
+                        await uiAlert('ログインが必要です。');
+                        return;
+                    }
+
+                    const formData = new FormData();
+                    formData.append('image', blob, `${type}_cropped.jpg`);
+                    formData.append('type', type);
+
+                    document.body.style.cursor = 'wait';
+                    try {
+                        const res = await fetch('/video/api/users/me/images', {
+                            method: 'POST',
+                            headers: { 'Authorization': `Bearer ${token}` },
+                            body: formData
+                        });
+                        if (res.ok) {
+                            window.location.reload();
+                        } else {
+                            const err = await res.json().catch(() => ({}));
+                            await uiAlert(err.error || '画像のアップロードに失敗しました。', 'アップロードエラー');
+                        }
+                    } catch(e) {
+                        await uiAlert('通信エラーが発生しました。', '通信エラー');
+                    } finally {
+                        document.body.style.cursor = 'default';
+                    }
+                }
+            });
+            input.value = '';
+        }
+
+        function openProfileEditModal() {
+            if (!channelData) return;
+            document.getElementById('edit-display-name').value = channelData.display_name || channelData.username || '';
+            document.getElementById('edit-description').value = channelData.description || '';
+            document.getElementById('profile-edit-modal').classList.remove('hidden');
+        }
+
+        function closeProfileModal() {
+            document.getElementById('profile-edit-modal').classList.add('hidden');
+        }
+
+        async function handleProfileSubmit(e) {
+            e.preventDefault();
+            const token = localStorage.getItem('token');
+            const displayName = document.getElementById('edit-display-name').value.trim();
+            const description = document.getElementById('edit-description').value.trim();
+
+            const res = await fetch('/video/api/users/me', {
+                method: 'PUT',
+                headers: {
+                    'Authorization': `Bearer ${token}`,
+                    'Content-Type': 'application/json'
+                },
+                body: JSON.stringify({ display_name: displayName, description })
+            });
+
+            if (res.ok) {
+                closeProfileModal();
+                loadChannel();
+            } else {
+                await uiAlert('プロフィールの更新に失敗しました。', 'エラー');
+            }
+        }
+
+        function escapeHtml(str) {
+            if (!str) return '';
+            return String(str)
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#039;');
+        }
+    </script>
+</body>
+</html>
