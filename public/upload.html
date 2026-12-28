@@ -4,13 +4,17 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>動画投稿 - StreamCast</title>
-    <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22 fill=%22%2300a8e1%22>▶</text></svg>">
+    <link rel="icon" type="image/svg+xml" href="/video/favicon.svg">
+    <link rel="icon" type="image/png" sizes="32x32" href="/video/favicon-32x32.png">
+    <link rel="shortcut icon" href="/video/favicon.ico">
+    <link rel="apple-touch-icon" sizes="180x180" href="/video/apple-touch-icon.png">
     
     <link rel="preconnect" href="https://cdn.tailwindcss.com" crossorigin>
     <link rel="preconnect" href="https://cdnjs.cloudflare.com" crossorigin>
     <script src="https://cdn.tailwindcss.com"></script>
     <script src="/video/ui-dialog.js"></script>
-    <script src="/video/common.js"></script>
+    <script src="/video/common.js?v=15"></script>
+    <script src="/video/yt-auth-ui.js"></script>
     <script>
         tailwind.config = {
             darkMode: 'class',
@@ -31,7 +35,6 @@
     </script>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
     <style>
-        @import url('https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@300;400;500;700;900&display=swap');
         body {
             font-family: 'Noto Sans JP', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
             background-color: #090d16;
@@ -41,11 +44,14 @@
         .custom-scroll::-webkit-scrollbar-thumb { background: #334155; border-radius: 4px; }
         .custom-scroll::-webkit-scrollbar-thumb:hover { background: #00a8e1; }
     </style>
+    <link rel="preconnect" href="https://fonts.googleapis.com" crossorigin>
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@300;400;500;700;900&display=swap" media="print" onload="this.media='all'">
 </head>
-<body class="bg-[#090d16] text-white min-h-screen flex flex-col pb-28 md:pb-8">
+<body class="bg-[#070b14] text-white min-h-screen flex flex-col pb-20 md:pb-6">
 
     <!-- ヘッダー -->
-    <header class="h-16 flex justify-between items-center px-4 md:px-6 bg-[#161f30] border-b border-white/10 z-20 flex-shrink-0 sticky top-0">
+    <header class="h-14 sm:h-16 flex justify-between items-center px-4 md:px-6 bg-[#070b14]/95 backdrop-blur-xl border-b border-white/10 z-20 flex-shrink-0 sticky top-0">
         <div class="flex items-center gap-4">
             <a href="/video/manage.html" class="w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-gray-300 hover:text-white transition-colors" title="Studioに戻る">
                 <i class="fas fa-arrow-left"></i>
@@ -150,6 +156,17 @@
                         </select>
                     </div>
 
+                    <!-- 管理者専用: AI 概要・タグ・チャプター自動生成オプション -->
+                    <div id="admin-ai-auto-analyze-box" class="hidden bg-sky-500/10 border border-sky-500/30 rounded-lg p-3">
+                        <label class="flex items-start gap-2.5 cursor-pointer text-xs text-gray-200">
+                            <input type="checkbox" id="ai_auto_analyze" class="mt-0.5 rounded accent-[#00a8e1]">
+                            <span>
+                                <span class="font-bold text-sky-300 block">AI で概要・タグ・チャプターを自動生成して追記する</span>
+                                <span class="text-[11px] text-gray-400">登録後、元の概要欄の下に AI 要約と「AI によって自動生成されました」の注記を自動で追記保存します。</span>
+                            </span>
+                        </label>
+                    </div>
+
                     <!-- 予約公開日時ピッカー -->
                     <div id="scheduled_container" class="hidden">
                         <label class="block text-xs font-bold text-[#ff9900] mb-1">公開予定日時 (カレンダーから指定)</label>
@@ -229,13 +246,13 @@
 
                                 <div id="batch-options-box" class="hidden pt-2 border-t border-white/10 space-y-3 text-xs">
                                     <p class="text-[11px] text-[#0ea5e9]">
-                                        <i class="fas fa-magic mr-1"></i> チャンネル・再生リスト・ABEMA作品URL (<code class="font-mono">abema.tv/video/title/...</code>) から全シーズン＆全話を自動取得し、プレイリストへ自動登録します。
+                                        <i class="fas fa-list mr-1"></i> チャンネル・再生リスト・ABEMA作品URLから全話を取得してプレイリストへ登録します。
                                     </p>
                                     <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                                         <div>
                                             <label class="block text-[11px] font-bold text-gray-300 mb-1">追加先プレイリスト</label>
                                             <select id="batch_target_playlist" onchange="toggleBatchPlaylistNameInput()" class="w-full bg-black/50 border border-white/15 rounded-lg p-2 text-xs text-white focus:outline-none focus:border-[#0ea5e9]">
-                                                <option value="">✨ 新規プレイリストを自動作成</option>
+                                                <option value="">新規プレイリストを作成</option>
                                             </select>
                                         </div>
                                         <div id="batch-new-pl-name-wrap">
@@ -275,18 +292,11 @@
                             </div>
                             <div id="cookie-admin-box" class="hidden pt-3 border-t border-white/10">
                                 <button type="button" onclick="toggleCookiePanel()" class="text-xs font-semibold text-gray-300 hover:text-white flex items-center gap-1.5">
-                                    <i class="fas fa-cookie-bite text-gray-400"></i> サイト認証 Cookie 管理（管理者）
+                                    <i class="fas fa-key text-sky-400"></i> YouTube認証 / Google連携 / Cookie管理（管理者）
                                     <i id="cookie-chevron" class="fas fa-chevron-down text-[9px] text-gray-500"></i>
                                 </button>
-                                <div id="cookie-panel-body" class="hidden mt-2.5 p-3 rounded-lg bg-black/45 border border-white/10 space-y-2.5">
-                                    <p class="text-[11px] text-gray-400">Netscape (.txt) / JSON 形式対応</p>
-                                    <div id="cookie-list" class="text-[11px] text-gray-300 space-y-1.5">読み込み中...</div>
-                                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                                        <input id="cookie_name" type="text" placeholder="保存名 (例: cookies.txt)" class="bg-black/60 border border-white/15 rounded px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-[#00a8e1]">
-                                        <input id="cookie_file_input" type="file" accept=".txt,.json,text/plain,application/json" onchange="loadCookieFileToTextarea(this)" class="sm:col-span-2 text-[11px] text-gray-400 file:mr-2 file:py-1 file:px-2.5 file:rounded file:border-0 file:bg-white/10 file:text-gray-200 hover:file:bg-white/20 cursor-pointer">
-                                    </div>
-                                    <textarea id="cookie_content" rows="3" placeholder="# Netscape HTTP Cookie File... または JSON" class="w-full bg-black/60 border border-white/15 rounded p-2 text-[11px] font-mono text-gray-200 focus:outline-none focus:border-[#00a8e1]"></textarea>
-                                    <button type="button" id="btn-save-cookie" onclick="saveSiteCookie()" class="bg-[#0ea5e9] hover:bg-[#0284c7] text-white text-xs font-semibold px-3.5 py-1.5 rounded-lg transition-colors">Cookieを保存</button>
+                                <div id="cookie-panel-body" class="hidden mt-2.5 p-3 rounded-lg bg-black/45 border border-white/10">
+                                    <div id="upload-yt-auth-mount"></div>
                                 </div>
                             </div>
                         </div>
@@ -360,10 +370,19 @@
                     document.getElementById('cookie-admin-box')?.classList.remove('hidden');
                 }
             } catch (e) {}
+            applyUploadPluginUi(window.__scPluginConfig);
             setupDropzone();
             loadCategories();
             renderUploadAllowedChips();
         });
+
+        function applyUploadPluginUi(cfg) {
+            const box = document.getElementById('admin-ai-auto-analyze-box');
+            if (!box) return;
+            const show = Boolean(cfg && cfg.isAdmin && cfg.gemini && cfg.gemini.enabled && cfg.gemini.autoAnalyze);
+            box.classList.toggle('hidden', !show);
+        }
+        window.addEventListener('sc:plugins-ready', (e) => applyUploadPluginUi(e && e.detail));
 
         function addUploadChapterRow(timeVal = '', titleVal = '') {
             const wrap = document.getElementById('upload-chapters-list');
@@ -436,121 +455,18 @@
             if (refEl && refUrl && !refEl.value.trim()) refEl.value = refUrl;
         }
 
+        let uploadYtAuthInst = null;
         function toggleCookiePanel() {
             const body = document.getElementById('cookie-panel-body');
             if (!body) return;
             const willShow = body.classList.contains('hidden');
             body.classList.toggle('hidden');
-            if (willShow) loadSiteCookies();
-        }
-
-        function loadCookieFileToTextarea(input) {
-            const f = input.files && input.files[0];
-            if (!f) return;
-            const nameEl = document.getElementById('cookie_name');
-            if (nameEl) nameEl.value = f.name.replace(/\.json$/i, '.txt');
-            const reader = new FileReader();
-            reader.onload = () => {
-                document.getElementById('cookie_content').value = String(reader.result || '');
-            };
-            reader.onerror = () => {
-                uiAlert('ファイルの読み込みに失敗しました。', '読み込みエラー');
-            };
-            reader.readAsText(f);
-        }
-
-        async function loadSiteCookies() {
-            const box = document.getElementById('cookie-list');
-            if (!box) return;
-            const token = localStorage.getItem('token');
-            try {
-                const res = await fetch('/video/api/admin/cookies', { headers: { 'Authorization': `Bearer ${token}` } });
-                if (!res.ok) {
-                    const errD = await res.json().catch(() => ({}));
-                    box.innerHTML = `<span class="text-red-400">${errD.error || '取得に失敗しました'}</span>`;
-                    return;
-                }
-                const d = await res.json();
-                if (!d.files || d.files.length === 0) {
-                    box.innerHTML = '<span class="text-gray-500">登録済みCookieはありません</span>';
-                    return;
-                }
-                box.innerHTML = d.files.map(f => {
-                    const scopeLabel = f.scope === 'root' ? ' [ルート]' : '';
-                    const kb = f.size ? `${Math.max(1, Math.round(f.size / 1024))}KB` : '';
-                    const safeName = encodeURIComponent(f.name);
-                    const safeScope = encodeURIComponent(f.scope || 'dir');
-                    return `
-                        <div class="flex items-center justify-between bg-black/40 px-2.5 py-1.5 rounded border border-white/10">
-                            <div class="truncate pr-2">
-                                <span class="font-semibold text-white">${f.name}${scopeLabel}</span>
-                                <span class="text-gray-400 ml-1">${kb} (${(f.domains || []).slice(0, 3).join(', ') || 'all'})</span>
-                            </div>
-                            <button type="button" onclick="deleteSiteCookie('${safeName}', '${safeScope}')" class="shrink-0 text-red-400 hover:text-red-300 px-2 py-0.5 rounded hover:bg-red-500/10 text-[11px]">削除</button>
-                        </div>
-                    `;
-                }).join('');
-            } catch (e) {
-                box.innerHTML = `<span class="text-red-400">読み込みエラー: ${e.message}</span>`;
-            }
-        }
-
-        async function saveSiteCookie() {
-            const nameInput = document.getElementById('cookie_name');
-            const contentInput = document.getElementById('cookie_content');
-            const btn = document.getElementById('btn-save-cookie');
-            const name = (nameInput.value || '').trim() || 'site_cookies.txt';
-            const content = contentInput.value;
-            if (!content || !content.trim()) {
-                return uiAlert('Cookie のファイルを選択するか、内容を貼り付けてください。');
-            }
-            const token = localStorage.getItem('token');
-            if (btn) { btn.disabled = true; btn.textContent = '保存中...'; }
-            try {
-                const res = await fetch('/video/api/admin/cookies', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
-                    body: JSON.stringify({ name, content })
-                });
-                const text = await res.text();
-                let d = {};
-                try { d = JSON.parse(text); } catch (e) {}
-                if (res.ok) {
-                    contentInput.value = '';
-                    nameInput.value = '';
-                    const fi = document.getElementById('cookie_file_input');
-                    if (fi) fi.value = '';
-                    await loadSiteCookies();
-                    await uiAlert(d.message || 'Cookieを保存しました。', '保存完了');
+            if (willShow && window.YtAuthUI) {
+                if (!uploadYtAuthInst) {
+                    uploadYtAuthInst = window.YtAuthUI.mount('upload-yt-auth-mount', { compact: true });
                 } else {
-                    await uiAlert(d.error || `保存に失敗しました (HTTP ${res.status})`, '保存エラー');
+                    uploadYtAuthInst.reload();
                 }
-            } catch (e) {
-                await uiAlert('通信エラーが発生しました: ' + e.message, '通信エラー');
-            } finally {
-                if (btn) { btn.disabled = false; btn.textContent = 'Cookieを保存'; }
-            }
-        }
-
-        async function deleteSiteCookie(encName, encScope = 'dir') {
-            const name = decodeURIComponent(encName);
-            const scope = decodeURIComponent(encScope || 'dir');
-            if (!(await uiConfirm(`${name} を削除しますか？`, 'Cookieの削除', { danger: true, confirmText: '削除する' }))) return;
-            const token = localStorage.getItem('token');
-            try {
-                const res = await fetch(`/video/api/admin/cookies/${encodeURIComponent(name)}?scope=${encodeURIComponent(scope)}`, {
-                    method: 'DELETE',
-                    headers: { 'Authorization': `Bearer ${token}` }
-                });
-                const d = await res.json().catch(() => ({}));
-                if (res.ok) {
-                    await loadSiteCookies();
-                    await uiAlert(d.message || `${name} を削除しました。`, '削除完了');
-                } else {
-                    await uiAlert(d.error || `削除に失敗しました (HTTP ${res.status})`, '削除エラー');
-                }
-            } catch (e) {
-                await uiAlert('通信エラーが発生しました: ' + e.message, '通信エラー');
             }
         }
 
@@ -577,31 +493,61 @@
                 if (hasStreams || hasEmbeds) {
                     const titleEl = document.getElementById('title');
                     if (titleEl && !titleEl.value.trim() && d.title) titleEl.value = d.title;
-                    let html = '';
+                    out.innerHTML = '';
+                    const isHttpUrl = (s) => /^https?:\/\//i.test(String(s || '').trim());
                     if (hasStreams) {
-                        html += `<div class="text-emerald-400 font-semibold">${d.streamType?.toUpperCase() || 'STREAM'} 候補 (${d.candidates?.length || 1}件)</div>`;
-                        html += (d.candidates || []).slice(0, 5).map((c, idx) => `
-                            <div class="flex items-center justify-between gap-2 bg-black/50 border border-white/10 rounded px-2 py-1">
-                                <div class="truncate text-gray-300 font-mono text-[10px]"><span class="text-[#0ea5e9] font-bold mr-1">[${(c.type || 'stream').toUpperCase()}]</span>${c.url}</div>
-                                <button type="button" onclick='setDetectedStreamUrl(${JSON.stringify(c.url)}, ${JSON.stringify(c.referer || url)})' class="shrink-0 bg-white/10 hover:bg-white/20 text-white px-2 py-0.5 rounded text-[10px]">${idx === 0 ? 'これを使う' : '選択'}</button>
-                            </div>
-                        `).join('');
+                        const hdr = document.createElement('div');
+                        hdr.className = 'text-emerald-400 font-semibold';
+                        hdr.textContent = `${String(d.streamType || 'STREAM').toUpperCase()} 候補 (${d.candidates?.length || 1}件)`;
+                        out.appendChild(hdr);
+                        (d.candidates || []).slice(0, 5).forEach((c, idx) => {
+                            if (!isHttpUrl(c.url)) return;
+                            const row = document.createElement('div');
+                            row.className = 'flex items-center justify-between gap-2 bg-black/50 border border-white/10 rounded px-2 py-1';
+                            const label = document.createElement('div');
+                            label.className = 'truncate text-gray-300 font-mono text-[10px]';
+                            const tag = document.createElement('span');
+                            tag.className = 'text-[#0ea5e9] font-bold mr-1';
+                            tag.textContent = `[${String(c.type || 'stream').toUpperCase()}]`;
+                            label.appendChild(tag);
+                            label.appendChild(document.createTextNode(String(c.url || '')));
+                            const pickBtn = document.createElement('button');
+                            pickBtn.type = 'button';
+                            pickBtn.className = 'shrink-0 bg-white/10 hover:bg-white/20 text-white px-2 py-0.5 rounded text-[10px]';
+                            pickBtn.textContent = idx === 0 ? 'これを使う' : '選択';
+                            pickBtn.addEventListener('click', () => setDetectedStreamUrl(String(c.url || ''), String(c.referer || url)));
+                            row.appendChild(label);
+                            row.appendChild(pickBtn);
+                            out.appendChild(row);
+                        });
                     }
                     if (hasEmbeds) {
-                        html += `<div class="text-gray-300 font-semibold pt-1">埋め込みURL (${d.embedUrls.length}件)</div>`;
-                        html += d.embedUrls.slice(0, 4).map(eu => `
-                            <div class="flex items-center justify-between gap-2 bg-black/50 border border-white/10 rounded px-2 py-1">
-                                <div class="truncate text-gray-300 font-mono text-[10px]">${eu}</div>
-                                <button type="button" onclick='setDetectedStreamUrl(${JSON.stringify(eu)}, ${JSON.stringify(url)})' class="shrink-0 bg-white/10 hover:bg-white/20 text-white px-2 py-0.5 rounded text-[10px]">選択</button>
-                            </div>
-                        `).join('');
+                        const hdr2 = document.createElement('div');
+                        hdr2.className = 'text-gray-300 font-semibold pt-1';
+                        hdr2.textContent = `埋め込みURL (${d.embedUrls.length}件)`;
+                        out.appendChild(hdr2);
+                        d.embedUrls.slice(0, 4).forEach(eu => {
+                            if (!isHttpUrl(eu)) return;
+                            const row = document.createElement('div');
+                            row.className = 'flex items-center justify-between gap-2 bg-black/50 border border-white/10 rounded px-2 py-1';
+                            const label = document.createElement('div');
+                            label.className = 'truncate text-gray-300 font-mono text-[10px]';
+                            label.textContent = String(eu || '');
+                            const pickBtn = document.createElement('button');
+                            pickBtn.type = 'button';
+                            pickBtn.className = 'shrink-0 bg-white/10 hover:bg-white/20 text-white px-2 py-0.5 rounded text-[10px]';
+                            pickBtn.textContent = '選択';
+                            pickBtn.addEventListener('click', () => setDetectedStreamUrl(String(eu || ''), String(url)));
+                            row.appendChild(label);
+                            row.appendChild(pickBtn);
+                            out.appendChild(row);
+                        });
                     }
-                    out.innerHTML = html;
                 } else {
                     out.innerHTML = '<span class="text-amber-300">HTMLからは直接URLが見つかりませんでした。そのまま「投稿する」を押すと yt-dlp で取得を試みます。</span>';
                 }
             } catch (e) {
-                out.innerHTML = `<span class="text-red-400">解析エラー: ${e.message}</span>`;
+                out.innerHTML = `<span class="text-red-400">解析エラー: ${scEscapeHtml(e.message)}</span>`;
             } finally {
                 btn.disabled = false;
                 btn.textContent = 'URL解析';
@@ -615,7 +561,7 @@
                     const cats = await res.json();
                     if (cats && cats.length > 0) {
                         const sel = document.getElementById('category');
-                        sel.innerHTML = cats.map(c => `<option value="${c.slug}">${c.name}</option>`).join('');
+                        sel.innerHTML = cats.map(c => `<option value="${scEscapeHtml(c.slug)}">${scEscapeHtml(c.name)}</option>`).join('');
                     }
                 }
             } catch(e) {}
@@ -654,7 +600,7 @@
                 const res = await fetch('/video/api/playlists', { headers: { 'Authorization': `Bearer ${token}` } });
                 if (res.ok) {
                     const lists = await res.json();
-                    sel.innerHTML = '<option value="">✨ 新規プレイリストを自動作成</option>' +
+                    sel.innerHTML = '<option value="">新規プレイリストを作成</option>' +
                         lists.map(p => `<option value="${scEscapeHtml(p.id)}">${scEscapeHtml(p.title)} (${p.video_count || 0}話)</option>`).join('');
                 }
             } catch (e) {}
@@ -742,11 +688,13 @@
             const rating = document.getElementById('rating').value;
             const scheduled_at = document.getElementById('scheduled_at').value;
             const password = document.getElementById('video_pwd').value;
-            const show_on_home = document.getElementById('show_on_home').checked ? '1' : '0';
+            const actualVisibility = visibilityType === 'scheduled' ? 'public' : visibilityType;
+            const show_on_home = visibilityType === 'password'
+                ? (document.getElementById('show_on_home').checked ? '1' : '0')
+                : (actualVisibility === 'public' ? '1' : '0');
             const allowed_users = uploadAllowedUsers.map(u => String(u.id));
             const transcode_mode = document.getElementById('transcode_mode')?.value || '';
-
-            const actualVisibility = visibilityType === 'scheduled' ? 'public' : visibilityType;
+            const ai_auto_analyze = Boolean(document.getElementById('ai_auto_analyze')?.checked);
 
             const btn = document.getElementById('btn-submit');
             const btnM = document.getElementById('btn-submit-m');
@@ -771,6 +719,7 @@
                 formData.append('visibility', actualVisibility);
                 formData.append('allowed_users', JSON.stringify(allowed_users));
                 if (transcode_mode) formData.append('transcode_mode', transcode_mode);
+                if (ai_auto_analyze) formData.append('ai_auto_analyze', '1');
                 formData.append('category', category);
                 formData.append('rating', rating);
                 if (visibilityType === 'scheduled' && scheduled_at) {
@@ -847,7 +796,7 @@
                             body: JSON.stringify({
                                 totalChunks, title, description, tags,
                                 visibility: actualVisibility, allowed_users,
-                                transcode_mode, category, rating,
+                                transcode_mode, ai_auto_analyze, category, rating,
                                 scheduled_at: visibilityType === 'scheduled' ? scheduled_at : null,
                                 password: visibilityType === 'password' ? password : '',
                                 show_on_home
@@ -917,7 +866,7 @@
                 const payload = {
                     url, quality, referer, title, description, tags,
                     visibility: actualVisibility, allowed_users, category, rating,
-                    transcode_mode,
+                    transcode_mode, ai_auto_analyze,
                     scheduled_at: visibilityType === 'scheduled' ? scheduled_at : null,
                     password: visibilityType === 'password' ? password : '',
                     show_on_home,

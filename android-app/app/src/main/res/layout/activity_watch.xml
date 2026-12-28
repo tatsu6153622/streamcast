@@ -1,0 +1,1072 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:background="@color/sc_bg">
+
+    <!-- PCブラウザ風 タブレット専用トップヘッダーバー (スマホ・全画面・PiP時は非表示) -->
+    <LinearLayout
+        android:id="@+id/watch_tablet_header"
+        android:layout_width="match_parent"
+        android:layout_height="54dp"
+        android:background="#0B111E"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="12dp"
+        android:paddingEnd="16dp"
+        android:visibility="gone">
+
+        <ImageButton
+            android:id="@+id/btn_tablet_back"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:src="@drawable/ic_back"
+            app:tint="#E2E8F0"
+            android:contentDescription="戻る" />
+
+        <LinearLayout
+            android:id="@+id/btn_tablet_brand"
+            android:layout_width="wrap_content"
+            android:layout_height="match_parent"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="4dp"
+            android:paddingEnd="12dp">
+
+            <ImageView
+                android:layout_width="22dp"
+                android:layout_height="22dp"
+                android:src="@drawable/ic_play"
+                app:tint="@color/sc_accent"
+                android:contentDescription="" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:text="Stream"
+                android:textColor="#FFFFFF"
+                android:textSize="17sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Cast"
+                android:textColor="@color/sc_accent"
+                android:textSize="17sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <View
+            android:layout_width="0dp"
+            android:layout_height="1dp"
+            android:layout_weight="1" />
+
+        <!-- PCブラウザ風 検索バーピル -->
+        <LinearLayout
+            android:id="@+id/btn_tablet_search"
+            android:layout_width="280dp"
+            android:layout_height="36dp"
+            android:background="@drawable/bg_action_chip"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="14dp"
+            android:paddingEnd="14dp">
+
+            <ImageView
+                android:layout_width="16dp"
+                android:layout_height="16dp"
+                android:src="@drawable/ic_search"
+                app:tint="#94A3B8"
+                android:contentDescription="" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:text="タイトル・タグ・セリフを検索..."
+                android:textColor="#94A3B8"
+                android:textSize="12sp"
+                android:maxLines="1"
+                android:ellipsize="end" />
+        </LinearLayout>
+
+        <View
+            android:layout_width="0dp"
+            android:layout_height="1dp"
+            android:layout_weight="1" />
+
+        <!-- シアターモード / 2カラム切替 -->
+        <TextView
+            android:id="@+id/btn_tablet_theater"
+            android:layout_width="wrap_content"
+            android:layout_height="34dp"
+            android:background="@drawable/bg_action_chip"
+            android:gravity="center"
+            android:paddingStart="12dp"
+            android:paddingEnd="12dp"
+            android:text="シアター"
+            android:textColor="#CBD5E1"
+            android:textSize="12sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
+
+        <ImageButton
+            android:id="@+id/btn_tablet_settings"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:layout_marginStart="6dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:src="@drawable/ic_settings"
+            app:tint="#CBD5E1"
+            android:contentDescription="設定" />
+    </LinearLayout>
+
+    <View
+        android:id="@+id/watch_tablet_header_divider"
+        android:layout_width="match_parent"
+        android:layout_height="1dp"
+        android:background="#1AFFFFFF"
+        android:visibility="gone" />
+
+    <!-- メインコンテンツ領域 (スマホ・縦タブレット=1カラム / 横タブレット=PC風2カラム分割) -->
+    <LinearLayout
+        android:id="@+id/watch_main_split"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:orientation="vertical">
+
+        <!-- 左プライマリカラム (スマホ/全画面=固定プレイヤー + 下スクロール / タブレット=プレイヤーごと自然にスクロール) -->
+        <LinearLayout
+            android:id="@+id/watch_primary_col"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:orientation="vertical">
+
+            <!-- スマホ・全画面・PiP用 固定スロット -->
+            <FrameLayout
+                android:id="@+id/watch_sticky_player_slot"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content">
+
+                <LinearLayout
+                    android:id="@+id/watch_player_group"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical">
+
+            <!-- 完全独自設計 シネマプレイヤー領域 (ジェスチャー・カスタム字幕・統合設定・次話カウントダウン) -->
+            <FrameLayout
+                android:id="@+id/player_container"
+                android:layout_width="match_parent"
+                android:layout_height="210dp"
+                android:background="#000000"
+                android:keepScreenOn="true">
+
+        <androidx.media3.ui.PlayerView
+            android:id="@+id/watch_player_view"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            app:surface_type="texture_view"
+            app:use_controller="false"
+            app:show_buffering="when_playing"
+            app:resize_mode="fit" />
+
+        <!-- フレーム同期カスタム字幕オーバーレイ (Web/Windowsと完全統一品質) -->
+        <TextView
+            android:id="@+id/tv_custom_subtitle"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="bottom|center_horizontal"
+            android:layout_marginStart="16dp"
+            android:layout_marginEnd="16dp"
+            android:layout_marginBottom="20dp"
+            android:gravity="center"
+            android:textColor="#FFFFFF"
+            android:textSize="15sp"
+            android:visibility="gone" />
+
+        <!-- ジェスチャー受信レイヤー (タップ / ダブルタップ±10s / 長押し2倍速 / 左右スワイプ輝度・音量) -->
+        <View
+            android:id="@+id/watch_gesture_layer"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:background="@android:color/transparent" />
+
+        <!-- ジェスチャーフィードバックHUD (2.0x / +10秒 / 明るさ / 音量) -->
+        <TextView
+            android:id="@+id/tv_gesture_hud"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="top|center_horizontal"
+            android:layout_marginTop="14dp"
+            android:paddingStart="14dp"
+            android:paddingEnd="14dp"
+            android:paddingTop="5dp"
+            android:paddingBottom="5dp"
+            android:background="@drawable/bg_pill"
+            android:textColor="#38BDF8"
+            android:textSize="12sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
+
+        <!-- 統計情報 (Stats for Nerds) -->
+        <TextView
+            android:id="@+id/tv_stats_overlay"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="top|start"
+            android:layout_margin="10dp"
+            android:padding="8dp"
+            android:background="#CC070B13"
+            android:textColor="#E2E8F0"
+            android:textSize="10sp"
+            android:fontFamily="monospace"
+            android:visibility="gone" />
+
+        <!-- 画面ロック解除ボタン (ロック中のみ表示) -->
+        <Button
+            android:id="@+id/btn_unlock_screen"
+            style="@style/Widget.Material3.Button.TonalButton"
+            android:layout_width="wrap_content"
+            android:layout_height="36dp"
+            android:layout_gravity="top|end"
+            android:layout_margin="10dp"
+            android:text="ロック解除"
+            android:textSize="11sp"
+            android:visibility="gone" />
+
+        <!-- OP / ED スキップフローティングボタン -->
+        <Button
+            android:id="@+id/btn_watch_skip_intro"
+            android:layout_width="wrap_content"
+            android:layout_height="36dp"
+            android:layout_gravity="bottom|end"
+            android:layout_marginEnd="14dp"
+            android:layout_marginBottom="54dp"
+            android:text="OPをスキップ"
+            android:textSize="12sp"
+            android:visibility="gone" />
+
+        <!-- モダン シネマHUD (タップで表示/3秒後自動非表示) -->
+        <FrameLayout
+            android:id="@+id/watch_custom_hud"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:background="#66000000"
+            android:visibility="gone">
+
+            <!-- 上部バー (戻る / タイトル・通信バッジ / CC / ロック / ギア設定) -->
+            <LinearLayout
+                android:id="@+id/player_top_overlay"
+                android:layout_width="match_parent"
+                android:layout_height="46dp"
+                android:layout_gravity="top"
+                android:orientation="horizontal"
+                android:gravity="center_vertical"
+                android:paddingStart="6dp"
+                android:paddingEnd="6dp">
+
+                <ImageButton
+                    android:id="@+id/btn_watch_back"
+                    android:layout_width="38dp"
+                    android:layout_height="38dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:src="@drawable/ic_back"
+                    app:tint="#FFFFFF"
+                    android:contentDescription="戻る" />
+
+                <TextView
+                    android:id="@+id/tv_watch_net_cap"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:layout_marginStart="6dp"
+                    android:text="Wi-Fi"
+                    android:textColor="#E2E8F0"
+                    android:textSize="12sp"
+                    android:textStyle="bold"
+                    android:maxLines="1"
+                    android:ellipsize="end" />
+
+                <ImageButton
+                    android:id="@+id/btn_watch_sub"
+                    android:layout_width="36dp"
+                    android:layout_height="36dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:src="@drawable/ic_subtitles"
+                    app:tint="#FFFFFF"
+                    android:contentDescription="字幕" />
+
+                <Button
+                    android:id="@+id/btn_watch_speed"
+                    style="@style/Widget.Material3.Button.TextButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="34dp"
+                    android:minWidth="0dp"
+                    android:paddingStart="6dp"
+                    android:paddingEnd="6dp"
+                    android:text="1.0x"
+                    android:textColor="#FFFFFF"
+                    android:textSize="11sp" />
+
+                <ImageButton
+                    android:id="@+id/btn_watch_gear"
+                    android:layout_width="38dp"
+                    android:layout_height="38dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:src="@drawable/ic_settings"
+                    app:tint="#FFFFFF"
+                    android:contentDescription="プレイヤー設定" />
+            </LinearLayout>
+
+            <!-- 中央 大型再生コントロール (-10s / 再生・停止 / +10s) -->
+            <LinearLayout
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center"
+                android:gravity="center"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/btn_hud_back10"
+                    style="@style/Widget.Material3.Button.TextButton"
+                    android:layout_width="54dp"
+                    android:layout_height="54dp"
+                    android:text="-10s"
+                    android:textColor="#FFFFFF"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
+
+                <ImageButton
+                    android:id="@+id/btn_hud_play_pause"
+                    android:layout_width="58dp"
+                    android:layout_height="58dp"
+                    android:layout_marginStart="20dp"
+                    android:layout_marginEnd="20dp"
+                    android:background="@drawable/bg_circle_btn"
+                    android:src="@drawable/ic_pause"
+                    app:tint="#FFFFFF"
+                    android:contentDescription="再生/一時停止" />
+
+                <Button
+                    android:id="@+id/btn_hud_fwd10"
+                    style="@style/Widget.Material3.Button.TextButton"
+                    android:layout_width="54dp"
+                    android:layout_height="54dp"
+                    android:text="+10s"
+                    android:textColor="#FFFFFF"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <!-- 下部シークバー＋時刻＋チャプター＋ズーム＋全画面 -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_gravity="bottom"
+                android:orientation="vertical"
+                android:paddingStart="10dp"
+                android:paddingEnd="8dp"
+                android:paddingBottom="6dp">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/tv_hud_time"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="0:00 / 0:00"
+                        android:textColor="#FFFFFF"
+                        android:textSize="11sp"
+                        android:fontFamily="monospace" />
+
+                    <TextView
+                        android:id="@+id/tv_hud_chapter"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:layout_marginStart="8dp"
+                        android:textColor="#38BDF8"
+                        android:textSize="11sp"
+                        android:maxLines="1"
+                        android:ellipsize="end" />
+
+                    <Button
+                        android:id="@+id/btn_watch_quality"
+                        style="@style/Widget.Material3.Button.TextButton"
+                        android:layout_width="wrap_content"
+                        android:layout_height="30dp"
+                        android:minWidth="0dp"
+                        android:paddingStart="6dp"
+                        android:paddingEnd="6dp"
+                        android:text="自動"
+                        android:textColor="#7DD3FC"
+                        android:textSize="11sp" />
+
+                    <Button
+                        android:id="@+id/btn_watch_zoom"
+                        style="@style/Widget.Material3.Button.TextButton"
+                        android:layout_width="wrap_content"
+                        android:layout_height="30dp"
+                        android:minWidth="0dp"
+                        android:paddingStart="6dp"
+                        android:paddingEnd="6dp"
+                        android:text="標準"
+                        android:textColor="#CBD5E1"
+                        android:textSize="11sp" />
+
+                    <ImageButton
+                        android:id="@+id/btn_watch_fullscreen"
+                        android:layout_width="34dp"
+                        android:layout_height="34dp"
+                        android:background="?attr/selectableItemBackgroundBorderless"
+                        android:src="@drawable/ic_fullscreen"
+                        app:tint="#FFFFFF"
+                        android:contentDescription="全画面" />
+                </LinearLayout>
+
+                <SeekBar
+                    android:id="@+id/sb_watch_seek"
+                    android:layout_width="match_parent"
+                    android:layout_height="22dp"
+                    android:max="1000"
+                    android:progressTint="@color/sc_accent"
+                    android:thumbTint="@color/sc_accent" />
+            </LinearLayout>
+        </FrameLayout>
+
+        <!-- 次の動画・次話 5秒カウントダウンオーバーレイ -->
+        <LinearLayout
+            android:id="@+id/next_ep_overlay"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:background="#E005080F"
+            android:gravity="center"
+            android:orientation="vertical"
+            android:padding="16dp"
+            android:visibility="gone">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="次の動画へ自動再生"
+                android:textColor="@color/sc_accent"
+                android:textSize="11sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tv_next_ep_title"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:gravity="center"
+                android:textColor="#FFFFFF"
+                android:textSize="15sp"
+                android:textStyle="bold"
+                android:maxLines="2"
+                android:ellipsize="end" />
+
+            <TextView
+                android:id="@+id/tv_next_ep_timer"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:text="5秒後に再生します"
+                android:textColor="#CBD5E1"
+                android:textSize="12sp" />
+
+            <LinearLayout
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/btn_next_ep_cancel"
+                    style="@style/Widget.Material3.Button.OutlinedButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="38dp"
+                    android:text="キャンセル"
+                    android:textSize="12sp" />
+
+                <Button
+                    android:id="@+id/btn_next_ep_now"
+                    android:layout_width="wrap_content"
+                    android:layout_height="38dp"
+                    android:layout_marginStart="10dp"
+                    android:text="今すぐ再生"
+                    android:textSize="12sp" />
+            </LinearLayout>
+        </LinearLayout>
+    </FrameLayout>
+
+    <!-- Watch Party 参加中ステータスバー (同時視聴中のみ表示) -->
+    <LinearLayout
+        android:id="@+id/watch_party_banner"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="#0F2942"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="12dp"
+        android:paddingEnd="8dp"
+        android:paddingTop="6dp"
+        android:paddingBottom="6dp"
+        android:visibility="gone">
+
+        <View
+            android:layout_width="8dp"
+            android:layout_height="8dp"
+            android:background="@drawable/bg_brand_badge" />
+
+        <TextView
+            android:id="@+id/tv_wp_status"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:layout_marginStart="8dp"
+            android:text="Watch Party 参加中"
+            android:textColor="#E0F2FE"
+            android:textSize="12sp"
+            android:textStyle="bold"
+            android:maxLines="1"
+            android:ellipsize="end" />
+
+        <TextView
+            android:id="@+id/btn_wp_members"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:paddingStart="8dp"
+            android:paddingEnd="8dp"
+            android:paddingTop="4dp"
+            android:paddingBottom="4dp"
+            android:text="権限譲渡"
+            android:textColor="#FBBF24"
+            android:textSize="11sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/btn_wp_invite"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:paddingStart="8dp"
+            android:paddingEnd="8dp"
+            android:paddingTop="4dp"
+            android:paddingBottom="4dp"
+            android:text="QR/招待"
+            android:textColor="#38BDF8"
+            android:textSize="11sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/btn_wp_chat"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:paddingStart="8dp"
+            android:paddingEnd="8dp"
+            android:paddingTop="4dp"
+            android:paddingBottom="4dp"
+            android:text="チャット"
+            android:textColor="#CBD5E1"
+            android:textSize="11sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/btn_wp_leave"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:paddingStart="8dp"
+            android:paddingEnd="6dp"
+            android:paddingTop="4dp"
+            android:paddingBottom="4dp"
+            android:text="退出"
+            android:textColor="#F87171"
+            android:textSize="11sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+                </LinearLayout>
+            </FrameLayout>
+
+    <!-- 動画詳細・チャプター・ネイティブ操作バー・コメント・関連動画 -->
+    <androidx.core.widget.NestedScrollView
+        android:id="@+id/watch_details_scroll"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:clipToPadding="false"
+        android:paddingBottom="28dp">
+
+        <LinearLayout
+            android:id="@+id/watch_details_inner"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:padding="14dp">
+
+            <!-- タブレット通常表示時: ここにプレイヤーが入り、ページと一緒に自然にスクロールする -->
+            <FrameLayout
+                android:id="@+id/watch_scroll_player_slot"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="12dp"
+                android:visibility="gone" />
+
+            <TextView
+                android:id="@+id/tv_watch_title"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:textColor="#FFFFFF"
+                android:textSize="17sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tv_watch_meta"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:textColor="@color/sc_text_dim"
+                android:textSize="12sp" />
+
+            <!-- チャプタージャンプバー -->
+            <HorizontalScrollView
+                android:id="@+id/hsv_watch_chapters"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:scrollbars="none"
+                android:visibility="gone">
+
+                <com.google.android.material.chip.ChipGroup
+                    android:id="@+id/cg_watch_chapters"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    app:singleLine="true" />
+            </HorizontalScrollView>
+
+            <!-- アクションピル行 -->
+            <HorizontalScrollView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:scrollbars="none">
+
+                <LinearLayout
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal">
+
+                    <LinearLayout
+                        android:id="@+id/btn_act_bg_audio"
+                        android:layout_width="wrap_content"
+                        android:layout_height="38dp"
+                        android:paddingStart="13dp"
+                        android:paddingEnd="14dp"
+                        android:gravity="center_vertical"
+                        android:background="@drawable/bg_play_pill"
+                        android:orientation="horizontal">
+                        <ImageView
+                            android:layout_width="16dp"
+                            android:layout_height="16dp"
+                            android:src="@drawable/ic_headphones"
+                            app:tint="#080C14"
+                            android:contentDescription="" />
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="6dp"
+                            android:text="音声BG再生"
+                            android:textColor="#080C14"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:id="@+id/btn_act_watch_party"
+                        android:layout_width="wrap_content"
+                        android:layout_height="38dp"
+                        android:layout_marginStart="8dp"
+                        android:paddingStart="13dp"
+                        android:paddingEnd="14dp"
+                        android:gravity="center_vertical"
+                        android:background="@drawable/bg_action_chip"
+                        android:orientation="horizontal">
+                        <TextView
+                            android:id="@+id/tv_act_watch_party"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Watch Party"
+                            android:textColor="#38BDF8"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:id="@+id/btn_act_offline"
+                        android:layout_width="wrap_content"
+                        android:layout_height="38dp"
+                        android:layout_marginStart="8dp"
+                        android:paddingStart="13dp"
+                        android:paddingEnd="14dp"
+                        android:gravity="center_vertical"
+                        android:background="@drawable/bg_action_chip"
+                        android:orientation="horizontal">
+                        <ImageView
+                            android:layout_width="16dp"
+                            android:layout_height="16dp"
+                            android:src="@drawable/ic_offline"
+                            app:tint="@color/sc_accent"
+                            android:contentDescription="" />
+                        <TextView
+                            android:id="@+id/tv_act_offline"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="6dp"
+                            android:text="オフライン保存"
+                            android:textColor="#FFFFFF"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:id="@+id/btn_act_watchlist"
+                        android:layout_width="wrap_content"
+                        android:layout_height="38dp"
+                        android:layout_marginStart="8dp"
+                        android:paddingStart="13dp"
+                        android:paddingEnd="14dp"
+                        android:gravity="center_vertical"
+                        android:background="@drawable/bg_action_chip"
+                        android:orientation="horizontal">
+                        <ImageView
+                            android:layout_width="16dp"
+                            android:layout_height="16dp"
+                            android:src="@drawable/ic_bookmark"
+                            app:tint="#E2E8F0"
+                            android:contentDescription="" />
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="6dp"
+                            android:text="マイリスト"
+                            android:textColor="#FFFFFF"
+                            android:textSize="12sp" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:id="@+id/btn_act_share"
+                        android:layout_width="wrap_content"
+                        android:layout_height="38dp"
+                        android:layout_marginStart="8dp"
+                        android:paddingStart="13dp"
+                        android:paddingEnd="14dp"
+                        android:gravity="center_vertical"
+                        android:background="@drawable/bg_action_chip"
+                        android:orientation="horizontal">
+                        <ImageView
+                            android:layout_width="16dp"
+                            android:layout_height="16dp"
+                            android:src="@drawable/ic_share"
+                            app:tint="#E2E8F0"
+                            android:contentDescription="" />
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="6dp"
+                            android:text="共有"
+                            android:textColor="#FFFFFF"
+                            android:textSize="12sp" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:id="@+id/btn_act_ai_tools"
+                        android:layout_width="wrap_content"
+                        android:layout_height="38dp"
+                        android:layout_marginStart="8dp"
+                        android:paddingStart="13dp"
+                        android:paddingEnd="14dp"
+                        android:gravity="center_vertical"
+                        android:background="@drawable/bg_action_chip"
+                        android:orientation="horizontal"
+                        android:visibility="gone">
+                        <TextView
+                            android:id="@+id/tv_act_ai_tools"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="AI ツール"
+                            android:textColor="#34D399"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:id="@+id/btn_act_web_full"
+                        android:layout_width="wrap_content"
+                        android:layout_height="38dp"
+                        android:layout_marginStart="8dp"
+                        android:paddingStart="13dp"
+                        android:paddingEnd="14dp"
+                        android:gravity="center_vertical"
+                        android:background="@drawable/bg_action_chip"
+                        android:orientation="horizontal">
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="チャンネル"
+                            android:textColor="#CBD5E1"
+                            android:textSize="12sp" />
+                    </LinearLayout>
+                </LinearLayout>
+            </HorizontalScrollView>
+
+            <!-- 概要欄 (折りたたみ対応) -->
+            <LinearLayout
+                android:id="@+id/box_description"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:padding="12dp"
+                android:orientation="vertical"
+                android:background="@drawable/bg_card_rounded"
+                android:visibility="gone">
+
+                <TextView
+                    android:id="@+id/tv_watch_desc"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:textColor="#CBD5E1"
+                    android:textSize="13sp"
+                    android:maxLines="3"
+                    android:ellipsize="end" />
+
+                <TextView
+                    android:id="@+id/tv_watch_ai_note"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:text="※この動画の概要欄には AI によって自動生成された内容が含まれます。"
+                    android:textColor="#94A3B8"
+                    android:textSize="11sp"
+                    android:visibility="gone" />
+            </LinearLayout>
+
+            <!-- コメントセクション -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="14dp"
+                android:padding="12dp"
+                android:orientation="vertical"
+                android:background="@drawable/bg_card_rounded">
+
+                <TextView
+                    android:id="@+id/tv_comments_header"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="コメント"
+                    android:textColor="#FFFFFF"
+                    android:textSize="14sp"
+                    android:textStyle="bold" />
+
+                <LinearLayout
+                    android:id="@+id/box_reply_target"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:paddingStart="10dp"
+                    android:paddingEnd="8dp"
+                    android:paddingTop="5dp"
+                    android:paddingBottom="5dp"
+                    android:background="#152B44"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:visibility="gone">
+
+                    <TextView
+                        android:id="@+id/tv_reply_target"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:textColor="#7DD3FC"
+                        android:textSize="11sp"
+                        android:maxLines="1"
+                        android:ellipsize="end" />
+
+                    <TextView
+                        android:id="@+id/btn_reply_cancel"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:paddingStart="8dp"
+                        android:paddingEnd="4dp"
+                        android:text="キャンセル"
+                        android:textColor="#94A3B8"
+                        android:textSize="11sp" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical">
+
+                    <EditText
+                        android:id="@+id/et_comment_input"
+                        android:layout_width="0dp"
+                        android:layout_height="40dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_action_chip"
+                        android:hint="コメントを追加..."
+                        android:textColor="#FFFFFF"
+                        android:textColorHint="#64748B"
+                        android:textSize="13sp"
+                        android:paddingStart="14dp"
+                        android:paddingEnd="14dp"
+                        android:maxLines="1"
+                        android:imeOptions="actionSend"
+                        android:inputType="text" />
+
+                    <Button
+                        android:id="@+id/btn_comment_send"
+                        style="@style/Widget.Material3.Button.TextButton"
+                        android:layout_width="wrap_content"
+                        android:layout_height="40dp"
+                        android:text="送信"
+                        android:textColor="@color/sc_accent"
+                        android:textSize="13sp" />
+                </LinearLayout>
+
+                <androidx.recyclerview.widget.RecyclerView
+                    android:id="@+id/rv_watch_comments"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:nestedScrollingEnabled="false" />
+            </LinearLayout>
+
+            <!-- 次の動画・関連動画 (スマホ/縦時はここに配置、横タブレット2カラム時は右サイドバーへ自動移動) -->
+            <FrameLayout
+                android:id="@+id/watch_related_inline_slot"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp">
+
+                <LinearLayout
+                    android:id="@+id/watch_related_section"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:id="@+id/tv_related_header"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginBottom="8dp"
+                        android:text="関連動画"
+                        android:textColor="#FFFFFF"
+                        android:textSize="15sp"
+                        android:textStyle="bold" />
+
+                    <androidx.recyclerview.widget.RecyclerView
+                        android:id="@+id/rv_watch_related"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:nestedScrollingEnabled="false" />
+                </LinearLayout>
+            </FrameLayout>
+        </LinearLayout>
+    </androidx.core.widget.NestedScrollView>
+        </LinearLayout>
+
+        <!-- PCブラウザ風 右サイドバーカラム (タブレット横向き 2カラム時のみ表示: 関連動画 & チャプタータブ) -->
+        <LinearLayout
+            android:id="@+id/watch_sidebar_col"
+            android:layout_width="360dp"
+            android:layout_height="match_parent"
+            android:layout_marginTop="12dp"
+            android:layout_marginEnd="16dp"
+            android:layout_marginBottom="12dp"
+            android:background="@drawable/bg_card_rounded"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <!-- サイドバー切替タブ (関連動画 / チャプター) -->
+            <LinearLayout
+                android:id="@+id/watch_sidebar_tabs"
+                android:layout_width="match_parent"
+                android:layout_height="44dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingStart="10dp"
+                android:paddingEnd="10dp">
+
+                <TextView
+                    android:id="@+id/btn_sidebar_tab_related"
+                    android:layout_width="0dp"
+                    android:layout_height="32dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_play_pill"
+                    android:gravity="center"
+                    android:text="関連動画"
+                    android:textColor="#080C14"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/btn_sidebar_tab_chapters"
+                    android:layout_width="0dp"
+                    android:layout_height="32dp"
+                    android:layout_weight="1"
+                    android:layout_marginStart="8dp"
+                    android:background="@drawable/bg_action_chip"
+                    android:gravity="center"
+                    android:text="チャプター"
+                    android:textColor="#CBD5E1"
+                    android:textSize="12sp"
+                    android:textStyle="bold"
+                    android:visibility="gone" />
+            </LinearLayout>
+
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:background="#14FFFFFF" />
+
+            <androidx.core.widget.NestedScrollView
+                android:id="@+id/watch_sidebar_scroll"
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1"
+                android:clipToPadding="false"
+                android:padding="10dp">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical">
+
+                    <FrameLayout
+                        android:id="@+id/watch_sidebar_related_slot"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content" />
+
+                    <LinearLayout
+                        android:id="@+id/watch_sidebar_chapters_list"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:visibility="gone" />
+                </LinearLayout>
+            </androidx.core.widget.NestedScrollView>
+        </LinearLayout>
+    </LinearLayout>
+</LinearLayout>

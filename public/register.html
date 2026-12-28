@@ -4,15 +4,19 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>アカウント作成 | StreamCast</title>
+    <link rel="icon" type="image/svg+xml" href="/video/favicon.svg">
+    <link rel="icon" type="image/png" sizes="32x32" href="/video/favicon-32x32.png">
+    <link rel="shortcut icon" href="/video/favicon.ico">
+    <link rel="apple-touch-icon" sizes="180x180" href="/video/apple-touch-icon.png">
     <link rel="preconnect" href="https://cdn.tailwindcss.com" crossorigin>
     <link rel="preconnect" href="https://cdnjs.cloudflare.com" crossorigin>
     <script src="https://cdn.tailwindcss.com"></script>
     <script src="/video/ui-dialog.js"></script>
-    <script src="/video/common.js"></script>
+    <script src="/video/common.js?v=15"></script>
     <script src="/video/image-cropper.js"></script>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
     <style>
-        body { background-color: #0b0d11; color: #f1f5f9; font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif; }
+        body { background-color: #070b14; color: #f1f5f9; font-family: 'Noto Sans JP', -apple-system, BlinkMacSystemFont, sans-serif; }
     </style>
 </head>
 <body class="min-h-screen flex flex-col items-center justify-center p-4 sm:p-6">
@@ -130,6 +134,8 @@
         <input id="file-bg-input" type="file" accept="image/*" class="hidden">
 
         <div class="space-y-3 pt-2">
+            <div id="cf-turnstile-wrap" class="hidden flex justify-center pt-1"></div>
+
             <button id="submit-btn" type="button" onclick="submitRegister()" class="w-full bg-[#0ea5e9] hover:bg-[#0284c7] text-white p-3.5 rounded-xl font-bold text-sm transition-colors flex items-center justify-center gap-2 shadow-lg">
                 <i class="fas fa-user-plus"></i> アカウントを作成する
             </button>
@@ -142,7 +148,7 @@
     </div>
 
     <p class="text-[11px] text-gray-500 mt-6 text-center">
-        続行することにより、StreamCast 利用規約およびプライバシー規約に同意したものとみなされます。
+        続行することにより、StreamCast <a href="/video/terms.html" class="text-gray-300 hover:text-[#00a8e1] underline">利用規約</a> および <a href="/video/privacy.html" class="text-gray-300 hover:text-[#00a8e1] underline">プライバシーポリシー</a> に同意したものとみなされます。
     </p>
 
     <script>
@@ -254,6 +260,38 @@
             }
         }
 
+        let regTurnstileToken = '';
+        let regTurnstileWidgetId = null;
+        (async function initRegisterTurnstile() {
+            try {
+                const r = await fetch('/video/api/plugins/public-config', { cache: 'no-store' });
+                if (!r.ok) return;
+                const cfg = await r.json();
+                const cf = cfg && cfg.cloudflare;
+                if (!cf || !cf.turnstileEnabled || !cf.turnstileSiteKey) return;
+                const box = document.getElementById('cf-turnstile-wrap');
+                if (!box) return;
+                box.classList.remove('hidden');
+                const renderTs = () => {
+                    if (!window.turnstile) return;
+                    regTurnstileWidgetId = window.turnstile.render(box, {
+                        sitekey: cf.turnstileSiteKey,
+                        action: 'register',
+                        theme: 'dark',
+                        callback: (tok) => { regTurnstileToken = tok || ''; },
+                        'expired-callback': () => { regTurnstileToken = ''; }
+                    });
+                };
+                if (window.turnstile) return renderTs();
+                const s = document.createElement('script');
+                s.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+                s.async = true;
+                s.defer = true;
+                s.onload = renderTs;
+                document.head.appendChild(s);
+            } catch (e) {}
+        })();
+
         async function submitRegister() {
             const username = document.getElementById('username').value.trim();
             const display_name = document.getElementById('display_name').value.trim();
@@ -275,33 +313,42 @@
                 const res = await fetch('/video/api/register', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ username, display_name, password, description })
+                    body: JSON.stringify({ username, display_name, password, description, turnstileToken: regTurnstileToken || undefined })
                 });
                 const data = await res.json();
                 if (!res.ok) {
+                    if (window.turnstile && regTurnstileWidgetId !== null) {
+                        regTurnstileToken = '';
+                        try { window.turnstile.reset(regTurnstileWidgetId); } catch (e) {}
+                    }
                     btn.disabled = false;
                     btn.innerHTML = origHtml;
                     return await window.uiAlert(data.error || 'アカウント作成に失敗しました。', 'エラー');
                 }
 
-                if (data.token) {
-                    localStorage.setItem('token', data.token);
+                if (data.authenticated || data.token) {
+                    localStorage.setItem('token', 'cookie-session');
                     if (selectedIconBlob) {
-                        await uploadProfileImage(data.token, 'icon', selectedIconBlob);
+                        await uploadProfileImage('cookie-session', 'icon', selectedIconBlob);
                     }
                     if (selectedBgBlob) {
-                        await uploadProfileImage(data.token, 'background', selectedBgBlob);
+                        await uploadProfileImage('cookie-session', 'background', selectedBgBlob);
                     }
                 }
 
                 await window.uiAlert('アカウントを作成しました。', '完了');
                 const params = new URLSearchParams(window.location.search);
                 const redir = params.get('redirect');
-                if (redir && redir.startsWith('/') && !redir.startsWith('//')) {
-                    window.location.href = redir;
-                } else {
-                    window.location.href = '/video/';
+                let safeDest = '/video/';
+                if (redir && !redir.includes('\\') && !redir.startsWith('//')) {
+                    try {
+                        const u = new URL(redir, window.location.origin);
+                        if (u.origin === window.location.origin && (u.protocol === 'http:' || u.protocol === 'https:') && u.pathname.startsWith('/video/')) {
+                            safeDest = u.pathname + u.search + u.hash;
+                        }
+                    } catch (e) {}
                 }
+                window.location.href = safeDest;
             } catch (e) {
                 btn.disabled = false;
                 btn.innerHTML = origHtml;

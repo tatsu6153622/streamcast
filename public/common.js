@@ -9,9 +9,109 @@
             .replace(/'/g, '&#39;');
     }
 
-    function getCardThumbUrl(videoId) {
+    function scSafeRedirectUrl(redir, fallback = '/video/') {
+        if (!redir || typeof redir !== 'string') return fallback;
+        const trimmed = redir.trim();
+        if (!trimmed || trimmed.includes('\\') || /^\/\//.test(trimmed)) return fallback;
+        try {
+            const u = new URL(trimmed, window.location.origin);
+            if (u.origin !== window.location.origin) return fallback;
+            if (u.protocol !== 'http:' && u.protocol !== 'https:') return fallback;
+            if (!u.pathname.startsWith('/video/')) return fallback;
+            return u.pathname + u.search + u.hash;
+        } catch (e) {
+            return fallback;
+        }
+    }
+
+    function scSafePathPart(val) {
+        return encodeURIComponent(String(val === null || val === undefined ? '' : val));
+    }
+
+    // サイトブランディング設定 (/video/api/site-config) をタイトル・アイコンに軽量反映
+    (function applySiteBranding() {
+        try {
+            const apply = (cfg) => {
+                if (!cfg || !cfg.siteName) return;
+                window.__scSiteConfig = cfg;
+                if (cfg.siteName !== 'StreamCast' && document.title && document.title.includes('StreamCast')) {
+                    document.title = document.title.replace(/StreamCast/g, cfg.siteName);
+                }
+                if (cfg.iconVersion > 0) {
+                    const q = `?v=${cfg.iconVersion}`;
+                    document.querySelectorAll('link[rel="icon"], link[rel="shortcut icon"], link[rel="apple-touch-icon"]').forEach((lnk) => {
+                        const href = lnk.getAttribute('href') || '';
+                        if (href.startsWith('/video/') && !href.includes('?v=')) lnk.setAttribute('href', href + q);
+                    });
+                }
+            };
+            const cached = sessionStorage.getItem('sc_site_config_v1');
+            if (cached) {
+                try { apply(JSON.parse(cached)); } catch (e) {}
+            }
+            fetch('/video/api/site-config', { cache: 'no-cache' })
+                .then(r => r.ok ? r.json() : null)
+                .then(cfg => {
+                    if (!cfg) return;
+                    try { sessionStorage.setItem('sc_site_config_v1', JSON.stringify(cfg)); } catch (e) {}
+                    apply(cfg);
+                })
+                .catch(() => {});
+        } catch (e) {}
+    })();
+
+    // 同一オリジンAPI向け fetch ラッパー: HttpOnly Cookie を常に自動送信し、ダミーBearerを除外
+    (function wrapSameOriginFetch() {
+        if (window.__scFetchWrapped || typeof window.fetch !== 'function') return;
+        window.__scFetchWrapped = true;
+        const origFetch = window.fetch.bind(window);
+        window.fetch = function (input, init) {
+            try {
+                const urlStr = typeof input === 'string' ? input : (input && input.url ? input.url : '');
+                const parsed = new URL(urlStr, window.location.href);
+                if (parsed.origin === window.location.origin && parsed.pathname.startsWith('/video/')) {
+                    const nextInit = init ? { ...init } : {};
+                    if (!nextInit.credentials) nextInit.credentials = 'same-origin';
+                    if (nextInit.headers) {
+                        const hdrs = new Headers(nextInit.headers);
+                        const auth = hdrs.get('Authorization') || '';
+                        if (auth === 'Bearer cookie-session' || auth === 'Bearer cookie' || auth === 'Bearer null' || auth === 'Bearer undefined') {
+                            hdrs.delete('Authorization');
+                        }
+                        nextInit.headers = hdrs;
+                    }
+                    return origFetch(input, nextInit);
+                }
+            } catch (e) {}
+            return origFetch(input, init);
+        };
+    })();
+
+    // 旧バージョンの localStorage JWT (eyJ...) が残っていれば HttpOnly Cookie へ自動移行して即削除
+    (function migrateLegacyJwtFromLocalStorage() {
+        try {
+            const stored = localStorage.getItem('token');
+            if (stored && stored.startsWith('eyJ') && stored.split('.').length === 3) {
+                fetch('/video/api/auth/session-sync', {
+                    method: 'POST',
+                    credentials: 'same-origin',
+                    headers: { 'Authorization': `Bearer ${stored}` }
+                }).then(r => {
+                    if (r.ok) localStorage.setItem('token', 'cookie-session');
+                    else if (r.status === 401) localStorage.removeItem('token');
+                }).catch(() => {});
+            }
+        } catch (e) {}
+    })();
+
+    function getCardThumbUrl(videoId, thumbFile) {
         if (!videoId) return '/video/default_thumb.jpg';
-        return `/video/stream/${encodeURIComponent(videoId)}/thumb_sm.webp`;
+        const tf = String(thumbFile || '').trim();
+        if (tf && tf !== 'thumbnail.jpg' && tf !== 'thumb/poster/thumbnail.jpg' && tf !== 'default_thumb.jpg') {
+            return `/video/stream/${encodeURIComponent(videoId)}/${encodeURIComponent(tf)}`;
+        }
+        const base = `/video/stream/${encodeURIComponent(videoId)}/thumb_sm.webp`;
+        return tf ? `${base}?v=${encodeURIComponent(tf)}` : base;
     }
 
     function getMaxRatingPref() {
@@ -87,7 +187,7 @@
                     if (!Array.isArray(items) || items.length === 0) return hide();
                     box.innerHTML = items.map(v => `
                         <a href="/video/watch.html?id=${encodeURIComponent(v.id)}" class="flex items-center gap-2.5 px-3 py-2 hover:bg-white/10 transition-colors border-b border-white/5 last:border-b-0">
-                            <img src="${getCardThumbUrl(v.id)}" loading="lazy" decoding="async" onerror="this.src='/video/default_thumb.jpg'" class="w-12 aspect-video rounded object-cover bg-black shrink-0">
+                            <img src="${getCardThumbUrl(v.id, v.thumbnail)}" loading="lazy" decoding="async" onerror="this.src='/video/default_thumb.jpg'" class="w-12 aspect-video rounded object-cover bg-black shrink-0">
                             <div class="min-w-0 flex-1">
                                 <div class="text-xs font-bold text-white truncate">${escapeHtml(v.title)}</div>
                                 <div class="text-[10px] text-gray-400">${escapeHtml(v.category || 'movie')} • ${(v.views || 0).toLocaleString()}回</div>
@@ -476,66 +576,457 @@
         }
     }
 
-    // TV / 10-foot リモコン・十字キー空間フォーカスナビゲーション (D-pad対応)
+    // YouTube / TVer 風 初回起動画面スプラッシュ (ホーム初回またはTVモード起動時のみ)
+    function initWebLaunchSplash() {
+        if (window.self !== window.top) return; // ミニプレイヤーシェル内iframeではスプラッシュを出さない
+        const p = window.location.pathname || '';
+        const isHome = p === '/video/' || p === '/video' || /\/index\.html(?:$|\?)/.test(p);
+        const isTv = new URLSearchParams(window.location.search).get('tv') === '1';
+        if (!isHome && !isTv) return;
+        try {
+            if (!isTv && sessionStorage.getItem('sc_splash_done') === '1') return;
+            sessionStorage.setItem('sc_splash_done', '1');
+        } catch (e) {}
+        if (document.getElementById('sc-web-splash')) return;
+
+        const st = document.createElement('style');
+        st.textContent = `
+            #sc-web-splash { position:fixed; inset:0; z-index:99999; background:radial-gradient(circle at 50% 45%,#0c182c 0%,#05080f 65%); display:flex; flex-direction:column; align-items:center; justify-content:center; gap:14px; transition:opacity .32s ease, transform .32s ease; }
+            #sc-web-splash.hide { opacity:0; transform:scale(1.03); pointer-events:none; }
+            #sc-web-splash .emblem { filter:drop-shadow(0 0 24px rgba(0,168,225,.45)); animation:scSpPop .38s cubic-bezier(.22,1,.36,1) both; }
+            #sc-web-splash .word { font-size:30px; font-weight:800; color:#fff; letter-spacing:.02em; animation:scSpUp .42s cubic-bezier(.22,1,.36,1) .1s both; }
+            #sc-web-splash .word span { color:#00a8e1; }
+            #sc-web-splash .bar { width:168px; height:3px; border-radius:999px; background:rgba(255,255,255,.12); overflow:hidden; margin-top:4px; }
+            #sc-web-splash .bar i { display:block; width:45%; height:100%; background:#00a8e1; border-radius:999px; animation:scSpSw 1s ease-in-out infinite; }
+            @keyframes scSpPop { from{opacity:0;transform:scale(.76)} to{opacity:1;transform:scale(1)} }
+            @keyframes scSpUp { from{opacity:0;transform:translateY(10px)} to{opacity:1;transform:translateY(0)} }
+            @keyframes scSpSw { 0%{transform:translateX(-110%)} 100%{transform:translateX(260%)} }
+        `;
+        document.head.appendChild(st);
+        const div = document.createElement('div');
+        div.id = 'sc-web-splash';
+        div.innerHTML = `<div class="emblem"><svg viewBox="0 0 64 64" width="70" height="70"><circle cx="32" cy="32" r="30" fill="#00a8e1"/><polygon points="25,19 48,32 25,45" fill="#05080f"/></svg></div><div class="word">Stream<span>${isTv ? 'TV' : 'Cast'}</span></div><div class="bar"><i></i></div>`;
+        document.body.appendChild(div);
+        setTimeout(() => {
+            div.classList.add('hide');
+            setTimeout(() => div.remove(), 360);
+        }, 780);
+    }
+
+    // TV / 10-foot リモコン・十字キー 行認識型フォーカスナビゲーション (全Webページ対応)
     function initTvDpadNavigation() {
         if (window.__scTvDpadBound) return;
         window.__scTvDpadBound = true;
 
         const style = document.createElement('style');
         style.textContent = `
-            body.sc-tv-mode :focus-visible,
+            body.sc-tv-mode .scroll-smooth,
+            body.sc-tv-mode [id^="track-"],
+            body.sc-tv-mode .overflow-x-auto {
+                scroll-behavior: auto !important;
+            }
             body.sc-tv-mode .sc-tv-focused {
-                outline: 3px solid #38bdf8 !important;
-                outline-offset: 3px !important;
-                box-shadow: 0 0 0 6px rgba(56, 189, 248, 0.28) !important;
-                border-radius: 10px;
+                outline: 3.5px solid #00a8e1 !important;
+                outline-offset: 2px !important;
+                box-shadow: 0 0 0 6px rgba(0, 168, 225, 0.36), 0 10px 26px rgba(0, 0, 0, 0.65) !important;
+                border-radius: 10px !important;
+                position: relative !important;
+                z-index: 30 !important;
+                transform: scale(1.025);
+                transition: transform 0.1s ease, box-shadow 0.1s ease;
+            }
+            body.sc-tv-mode header .sc-tv-focused,
+            body.sc-tv-mode #home-quick-pills .sc-tv-focused {
+                transform: scale(1.04);
             }
         `;
         document.head.appendChild(style);
 
+        const CARD_SELECTOR = [
+            '.sc-cinema-card',
+            '.pv-card',
+            '.video-card',
+            '.poster-card',
+            '.series-card',
+            '[data-tv-focusable]',
+            'div[onclick*="watch.html"]',
+            'div[onclick*="playlist.html"]',
+            'div[onclick*="channel.html"]',
+            'div[onclick*="switchToVideo"]',
+            'article[onclick]'
+        ].join(', ');
+
+        const BASE_SELECTOR = [
+            CARD_SELECTOR,
+            'a[href]',
+            'button:not([disabled])',
+            'input:not([type="hidden"]):not([disabled])',
+            'select:not([disabled])'
+        ].join(', ');
+
+        let lastTvFocused = null;
+        let preferredCol = 0;
+        let lastDpadTs = 0;
+        let lastDpadAction = '';
+        const rowLastCol = new WeakMap();
+
+        function isElementTrulyVisible(el) {
+            if (!el || !el.isConnected) return false;
+            const r = el.getBoundingClientRect();
+            if (r.width < 14 || r.height < 14) return false;
+            let cur = el;
+            while (cur && cur !== document.documentElement) {
+                if (cur.nodeType !== 1) break;
+                if (cur.classList && cur.classList.contains('hidden')) return false;
+                if (cur.getAttribute && cur.getAttribute('aria-hidden') === 'true') return false;
+                const st = getComputedStyle(cur);
+                if (st.display === 'none' || st.visibility === 'hidden') return false;
+                const op = parseFloat(st.opacity || '1');
+                if (!Number.isNaN(op) && op <= 0.05) return false;
+                cur = cur.parentElement;
+            }
+            return true;
+        }
+
+        function isIgnoredControl(el) {
+            if (el.closest('#tv-rx-badge, #sc-global-tv-rx-badge, #hero-dots, .pv-card-hover-info, .vjs-control-bar, .vjs-text-track-display, .vjs-loading-spinner, .vjs-modal-dialog, #sc-toast-container, footer, #mobile-bottom-nav')) {
+                return true;
+            }
+            if (el.classList.contains('scroll-arrow') || el.classList.contains('h-dot')) return true;
+            const oc = el.getAttribute('onclick') || '';
+            if (/prevHero|nextHero|scrollRow|goHero/.test(oc)) return true;
+            // カルーセル見出し横の「すべて見る ›」小リンクは行間移動を邪魔するため除外
+            const rowHdr = el.closest('.carousel-row > div:first-child');
+            if (rowHdr && el.tagName === 'A') return true;
+            // ヘッダーのドロップダウン閉鎖時は除外
+            const dd = el.closest('#user-dropdown, #notif-dropdown, #settings-menu, #more-actions-menu');
+            if (dd && dd.classList.contains('hidden')) return true;
+            return false;
+        }
+
         function getFocusables() {
-            const nodes = Array.from(document.querySelectorAll('a[href], button:not([disabled]), [tabindex]:not([tabindex="-1"]), .video-card, .poster-card, .series-card'));
-            return nodes.filter(el => {
-                const r = el.getBoundingClientRect();
-                if (r.width < 12 || r.height < 12) return false;
-                const st = getComputedStyle(el);
-                return st.visibility !== 'hidden' && st.display !== 'none' && st.opacity !== '0';
+            const raw = Array.from(document.querySelectorAll(BASE_SELECTOR));
+            const seen = new Set();
+            const cards = new Set();
+            const candidates = [];
+
+            // 先にカード要素を確定（カード内部の小ボタン・子リンクを重複登録しないため）
+            for (const el of raw) {
+                if (seen.has(el)) continue;
+                if (isIgnoredControl(el)) continue;
+                if (!isElementTrulyVisible(el)) continue;
+                if (el.matches(CARD_SELECTOR)) {
+                    cards.add(el);
+                }
+                seen.add(el);
+                candidates.push(el);
+            }
+
+            return candidates.filter(el => {
+                // カードの子孫要素（カード内のホバー再生ボタンや小アイコンリンク等）は除外し、カード1枚を1ユニットとする
+                let p = el.parentElement;
+                while (p && p !== document.body) {
+                    if (cards.has(p)) return false;
+                    p = p.parentElement;
+                }
+                // アクティブでないヒーローアイテム内は除外
+                const heroItem = el.closest('.hero-item');
+                if (heroItem && !isElementTrulyVisible(heroItem)) return false;
+                return true;
             });
         }
 
-        function findNearest(current, dir) {
-            const list = getFocusables();
-            if (list.length === 0) return null;
-            if (!current || !list.includes(current)) return list[0];
-            const cr = current.getBoundingClientRect();
-            const cx = cr.left + cr.width / 2;
-            const cy = cr.top + cr.height / 2;
-            let best = null;
-            let bestScore = Infinity;
-
-            for (const el of list) {
-                if (el === current) continue;
-                const r = el.getBoundingClientRect();
-                const ex = r.left + r.width / 2;
-                const ey = r.top + r.height / 2;
-                const dx = ex - cx;
-                const dy = ey - cy;
-
-                if (dir === 'ArrowRight' && dx <= 8) continue;
-                if (dir === 'ArrowLeft' && dx >= -8) continue;
-                if (dir === 'ArrowDown' && dy <= 8) continue;
-                if (dir === 'ArrowUp' && dy >= -8) continue;
-
-                const primary = (dir === 'ArrowRight' || dir === 'ArrowLeft') ? Math.abs(dx) : Math.abs(dy);
-                const secondary = (dir === 'ArrowRight' || dir === 'ArrowLeft') ? Math.abs(dy) : Math.abs(dx);
-                const score = primary + secondary * 2.4;
-                if (score < bestScore) {
-                    bestScore = score;
-                    best = el;
+        function findRowContainer(el) {
+            // 横スクロールカルーセル / ピルバー / ヘッダー / ヒーロー / 関連動画カラムを明確な行コンテナとして識別
+            const track = el.closest('[id^="track-"], #home-quick-pills, #hero-slider-track, header, #mobile-bottom-nav, nav, #related-videos-container, #playlist-episodes-list, #playlist-items-container');
+            if (track) return track;
+            // 横スクロールする親コンテナ
+            let p = el.parentElement;
+            for (let depth = 0; depth < 3 && p && p !== document.body; depth++, p = p.parentElement) {
+                const st = getComputedStyle(p);
+                if ((st.overflowX === 'auto' || st.overflowX === 'scroll') && p.scrollWidth > p.clientWidth + 20) {
+                    return p;
                 }
             }
-            return best;
+            return null;
         }
+
+        function buildNavRows() {
+            const list = getFocusables();
+            const containerMap = new Map();
+            const loose = [];
+
+            for (const el of list) {
+                const r = el.getBoundingClientRect();
+                const absTop = r.top + window.scrollY;
+                const absLeft = r.left + window.scrollX;
+                const entry = { el, rect: r, absTop, absLeft, cx: r.left + r.width / 2, cy: absTop + r.height / 2 };
+                const cont = findRowContainer(el);
+                if (cont) {
+                    if (!containerMap.has(cont)) containerMap.set(cont, []);
+                    containerMap.get(cont).push(entry);
+                } else {
+                    loose.push(entry);
+                }
+            }
+
+            const rows = [];
+
+            // 1. 明確な行コンテナ（カルーセル行・ヘッダー・ヒーロー・ジャンルバー・縦関連リスト）
+            for (const [cont, entries] of containerMap.entries()) {
+                const cst = getComputedStyle(cont);
+                // 関連動画リストなど縦積みのコンテナは1アイテム=1行にして2カラム混在を完全防止
+                const isVerticalList = cont.id === 'related-videos-container' || cont.id === 'playlist-episodes-list' || cont.id === 'playlist-items-container';
+                if (isVerticalList) {
+                    entries.sort((a, b) => a.absTop - b.absTop);
+                    for (const e of entries) {
+                        rows.push({ container: cont, items: [e], avgY: e.cy, isCardRow: true });
+                    }
+                    continue;
+                }
+                if (cst.display === 'grid') {
+                    // グリッドはY座標ごとに行分割（他カラムと混ざらないよう親単位で分割）
+                    const gRows = [];
+                    entries.sort((a, b) => (a.absTop - b.absTop) || (a.absLeft - b.absLeft));
+                    for (const e of entries) {
+                        const hit = gRows.find(gr => Math.abs(gr.avgY - e.cy) < 42);
+                        if (hit) { hit.items.push(e); hit.avgY = hit.items.reduce((s, x) => s + x.cy, 0) / hit.items.length; }
+                        else gRows.push({ container: cont, items: [e], avgY: e.cy, isCardRow: e.el.matches(CARD_SELECTOR) });
+                    }
+                    rows.push(...gRows);
+                    continue;
+                }
+                // 横スクロール内はDOM順（左→右）をそのまま維持（rect.leftの丸め誤差で順序逆転しない）
+                const isFixedTopHeader = cont.tagName === 'HEADER' || (cst.position === 'fixed' && entries[0].rect.top < 120);
+                const avgY = isFixedTopHeader ? -100000 : (entries.reduce((s, e) => s + e.cy, 0) / entries.length);
+                const isCardRow = entries.some(e => e.el.matches(CARD_SELECTOR));
+                rows.push({ container: cont, items: entries, avgY, isCardRow });
+            }
+
+            // 2. その他の要素は「同じ親セクション・同じ横ゾーン」かつ絶対Y座標が近いもの同士で1行にまとめる
+            loose.sort((a, b) => (a.absTop - b.absTop) || (a.absLeft - b.absLeft));
+            for (const entry of loose) {
+                const sec = entry.el.closest('section, aside, main') || document.body;
+                const lastRow = rows.find(row => !row.container && row._sec === sec && Math.abs(row.avgY - entry.cy) < 36);
+                if (lastRow) {
+                    lastRow.items.push(entry);
+                    lastRow.avgY = lastRow.items.reduce((s, e) => s + e.cy, 0) / lastRow.items.length;
+                    if (entry.el.matches(CARD_SELECTOR)) lastRow.isCardRow = true;
+                } else {
+                    rows.push({ container: null, _sec: sec, items: [entry], avgY: entry.cy, isCardRow: entry.el.matches(CARD_SELECTOR) });
+                }
+            }
+
+            for (const row of rows) {
+                if (!row.container || row.container.tagName === 'HEADER') {
+                    row.items.sort((a, b) => a.rect.left - b.rect.left);
+                }
+            }
+            rows.sort((a, b) => a.avgY - b.avgY);
+            return rows;
+        }
+
+        function setTvFocus(el) {
+            if (!el) return;
+            document.body.classList.add('sc-tv-mode');
+            document.querySelectorAll('.sc-tv-focused').forEach(n => n.classList.remove('sc-tv-focused'));
+            if (!el.hasAttribute('tabindex') && !['A', 'BUTTON', 'INPUT', 'SELECT', 'TEXTAREA'].includes(el.tagName)) {
+                el.setAttribute('tabindex', '0');
+            }
+            el.classList.add('sc-tv-focused');
+            lastTvFocused = el;
+            // ブラウザの勝手な自動スクロールで座標が壊れないよう preventScroll: true
+            try { el.focus({ preventScroll: true }); } catch (e) {}
+
+            // 横スクロールコンテナを即座に中央付近へ合わせる（scroll-behavior: auto 強制済み）
+            const hScroll = el.closest('[id^="track-"], #home-quick-pills, .overflow-x-auto');
+            if (hScroll && hScroll.scrollWidth > hScroll.clientWidth + 10) {
+                const hr = hScroll.getBoundingClientRect();
+                const er = el.getBoundingClientRect();
+                const targetLeft = hScroll.scrollLeft + (er.left - hr.left) - (hr.width - er.width) / 2;
+                hScroll.scrollLeft = Math.max(0, targetLeft);
+            }
+
+            // 縦位置も固定ヘッダーと被らない位置へ即座にスクロール
+            const er2 = el.getBoundingClientRect();
+            const isFixedTop = Boolean(el.closest('header'));
+            const isFixedBottom = Boolean(el.closest('#mobile-bottom-nav'));
+            if (!isFixedTop && !isFixedBottom) {
+                const headerH = (document.querySelector('header')?.getBoundingClientRect().height || 64) + 28;
+                const bottomPad = 96;
+                if (er2.top < headerH || er2.bottom > window.innerHeight - bottomPad) {
+                    const targetTop = window.scrollY + er2.top - Math.max(headerH + 16, (window.innerHeight - er2.height) * 0.42);
+                    window.scrollTo(0, Math.max(0, targetTop));
+                }
+            }
+        }
+
+        function pickInitialTarget(rows) {
+            if (!rows.length) return null;
+            const firstCardRow = rows.find(row => row.isCardRow && row.items.length > 0);
+            if (firstCardRow) {
+                preferredCol = 0;
+                return firstCardRow.items[0].el;
+            }
+            for (const row of rows) {
+                if (row.container && row.container.tagName === 'HEADER') continue;
+                if (row.items.length > 0) {
+                    preferredCol = 0;
+                    return row.items[0].el;
+                }
+            }
+            preferredCol = 0;
+            return rows[0].items[0]?.el || null;
+        }
+
+        function moveDpad(dir) {
+            const rows = buildNavRows();
+            if (!rows.length) return null;
+
+            const cur = (lastTvFocused && document.contains(lastTvFocused)) ? lastTvFocused : null;
+            let curRowIdx = -1;
+            let curColIdx = -1;
+
+            if (cur) {
+                for (let r = 0; r < rows.length; r++) {
+                    const c = rows[r].items.findIndex(it => it.el === cur);
+                    if (c !== -1) {
+                        curRowIdx = r;
+                        curColIdx = c;
+                        break;
+                    }
+                }
+            }
+
+            if (curRowIdx === -1) {
+                const initEl = pickInitialTarget(rows);
+                if (initEl) setTvFocus(initEl);
+                return initEl;
+            }
+
+            const curRow = rows[curRowIdx];
+            if (dir === 'ArrowLeft') {
+                const nextCol = Math.max(0, curColIdx - 1);
+                preferredCol = nextCol;
+                if (curRow.container) rowLastCol.set(curRow.container, nextCol);
+                const target = curRow.items[nextCol].el;
+                setTvFocus(target);
+                return target;
+            }
+            if (dir === 'ArrowRight') {
+                const nextCol = Math.min(curRow.items.length - 1, curColIdx + 1);
+                preferredCol = nextCol;
+                if (curRow.container) rowLastCol.set(curRow.container, nextCol);
+                const target = curRow.items[nextCol].el;
+                setTvFocus(target);
+                return target;
+            }
+
+            // 上下移動: 1つ上または1つ下の行へ厳密に移動（各行の列インデックスを厳密に保持し、絶対に左右へ飛ばない）
+            const targetRowIdx = dir === 'ArrowUp' ? curRowIdx - 1 : curRowIdx + 1;
+            if (targetRowIdx < 0 || targetRowIdx >= rows.length) {
+                return cur;
+            }
+
+            const targetRow = rows[targetRowIdx];
+            const remembered = targetRow.container ? rowLastCol.get(targetRow.container) : undefined;
+            const desiredCol = typeof remembered === 'number' ? remembered : preferredCol;
+            const targetCol = Math.max(0, Math.min(targetRow.items.length - 1, desiredCol));
+            const target = targetRow.items[targetCol].el;
+            if (targetRow.container) rowLastCol.set(targetRow.container, targetCol);
+            setTvFocus(target);
+            return target;
+        }
+
+        function activateElement(target) {
+            if (!target || target === document.body) return false;
+            if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA') {
+                target.focus();
+                return true;
+            }
+            if (target.tagName === 'A' && target.href) {
+                target.click();
+                return true;
+            }
+            // div カードの onclick="window.location.href=..." や switchToVideo(...) を確実に発火
+            target.click();
+            return true;
+        }
+
+        function handleDpadAction(action) {
+            // リモコンの誤二重発火 (65ms以内の同一アクション) を防止
+            const now = Date.now();
+            if (action === lastDpadAction && (now - lastDpadTs) < 65) return true;
+            lastDpadAction = action;
+            lastDpadTs = now;
+
+            const dirMap = { up: 'ArrowUp', down: 'ArrowDown', left: 'ArrowLeft', right: 'ArrowRight' };
+            if (action === 'home') {
+                window.location.href = '/video/';
+                return true;
+            }
+            if (action === 'back') {
+                const openSheet = document.querySelector('#shorts-comments-backdrop:not(.hidden), #cast-tv-modal:not(.hidden), #detail-modal:not(.hidden), #sc-cmd-palette');
+                if (openSheet) {
+                    openSheet.click();
+                    return true;
+                }
+                window.history.back();
+                return true;
+            }
+
+            // ショート画面の専用操作 (上下で次の動画、左右でシーク、決定で再生/一時停止)
+            if (window.location.pathname.includes('shorts.html')) {
+                const feed = document.getElementById('shorts-feed');
+                const activeVid = document.querySelector('#shorts-fs-video-slot video') ||
+                    (typeof activeSlideIdx === 'number' && activeSlideIdx >= 0
+                        ? document.querySelector(`.short-slide[data-idx="${activeSlideIdx}"] video`)
+                        : document.querySelector('#shorts-feed video'));
+                if (action === 'up' && feed) {
+                    feed.scrollBy({ top: -feed.clientHeight, behavior: 'smooth' });
+                    return true;
+                }
+                if (action === 'down' && feed) {
+                    feed.scrollBy({ top: feed.clientHeight, behavior: 'smooth' });
+                    return true;
+                }
+                if (action === 'left' && activeVid) {
+                    activeVid.currentTime = Math.max(0, (activeVid.currentTime || 0) - 5);
+                    return true;
+                }
+                if (action === 'right' && activeVid) {
+                    activeVid.currentTime = Math.min(activeVid.duration || 99999, (activeVid.currentTime || 0) + 5);
+                    return true;
+                }
+                if (action === 'select' && activeVid) {
+                    if (activeVid.paused) activeVid.play().catch(() => {});
+                    else activeVid.pause();
+                    return true;
+                }
+            }
+
+            if (dirMap[action]) {
+                moveDpad(dirMap[action]);
+                return true;
+            }
+
+            if (action === 'select') {
+                const target = (lastTvFocused && document.contains(lastTvFocused))
+                    ? lastTvFocused
+                    : document.querySelector('.sc-tv-focused');
+                if (target && target !== document.body) {
+                    return activateElement(target);
+                }
+                // まだ何も選択されていない状態で決定を押したら、最初の動画カードにフォーカスを当てる
+                const rows = buildNavRows();
+                const initEl = pickInitialTarget(rows);
+                if (initEl) setTvFocus(initEl);
+                return true;
+            }
+            return false;
+        }
+
+        window.scTvDpadMove = handleDpadAction;
 
         document.addEventListener('keydown', (e) => {
             const tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : '';
@@ -544,23 +1035,13 @@
             if (window.location.pathname.includes('watch.html') && document.querySelector('.video-js') && !e.shiftKey) return;
 
             if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
-                const next = findNearest(document.activeElement, e.key);
-                if (next) {
-                    e.preventDefault();
-                    document.body.classList.add('sc-tv-mode');
-                    document.querySelectorAll('.sc-tv-focused').forEach(n => n.classList.remove('sc-tv-focused'));
-                    if (!next.hasAttribute('tabindex') && !['A', 'BUTTON'].includes(next.tagName)) {
-                        next.setAttribute('tabindex', '0');
-                    }
-                    next.classList.add('sc-tv-focused');
-                    next.focus({ preventScroll: false });
-                    next.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' });
-                }
+                e.preventDefault();
+                moveDpad(e.key);
             } else if (e.key === 'Enter' && document.body.classList.contains('sc-tv-mode')) {
-                const active = document.activeElement;
-                if (active && active !== document.body && !['A', 'BUTTON'].includes(active.tagName)) {
+                const active = (lastTvFocused && document.contains(lastTvFocused)) ? lastTvFocused : document.querySelector('.sc-tv-focused');
+                if (active && active !== document.body) {
                     e.preventDefault();
-                    active.click();
+                    activateElement(active);
                 }
             }
         });
@@ -569,8 +1050,322 @@
             if (document.body.classList.contains('sc-tv-mode')) {
                 document.body.classList.remove('sc-tv-mode');
                 document.querySelectorAll('.sc-tv-focused').forEach(n => n.classList.remove('sc-tv-focused'));
+                lastTvFocused = null;
+                preferredCol = 0;
             }
         }, { passive: true });
+    }
+
+    // 全ページ共通 Web TV レシーバー (watch.html 以外でもTV待機接続・十字キー・キャスト受信を維持)
+    function initGlobalWebTvReceiver() {
+        if (window.__scGlobalTvRxBound) return;
+        const p = window.location.pathname || '';
+        if (/\/(?:watch|remote|login|register|tv-activate|manage|tasks|upload)\.html(?:$|\?)/.test(p)) return;
+        const params = new URLSearchParams(window.location.search);
+        if (params.get('tv') === '1') {
+            try { localStorage.setItem('sc_web_tv_rx', '1'); } catch (e) {}
+        }
+        if (localStorage.getItem('sc_web_tv_rx') !== '1') return;
+        const token = localStorage.getItem('token');
+        if (!token) return;
+        window.__scGlobalTvRxBound = true;
+
+        function getDevId() {
+            let id = localStorage.getItem('sc_web_tv_device_id');
+            if (!id) {
+                id = 'webtv_' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+                try { localStorage.setItem('sc_web_tv_device_id', id); } catch (e) {}
+            }
+            return id;
+        }
+        function getDevName() {
+            const ua = navigator.userAgent || '';
+            if (/Android TV|BRAVIA|AFT|GoogleTV|SMART-TV|SmartTV|Tizen|Web0S/i.test(ua)) return 'Web TV (Smart TV)';
+            if (/iPad/i.test(ua)) return 'Web TV (iPad)';
+            if (/iPhone/i.test(ua)) return 'Web TV (iPhone)';
+            if (/Android/i.test(ua)) return 'Web TV (Android)';
+            if (/Windows/i.test(ua)) return 'Web TV (Windows PC)';
+            if (/Macintosh|Mac OS/i.test(ua)) return 'Web TV (Mac)';
+            return 'Web TV (Browser)';
+        }
+
+        let badge = document.getElementById('sc-global-tv-rx-badge');
+        if (!badge) {
+            badge = document.createElement('div');
+            badge.id = 'sc-global-tv-rx-badge';
+            badge.className = 'fixed bottom-[74px] md:bottom-4 left-3 md:left-4 z-[80] bg-[#0d1424]/92 border border-[#00a8e1]/50 backdrop-blur-md rounded-full px-3 py-1.5 text-xs text-white shadow-2xl flex items-center gap-2 max-w-[calc(100vw-24px)]';
+            badge.innerHTML = `
+                <span id="sc-gtv-dot" class="w-2 h-2 rounded-full bg-amber-400 shrink-0"></span>
+                <span id="sc-gtv-lbl" class="text-[11px] font-bold text-gray-200 shrink-0">TV接続中</span>
+                <span class="text-white/30">/</span>
+                <strong id="sc-gtv-pin" class="font-mono text-[#00a8e1] text-xs tracking-widest">------</strong>
+                <button type="button" id="sc-gtv-close" class="text-gray-400 hover:text-white pl-1 shrink-0" title="TV待機を終了"><i class="fas fa-times"></i></button>
+            `;
+            document.body.appendChild(badge);
+        }
+
+        let ws = null;
+        let active = true;
+        let pingTimer = null;
+        let reconnTimer = null;
+
+        const closeBtn = document.getElementById('sc-gtv-close');
+        if (closeBtn) {
+            closeBtn.onclick = () => {
+                active = false;
+                try { localStorage.removeItem('sc_web_tv_rx'); } catch (e) {}
+                clearInterval(pingTimer);
+                clearTimeout(reconnTimer);
+                if (ws && ws.readyState === WebSocket.OPEN) {
+                    try { ws.send(JSON.stringify({ type: 'device_unregister', deviceId: getDevId(), token })); } catch (e) {}
+                    try { ws.close(); } catch (e) {}
+                }
+                badge.remove();
+            };
+        }
+
+        function setPill(connected, pin) {
+            const dot = document.getElementById('sc-gtv-dot');
+            const lbl = document.getElementById('sc-gtv-lbl');
+            const pinEl = document.getElementById('sc-gtv-pin');
+            if (dot) dot.className = connected ? 'w-2 h-2 rounded-full bg-emerald-400 shrink-0' : 'w-2 h-2 rounded-full bg-amber-400 shrink-0';
+            if (lbl) lbl.textContent = connected ? 'TV待機中' : '再接続中';
+            if (pin && pinEl) pinEl.textContent = pin;
+        }
+
+        function sendPageState() {
+            if (!ws || ws.readyState !== WebSocket.OPEN) return;
+            const screenName = p.includes('search') ? 'search' : (p.includes('shorts') ? 'shorts' : (p.includes('playlist') ? 'playlist' : 'home'));
+            try {
+                ws.send(JSON.stringify({
+                    type: 'device_state',
+                    deviceId: getDevId(),
+                    token,
+                    state: { videoId: '', title: document.title.replace(/\s*-\s*StreamCast.*$/, ''), playing: false, currentTime: 0, duration: 0, screen: screenName }
+                }));
+            } catch (e) {}
+        }
+
+        function connect() {
+            if (!active) return;
+            const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+            ws = new WebSocket(`${proto}//${location.host}/video/ws`);
+            ws.onopen = () => {
+                if (!active) return;
+                ws.send(JSON.stringify({
+                    type: 'device_register',
+                    deviceId: getDevId(),
+                    name: getDevName(),
+                    deviceType: 'web_tv',
+                    platform: 'web',
+                    token
+                }));
+            };
+            ws.onmessage = (ev) => {
+                try {
+                    const m = JSON.parse(ev.data);
+                    if (m.type === 'device_registered' && m.device) {
+                        setPill(true, m.device.pairingPin || '------');
+                        sendPageState();
+                    } else if (m.type === 'device_pong') {
+                        setPill(true, m.pairingPin || null);
+                    } else if (m.type === 'tv_command') {
+                        const a = m.action;
+                        const val = m.value;
+                        if (a === 'cast_play' && m.payload && m.payload.videoId) {
+                            const pl = m.payload;
+                            const qs = new URLSearchParams({ id: pl.videoId, autoplay: '1', tv: '1' });
+                            if (pl.startSec > 0) qs.set('t', String(Math.floor(pl.startSec)));
+                            if (pl.listId) qs.set('list', pl.listId);
+                            window.location.href = `/video/watch.html?${qs.toString()}`;
+                        } else if (a === 'dpad') {
+                            if (typeof window.scTvDpadMove === 'function') window.scTvDpadMove(val);
+                        } else if (a === 'text_input' && typeof val === 'string' && val.trim()) {
+                            window.location.href = `/video/search.html?q=${encodeURIComponent(val.trim())}`;
+                        } else if (a === 'toggle_play' || a === 'play' || a === 'pause') {
+                            if (typeof window.scTvDpadMove === 'function') window.scTvDpadMove('select');
+                        }
+                    }
+                } catch (e) {}
+            };
+            ws.onclose = () => {
+                if (!active) return;
+                setPill(false, null);
+                clearTimeout(reconnTimer);
+                reconnTimer = setTimeout(connect, 3500);
+            };
+        }
+
+        connect();
+        pingTimer = setInterval(() => {
+            if (!active) return;
+            if (!ws || ws.readyState === WebSocket.CLOSED) connect();
+            else if (ws.readyState === WebSocket.OPEN) {
+                try { ws.send(JSON.stringify({ type: 'device_ping', deviceId: getDevId(), token })); } catch (e) {}
+            }
+        }, 20000);
+    }
+
+    // 全ページ共通: モバイル下部ナビのユーザーアイコン表示 + 全ページヘッダーにアバターボタン＆メニュー表示
+    function initGlobalUserAvatarUI() {
+        if (window.__scGlobalAvatarBound) return;
+        window.__scGlobalAvatarBound = true;
+
+        const path = window.location.pathname || '';
+        const isAuthPage = /\/(?:login|register|tv-activate)\.html(?:$|\?)/.test(path);
+        const isHomePage = path === '/video/' || path === '/video' || /\/index\.html(?:$|\?)/.test(path);
+
+        function applyAvatarToBottomNav(user) {
+            const link = document.getElementById('mobile-bottom-user-link');
+            if (!link) return;
+            if (user && user.id) {
+                link.href = `/video/channel.html?id=${encodeURIComponent(user.id)}`;
+            }
+            const iconEl = link.querySelector('i.fa-user-circle, .sc-bottom-user-avatar');
+            if (!iconEl) return;
+            if (!user || !user.id) return;
+
+            const wrap = document.createElement('span');
+            wrap.className = 'sc-bottom-user-avatar rounded-full overflow-hidden border border-white/30 bg-[#00a8e1] text-black font-black text-[10px] flex items-center justify-center shrink-0';
+            wrap.style.cssText = 'width:20px;height:20px;min-width:20px;min-height:20px;border-radius:9999px;display:inline-flex;align-items:center;justify-content:center;overflow:hidden;';
+            if (user.icon) {
+                const img = document.createElement('img');
+                img.src = `/video/uploads/users/${encodeURIComponent(user.icon)}`;
+                img.alt = '';
+                img.className = 'w-full h-full object-cover';
+                img.onerror = () => {
+                    wrap.textContent = (user.display_name || user.username || '?').charAt(0).toUpperCase();
+                };
+                wrap.appendChild(img);
+            } else {
+                wrap.textContent = (user.display_name || user.username || '?').charAt(0).toUpperCase();
+            }
+            iconEl.replaceWith(wrap);
+        }
+
+        function renderHeaderAvatarButton(user) {
+            if (isAuthPage || isHomePage) return;
+            const header = document.querySelector('header');
+            if (!header) return;
+
+            let btn = document.getElementById('sc-global-avatar-btn') || document.getElementById('user-avatar-btn');
+            if (!btn) {
+                // 既存の旧ユーザー領域があれば重複を避けるため隠す
+                const oldArea = header.querySelector('#user-area');
+                if (oldArea) { oldArea.classList.add('hidden'); oldArea.style.display = 'none'; }
+
+                btn = document.createElement('button');
+                btn.id = 'sc-global-avatar-btn';
+                btn.type = 'button';
+                btn.title = 'アカウントメニュー';
+                btn.className = 'rounded-full bg-[#00a8e1] text-black font-black text-xs shadow-md overflow-hidden border border-white/25 shrink-0 pointer-events-auto cursor-pointer';
+                btn.style.cssText = 'width:30px;height:30px;min-width:30px;min-height:30px;border-radius:9999px;display:inline-flex;align-items:center;justify-content:center;background-size:cover;background-position:center;flex-shrink:0;';
+
+                // ヘッダー右側のアクションコンテナを探して末尾に追加
+                const innerFlex = header.querySelector(':scope > div.flex.items-center.justify-between') || header;
+                const directDivs = Array.from(innerFlex.children).filter(el => el.tagName === 'DIV');
+                const rightBox = (directDivs.length >= 2 && getComputedStyle(directDivs[directDivs.length - 1]).display !== 'none')
+                    ? directDivs[directDivs.length - 1]
+                    : innerFlex;
+                rightBox.appendChild(btn);
+            }
+
+            // ボタン中身をユーザーアイコン/イニシャルに同期
+            if (user && user.icon) {
+                btn.style.backgroundImage = `url('/video/uploads/users/${encodeURIComponent(user.icon)}')`;
+                btn.textContent = '';
+            } else if (user && (user.display_name || user.username)) {
+                btn.style.backgroundImage = '';
+                btn.textContent = (user.display_name || user.username).charAt(0).toUpperCase();
+            } else {
+                btn.style.backgroundImage = '';
+                btn.textContent = '?';
+            }
+
+            // 共通ドロップダウン構築
+            let dd = document.getElementById('sc-global-user-dropdown');
+            if (!dd) {
+                dd = document.createElement('div');
+                dd.id = 'sc-global-user-dropdown';
+                dd.className = 'hidden fixed right-3 top-14 w-56 max-w-[calc(100vw-24px)] bg-[#161f30]/98 border border-white/15 rounded-2xl shadow-2xl p-2.5 z-[95] text-xs space-y-1 backdrop-blur-xl text-white';
+                document.body.appendChild(dd);
+
+                document.addEventListener('click', (e) => {
+                    if (!dd.classList.contains('hidden') && !dd.contains(e.target) && e.target !== btn && !btn.contains(e.target)) {
+                        dd.classList.add('hidden');
+                    }
+                });
+            }
+
+            const isStaff = Boolean(user && (user.role === 'admin' || user.role === 'uploader'));
+            const dispName = user ? (user.display_name || user.username || 'ユーザー') : 'ゲスト';
+            dd.innerHTML = `
+                <div class="px-2.5 py-2 border-b border-white/10">
+                    <p class="text-gray-400 text-[10px]">${user ? 'サインイン中' : '未ログイン'}</p>
+                    <p class="font-bold text-white text-sm truncate">${scEscapeHtml(dispName)}</p>
+                </div>
+                ${isStaff ? `<a href="/video/manage.html" class="flex items-center gap-2.5 px-2.5 py-2 text-gray-200 hover:bg-white/10 rounded-lg transition-colors"><i class="fas fa-cog text-[#00a8e1] w-4 text-center"></i> StreamCast Studio</a>` : ''}
+                ${user && user.id ? `<a href="/video/channel.html?id=${encodeURIComponent(user.id)}" class="flex items-center gap-2.5 px-2.5 py-2 text-gray-200 hover:bg-white/10 rounded-lg transition-colors"><i class="fas fa-user-circle text-[#00a8e1] w-4 text-center"></i> チャンネルを見る</a>` : ''}
+                <a href="/video/playlist.html" class="flex items-center gap-2.5 px-2.5 py-2 text-gray-200 hover:bg-white/10 rounded-lg transition-colors"><i class="fas fa-list text-[#00a8e1] w-4 text-center"></i> プレイリスト</a>
+                <a href="/video/shorts.html" class="flex items-center gap-2.5 px-2.5 py-2 text-gray-200 hover:bg-white/10 rounded-lg transition-colors"><i class="fas fa-bolt text-[#00a8e1] w-4 text-center"></i> ショート</a>
+                <a href="/video/history.html" class="flex items-center gap-2.5 px-2.5 py-2 text-gray-200 hover:bg-white/10 rounded-lg transition-colors"><i class="fas fa-history text-[#00a8e1] w-4 text-center"></i> 視聴履歴</a>
+                <a href="/video/remote.html" class="flex items-center gap-2.5 px-2.5 py-2 text-gray-200 hover:bg-white/10 rounded-lg transition-colors"><i class="fas fa-tv text-[#00a8e1] w-4 text-center"></i> TVリモコン</a>
+                ${isStaff ? `<a href="/video/upload.html" class="flex items-center gap-2.5 px-2.5 py-2 text-gray-200 hover:bg-white/10 rounded-lg transition-colors"><i class="fas fa-upload text-[#00a8e1] w-4 text-center"></i> 動画をアップロード</a>` : ''}
+                <div class="pt-1.5 border-t border-white/10">
+                    ${user
+                        ? `<button type="button" id="sc-gdd-logout" class="w-full text-left px-2.5 py-2 text-red-400 hover:bg-white/10 rounded-lg font-bold transition-colors">サインアウト</button>`
+                        : `<a href="/video/login.html?redirect=${encodeURIComponent(window.location.pathname + window.location.search)}" class="block px-2.5 py-2 text-[#00a8e1] hover:bg-white/10 rounded-lg font-bold transition-colors">ログイン</a>`
+                    }
+                </div>
+            `;
+
+            const logoutBtn = document.getElementById('sc-gdd-logout');
+            if (logoutBtn) {
+                logoutBtn.onclick = async () => {
+                    try { await fetch('/video/api/logout', { method: 'POST', credentials: 'same-origin' }); } catch (e) {}
+                    try { localStorage.removeItem('token'); localStorage.removeItem('user'); } catch (e) {}
+                    window.location.href = '/video/login.html';
+                };
+            }
+
+            btn.onclick = (e) => {
+                e.stopPropagation();
+                dd.classList.toggle('hidden');
+            };
+        }
+
+        // 1. キャッシュ済みユーザー情報で即描画
+        let cachedUser = null;
+        try {
+            const raw = localStorage.getItem('user');
+            if (raw) cachedUser = JSON.parse(raw);
+        } catch (e) {}
+        applyAvatarToBottomNav(cachedUser);
+        renderHeaderAvatarButton(cachedUser);
+
+        // 2. Cookie / トークン双方で最新プロフィールを同期 (Cookieのみログイン時でも自動復元)
+        const token = localStorage.getItem('token');
+        const meHeaders = (token && token !== 'cookie-session') ? { 'Authorization': `Bearer ${token}` } : {};
+        fetch('/video/api/users/me', {
+            headers: meHeaders,
+            credentials: 'same-origin'
+        }).then(r => {
+            if (r.status === 401) {
+                try { localStorage.removeItem('token'); localStorage.removeItem('user'); } catch (e) {}
+                applyAvatarToBottomNav(null);
+                renderHeaderAvatarButton(null);
+                return null;
+            }
+            return r.ok ? r.json() : null;
+        }).then(u => {
+            if (!u || !u.id) return;
+            try {
+                if (!localStorage.getItem('token')) localStorage.setItem('token', 'cookie-session');
+                localStorage.setItem('user', JSON.stringify(u));
+            } catch (e) {}
+            applyAvatarToBottomNav(u);
+            renderHeaderAvatarButton(u);
+        }).catch(() => {});
     }
 
     // グローバル クイック検索 & コマンドパレット (Ctrl+K / ⌘K)
@@ -690,7 +1485,7 @@
                         items.push({
                             label: v.title || '無題',
                             sub: `${v.category || 'movie'} · ${(v.views || 0).toLocaleString()}回視聴`,
-                            thumb: getCardThumbUrl(v.id),
+                            thumb: getCardThumbUrl(v.id, v.thumbnail),
                             badge: '動画',
                             href: `/video/watch.html?id=${encodeURIComponent(v.id)}`
                         });
@@ -805,7 +1600,7 @@
         bar.innerHTML = `
             <div class="flex items-center justify-between gap-2">
                 <div class="flex items-center gap-2 min-w-0">
-                    <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0"></span>
+                    <span class="w-2 h-2 rounded-full bg-emerald-400 shrink-0"></span>
                     <span class="font-bold truncate">Watch Party 継続中</span>
                     <span id="sc-gwp-badge" class="text-[10px] font-mono px-1.5 py-0.5 rounded-full bg-sky-500/20 text-sky-300 shrink-0">接続中</span>
                 </div>
@@ -849,32 +1644,45 @@
             };
         }
 
+        let myMemberId = null;
         const connect = () => {
             if (intentionalLeave) return;
             const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
             const sock = new WebSocket(`${proto}//${location.host}/video/ws`);
             ws = sock;
             sock.onopen = () => {
+                let hostToken = '';
+                try { hostToken = sessionStorage.getItem(`sc_wp_host_${roomId}`) || ''; } catch (e) {}
                 sock.send(JSON.stringify({
                     type: 'party_join',
                     roomId,
                     clientId,
+                    hostToken,
                     browsing: true,
-                    videoId: lastVideoId,
-                    token: localStorage.getItem('token') || ''
+                    videoId: lastVideoId
                 }));
             };
             sock.onmessage = (ev) => {
                 try {
                     const msg = JSON.parse(ev.data);
                     if (msg.type === 'party_welcome') {
+                        myMemberId = msg.memberId || null;
                         isHost = Boolean(msg.isHost);
+                        if (isHost && msg.hostToken) {
+                            try { sessionStorage.setItem(`sc_wp_host_${roomId}`, msg.hostToken); } catch (e) {}
+                        }
                         if (msg.videoId) lastVideoId = msg.videoId;
+                        updateBarUI();
+                    } else if (msg.type === 'party_promoted') {
+                        isHost = true;
+                        if (msg.hostToken) {
+                            try { sessionStorage.setItem(`sc_wp_host_${roomId}`, msg.hostToken); } catch (e) {}
+                        }
                         updateBarUI();
                     } else if (msg.type === 'party_members') {
                         memberCount = msg.count || 1;
                         if (msg.videoId) lastVideoId = msg.videoId;
-                        isHost = Boolean(msg.hostClientId && msg.hostClientId === clientId);
+                        isHost = Boolean(msg.hostMemberId && myMemberId && msg.hostMemberId === myMemberId);
                         updateBarUI();
                     } else if (msg.type === 'party_sync' && msg.videoId) {
                         lastVideoId = msg.videoId;
@@ -947,6 +1755,13 @@
     }
 
     function injectGlobalResponsiveStyles() {
+        if (!document.getElementById('sc-unified-ui-css')) {
+            const link = document.createElement('link');
+            link.id = 'sc-unified-ui-css';
+            link.rel = 'stylesheet';
+            link.href = '/video/streamcast-ui.css?v=4';
+            document.head.appendChild(link);
+        }
         if (document.getElementById('sc-global-responsive-css')) return;
         const style = document.createElement('style');
         style.id = 'sc-global-responsive-css';
@@ -1387,7 +2202,7 @@
 
     function initGlobalMiniPlayer() {
         const path = window.location.pathname || '';
-        if (/\/(?:watch|login|register)\.html(?:$|\?)/.test(path)) return;
+        if (/\/(?:watch|shorts|login|register)\.html(?:$|\?)/.test(path)) return;
         if (document.getElementById('sc-mini-player')) return;
 
         let state = null;
@@ -1548,8 +2363,14 @@
             lastServerSaveTs = now;
             fetch(`/video/api/videos/${encodeURIComponent(state.videoId)}/progress`, {
                 method: 'PUT',
-                headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
-                body: JSON.stringify({ position: pos }),
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Authorization': `Bearer ${token}`,
+                    'X-SC-Device-Id': scGetDeviceId(),
+                    'X-SC-Session-Id': scGetTabSessionId()
+                },
+                credentials: 'same-origin',
+                body: JSON.stringify({ position: pos, deviceId: scGetDeviceId(), sessionId: scGetTabSessionId() }),
                 keepalive: true
             }).catch(() => {});
         };
@@ -1797,6 +2618,29 @@
 
             const HlsCtor = await loadHlsScriptForMiniPlayer();
             if (closed) return;
+            let miniNonce = state.streamNonce || '';
+            // 使い捨てストリームURLは前ページで消費済みの可能性があるため、初回起動時に新チケットを取得
+            if (!isLive && !tokenRefreshed && state.videoId && !String(state.videoId).startsWith('live_')) {
+                tokenRefreshed = true;
+                try {
+                    const r = await fetch(`/video/api/videos/${encodeURIComponent(state.videoId)}/stream-ticket`, {
+                        method: 'POST',
+                        credentials: 'same-origin',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: '{}'
+                    });
+                    if (r.ok) {
+                        const v = await r.json();
+                        if (v && v.stream_token) {
+                            miniNonce = v.stream_nonce || '';
+                            state.streamNonce = miniNonce;
+                            url = `/video/stream/${encodeURIComponent(state.videoId)}/master.m3u8?st=${encodeURIComponent(v.stream_token)}`;
+                            state.hlsUrl = url;
+                        }
+                    }
+                } catch (e) {}
+            }
+            if (closed) return;
             if (HlsCtor && HlsCtor.isSupported()) {
                 const inst = new HlsCtor({
                     enableWorker: true,
@@ -1805,7 +2649,13 @@
                     autoStartLoad: true,
                     maxBufferLength: isLive ? 8 : 18,
                     maxMaxBufferLength: isLive ? 16 : 32,
-                    backBufferLength: 10
+                    backBufferLength: 10,
+                    xhrSetup: (xhr) => {
+                        xhr.withCredentials = true;
+                        if (miniNonce) {
+                            try { xhr.setRequestHeader('X-SC-Nonce', miniNonce); } catch (e) {}
+                        }
+                    }
                 });
                 hls = inst;
                 inst.attachMedia(video);
@@ -1824,11 +2674,19 @@
                         tokenRefreshed = true;
                         try {
                             const token = localStorage.getItem('token');
-                            const headers = token ? { 'Authorization': `Bearer ${token}` } : {};
-                            const r = await fetch(`/video/api/videos/${encodeURIComponent(state.videoId)}`, { headers });
+                            const headers = { 'Content-Type': 'application/json' };
+                            if (token) headers['Authorization'] = `Bearer ${token}`;
+                            const r = await fetch(`/video/api/videos/${encodeURIComponent(state.videoId)}/stream-ticket`, {
+                                method: 'POST',
+                                credentials: 'same-origin',
+                                headers,
+                                body: '{}'
+                            });
                             if (r.ok) {
                                 const v = await r.json();
                                 if (v && v.stream_token) {
+                                    miniNonce = v.stream_nonce || '';
+                                    state.streamNonce = miniNonce;
                                     const freshUrl = `/video/stream/${encodeURIComponent(state.videoId)}/master.m3u8?st=${encodeURIComponent(v.stream_token)}`;
                                     state.hlsUrl = freshUrl;
                                     persistState({ hlsUrl: freshUrl });
@@ -1878,7 +2736,7 @@
         const shell = getParentWatchShell();
         if (!shell) return false;
         const path = window.location.pathname || '';
-        if (/\/(?:login|register)\.html(?:$|\?)/.test(path)) {
+        if (/\/(?:login|register|remote|tv-activate|shorts)\.html(?:$|\?)/.test(path)) {
             shell.breakOut(window.location.href);
             return true;
         }
@@ -1927,7 +2785,7 @@
                 e.stopPropagation();
                 if (/\/watch\.html(?:$|\?)/.test(dest.pathname)) {
                     shell.openWatchUrl(dest.href);
-                } else if (/\/(?:login|register)\.html(?:$|\?)/.test(dest.pathname)) {
+                } else if (/\/(?:login|register|remote|tv-activate|shorts)\.html(?:$|\?)/.test(dest.pathname)) {
                     shell.breakOut(dest.href);
                 } else {
                     shell.navigateFrame(dest.href);
@@ -1938,9 +2796,188 @@
         return true;
     }
 
+    // ==========================================
+    // グローバル通知ベル & ブラウザプッシュ通知
+    // ==========================================
+    let scLastSeenNotifId = Number(localStorage.getItem('sc_last_notif_id') || 0);
+
+    async function fetchAndRenderNotifications(allowBrowserAlert = false) {
+        const token = localStorage.getItem('token');
+        const badge = document.getElementById('notif-unread-badge');
+        const listEl = document.getElementById('notif-list');
+        if (!badge && !listEl) return;
+        if (!token) {
+            if (badge) badge.classList.add('hidden');
+            if (listEl) listEl.innerHTML = '<div class="text-center text-gray-500 py-6">ログインすると新着通知が届きます</div>';
+            return;
+        }
+        try {
+            const res = await fetch('/video/api/notifications', {
+                headers: { 'Authorization': `Bearer ${token}` },
+                credentials: 'same-origin'
+            });
+            if (!res.ok) return;
+            const d = await res.json();
+            const items = Array.isArray(d.notifications) ? d.notifications : [];
+            const unread = Number(d.unreadCount || 0);
+            if (badge) {
+                badge.textContent = unread > 99 ? '99+' : String(unread);
+                badge.classList.toggle('hidden', unread <= 0);
+            }
+            if (items.length > 0) {
+                const newest = items[0];
+                if (allowBrowserAlert && !newest.is_read && Number(newest.id) > scLastSeenNotifId) {
+                    showNativeBrowserNotification(newest.title || 'StreamCast 通知', newest.body || '', newest.url || '/video/');
+                }
+                if (Number(newest.id) > scLastSeenNotifId) {
+                    scLastSeenNotifId = Number(newest.id);
+                    try { localStorage.setItem('sc_last_notif_id', String(scLastSeenNotifId)); } catch (e) {}
+                }
+            }
+            if (listEl) {
+                if (items.length === 0) {
+                    listEl.innerHTML = '<div class="text-center text-gray-500 py-6">通知はありません</div>';
+                } else {
+                    listEl.innerHTML = items.map(n => `
+                        <a href="${scEscapeHtml(n.url || '/video/')}" onclick="markNotifRead(${Number(n.id)})" class="flex items-start gap-2.5 px-3.5 py-2.5 hover:bg-white/10 transition-colors ${n.is_read ? 'opacity-70' : 'bg-[#00a8e1]/10'}">
+                            <span class="w-2 h-2 rounded-full mt-1.5 shrink-0 ${n.is_read ? 'bg-transparent' : 'bg-[#00a8e1]'}"></span>
+                            <div class="min-w-0 flex-1 space-y-0.5">
+                                <div class="font-bold text-white leading-snug">${scEscapeHtml(n.title || '')}</div>
+                                ${n.body ? `<div class="text-[11px] text-gray-300 line-clamp-2">${scEscapeHtml(n.body)}</div>` : ''}
+                                <div class="text-[10px] text-gray-500 font-mono">${scEscapeHtml(String(n.created_at || '').replace('T', ' ').slice(0, 16))}</div>
+                            </div>
+                        </a>
+                    `).join('');
+                }
+            }
+        } catch (e) {}
+    }
+
+    window.toggleNotifDropdown = function () {
+        const dd = document.getElementById('notif-dropdown');
+        if (!dd) return;
+        const willOpen = dd.classList.contains('hidden');
+        dd.classList.toggle('hidden', !willOpen);
+        if (willOpen) fetchAndRenderNotifications(false);
+    };
+
+    window.markNotifRead = function (id) {
+        const token = localStorage.getItem('token');
+        if (!token) return;
+        fetch('/video/api/notifications/read', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+            credentials: 'same-origin',
+            body: JSON.stringify({ id }),
+            keepalive: true
+        }).catch(() => {});
+    };
+
+    window.markAllNotifsRead = async function () {
+        const token = localStorage.getItem('token');
+        if (!token) return;
+        await fetch('/video/api/notifications/read', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+            credentials: 'same-origin',
+            body: JSON.stringify({})
+        }).catch(() => {});
+        fetchAndRenderNotifications(false);
+    };
+
+    function showNativeBrowserNotification(title, body, url) {
+        if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+        const opts = { body: body || '', icon: '/video/default_thumb.jpg', data: { url: url || '/video/' } };
+        if (navigator.serviceWorker && navigator.serviceWorker.ready) {
+            navigator.serviceWorker.ready.then((reg) => {
+                if (reg && typeof reg.showNotification === 'function') {
+                    return reg.showNotification(title || 'StreamCast 通知', opts);
+                }
+                const n = new Notification(title || 'StreamCast 通知', opts);
+                n.onclick = () => { if (url) window.location.href = url; };
+            }).catch(() => {
+                try {
+                    const n = new Notification(title || 'StreamCast 通知', opts);
+                    n.onclick = () => { if (url) window.location.href = url; };
+                } catch (e) {}
+            });
+            return;
+        }
+        try {
+            const n = new Notification(title || 'StreamCast 通知', opts);
+            n.onclick = () => { if (url) window.location.href = url; };
+        } catch (e) {}
+    }
+
+    function syncPushNotifButtonLabel() {
+        const btns = document.querySelectorAll('button[onclick*="enableBrowserPushNotif"]');
+        btns.forEach(b => {
+            if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+                b.textContent = '通知ON';
+                b.className = 'text-emerald-400 font-semibold';
+            }
+        });
+    }
+
+    window.enableBrowserPushNotif = function () {
+        if (!window.isSecureContext) {
+            if (typeof uiToast === 'function') uiToast('HTTPS接続で開くと通知を有効にできます', 'info', 3500);
+            return;
+        }
+        if (typeof Notification === 'undefined') {
+            if (typeof uiToast === 'function') uiToast('このブラウザは通知に対応していません（ホーム画面に追加してPWAで開くと対応する場合があります）', 'info', 4000);
+            return;
+        }
+        if (Notification.permission === 'granted') {
+            syncPushNotifButtonLabel();
+            showNativeBrowserNotification('StreamCast', '通知はすでに有効です', '/video/');
+            if (typeof uiToast === 'function') uiToast('通知はすでに許可されています', 'success', 2500);
+            return;
+        }
+        if (Notification.permission === 'denied') {
+            if (typeof uiToast === 'function') uiToast('通知がブロックされています。ブラウザのサイト設定（アドレスバー左のアイコン → 権限 → 通知）から許可してください', 'info', 5000);
+            return;
+        }
+        const handleResult = (perm) => {
+            syncPushNotifButtonLabel();
+            if (perm === 'granted') {
+                showNativeBrowserNotification('StreamCast', '新着動画やライブ開始をお知らせします', '/video/');
+                if (typeof uiToast === 'function') uiToast('通知を有効にしました', 'success', 3000);
+            } else if (perm === 'denied') {
+                if (typeof uiToast === 'function') uiToast('通知が拒否されました。ブラウザのサイト設定から許可できます', 'info', 4000);
+            } else {
+                if (typeof uiToast === 'function') uiToast('通知の許可がキャンセルされました', 'info', 3000);
+            }
+        };
+        try {
+            const ret = Notification.requestPermission(handleResult);
+            if (ret && typeof ret.then === 'function') {
+                ret.then(handleResult).catch(() => {});
+            }
+        } catch (e) {
+            if (typeof uiToast === 'function') uiToast('通知の許可要求に失敗しました', 'info', 3000);
+        }
+    };
+
+    document.addEventListener('click', (e) => {
+        const wrap = document.getElementById('notif-bell-wrap');
+        const dd = document.getElementById('notif-dropdown');
+        if (wrap && dd && !dd.classList.contains('hidden') && !wrap.contains(e.target)) {
+            dd.classList.add('hidden');
+        }
+    });
+
     const scOnDomReady = () => {
         injectGlobalResponsiveStyles();
+        initWebLaunchSplash();
         initTvDpadNavigation();
+        initGlobalWebTvReceiver();
+        initGlobalUserAvatarUI();
+        if (document.getElementById('notif-bell-wrap')) {
+            syncPushNotifButtonLabel();
+            fetchAndRenderNotifications(false);
+            setInterval(() => { if (!document.hidden) fetchAndRenderNotifications(true); }, 60000);
+        }
         const inParentShell = initShellFrameBridge();
         if (!inParentShell) {
             initGlobalWatchPartyKeeper();
@@ -1953,7 +2990,527 @@
         scOnDomReady();
     }
 
+    window.scRenderProgressOverlay = function (v) {
+        if (!v) return '';
+        const dur = Number(v.duration || 0);
+        const pos = Number(v.progress_sec || v.position || 0);
+        const ratio = Number(v.progress_ratio || (dur > 0 && pos > 0 ? Math.min(1, pos / dur) : 0));
+        const isWatched = Boolean(v.is_watched || (dur > 0 && pos >= Math.max(dur - 20, dur * 0.9)));
+        let html = '';
+        if (isWatched) {
+            html += '<span class="sc-watched-pill"><i class="fas fa-check text-[9px]"></i>視聴済み</span>';
+        }
+        if (ratio > 0.02) {
+            const pct = Math.min(100, Math.max(2, Math.round(ratio * 100)));
+            html += `<div class="sc-prog-track"><div class="sc-prog-fill" style="width:${pct}%"></div></div>`;
+        }
+        return html;
+    };
+
+    // 概要欄・コメント向け安全URLリンク化 (長すぎるURLは表示省略・http/https限定でXSS完全防御)
+    function scLinkifyText(rawText, opts = {}) {
+        const text = String(rawText || '');
+        if (!text) return '';
+        const maxUrlLen = Math.max(20, Number(opts.maxUrlLen) || 46);
+        const onPlainChunk = typeof opts.transformPlain === 'function' ? opts.transformPlain : null;
+        const urlRe = /https?:\/\/[A-Za-z0-9\-._~:/?#[\]@!$&'()*+,;=%]+/gi;
+        const trimTrailRe = /[.,;:!?)\]]+$/;
+
+        const renderPlain = (seg) => {
+            const escaped = escapeHtml(seg);
+            return onPlainChunk ? onPlainChunk(escaped) : escaped;
+        };
+
+        let out = '';
+        let lastIdx = 0;
+        let m;
+        while ((m = urlRe.exec(text)) !== null) {
+            if (m.index > lastIdx) {
+                out += renderPlain(text.slice(lastIdx, m.index));
+            }
+            let rawUrl = m[0];
+            let trailing = '';
+            while (rawUrl.length > 0) {
+                const tm = rawUrl.match(trimTrailRe);
+                if (!tm) break;
+                const cut = tm[0];
+                // Wikipedia等の括弧含むURLのバランスを考慮
+                if (cut === ')' && (rawUrl.match(/\(/g) || []).length >= (rawUrl.match(/\)/g) || []).length) break;
+                trailing = cut + trailing;
+                rawUrl = rawUrl.slice(0, -cut.length);
+            }
+
+            let validHref = '';
+            let isExternal = false;
+            try {
+                const parsed = new URL(rawUrl);
+                if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+                    validHref = parsed.href;
+                    isExternal = parsed.origin !== window.location.origin;
+                }
+            } catch (e) {}
+
+            if (validHref) {
+                const display = rawUrl.length > maxUrlLen
+                    ? rawUrl.slice(0, maxUrlLen - 1) + '…'
+                    : rawUrl;
+                const finalHref = isExternal
+                    ? `/video/redirect.html?url=${encodeURIComponent(validHref)}`
+                    : validHref;
+                out += `<a href="${escapeHtml(finalHref)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()" title="${escapeHtml(validHref)}" class="text-[#38bdf8] hover:text-[#7dd3fc] hover:underline break-all">${escapeHtml(display)}</a>`;
+                if (trailing) out += renderPlain(trailing);
+            } else {
+                out += renderPlain(m[0]);
+            }
+            lastIdx = urlRe.lastIndex;
+        }
+        if (lastIdx < text.length) {
+            out += renderPlain(text.slice(lastIdx));
+        }
+        return out;
+    }
+
+    // ─── Windows / Android 向け StreamCast アプリ自動起動ハンドオフ (streamcast://) ───
+    function buildStreamCastAppDeepLink() {
+        const path = window.location.pathname || '';
+        const params = new URLSearchParams(window.location.search);
+        if (path.endsWith('/watch.html')) {
+            const vid = (params.get('id') || '').trim();
+            if (!vid) return '';
+            const party = (params.get('party') || '').trim();
+            const q = new URLSearchParams({ id: vid });
+            if (party) q.set('party', party);
+            return `streamcast://watch?${q.toString()}`;
+        }
+        if (path.endsWith('/channel.html')) {
+            const cid = (params.get('id') || '').trim();
+            return cid ? `streamcast://channel?id=${encodeURIComponent(cid)}` : '';
+        }
+        if (path.endsWith('/playlist.html')) {
+            const pid = (params.get('id') || '').trim();
+            return pid ? `streamcast://playlist?id=${encodeURIComponent(pid)}` : '';
+        }
+        if (path.endsWith('/live.html')) {
+            const lid = (params.get('id') || '').trim();
+            return lid ? `streamcast://live?id=${encodeURIComponent(lid)}` : 'streamcast://live';
+        }
+        if (path.endsWith('/shorts.html')) {
+            const sid = (params.get('id') || '').trim();
+            return sid ? `streamcast://shorts?id=${encodeURIComponent(sid)}` : 'streamcast://shorts';
+        }
+        if (path.endsWith('/search.html')) {
+            const q = (params.get('q') || '').trim();
+            return q ? `streamcast://search?q=${encodeURIComponent(q)}` : 'streamcast://search';
+        }
+        if (path === '/video' || path === '/video/' || path.endsWith('/index.html')) {
+            return 'streamcast://home';
+        }
+        return '';
+    }
+
+    const SC_STAY_WEB_KEYS = ['noapp', 'web', 'no_app', 'browser', 'stay'];
+
+    function detectStayWebParam(searchStr) {
+        try {
+            const params = new URLSearchParams(searchStr !== undefined ? searchStr : window.location.search);
+            for (const k of SC_STAY_WEB_KEYS) {
+                if (!params.has(k)) continue;
+                const raw = String(params.get(k) || '').trim();
+                const lower = raw.toLowerCase();
+                if (lower !== '0' && lower !== 'false' && lower !== 'off') {
+                    return { key: k, value: raw || '1' };
+                }
+            }
+        } catch (e) {}
+        return null;
+    }
+
+    function hasNoAppQueryParam(searchStr) {
+        return Boolean(detectStayWebParam(searchStr));
+    }
+
+    function getActiveStayWebParam() {
+        const fromUrl = detectStayWebParam(window.location.search);
+        if (fromUrl) return fromUrl;
+        try {
+            const savedKey = sessionStorage.getItem('sc_stay_web_key') || '';
+            const savedVal = sessionStorage.getItem('sc_stay_web_val') || '1';
+            if (savedKey && SC_STAY_WEB_KEYS.includes(savedKey)) {
+                return { key: savedKey, value: savedVal || '1' };
+            }
+        } catch (e) {}
+        return { key: 'web', value: '1' };
+    }
+
+    function scIsWebStayMode() {
+        try {
+            const params = new URLSearchParams(window.location.search);
+            if (params.get('app') === '1' || params.get('noapp') === '0' || params.get('web') === '0') {
+                sessionStorage.removeItem('sc_stay_web');
+                sessionStorage.removeItem('sc_stay_web_key');
+                sessionStorage.removeItem('sc_stay_web_val');
+                return false;
+            }
+            const hit = detectStayWebParam(window.location.search);
+            if (hit) {
+                sessionStorage.setItem('sc_stay_web', '1');
+                sessionStorage.setItem('sc_stay_web_key', hit.key);
+                sessionStorage.setItem('sc_stay_web_val', hit.value);
+                return true;
+            }
+            return sessionStorage.getItem('sc_stay_web') === '1';
+        } catch (e) {
+            return hasNoAppQueryParam(window.location.search);
+        }
+    }
+
+    function appendStayWebParamToUrl(urlStr) {
+        if (!urlStr || typeof urlStr !== 'string') return urlStr;
+        const trimmed = urlStr.trim();
+        if (!trimmed || trimmed.startsWith('#') || /^(?:javascript|mailto|tel|data|blob|streamcast):/i.test(trimmed)) {
+            return urlStr;
+        }
+        try {
+            const u = new URL(trimmed, window.location.href);
+            if (u.origin !== window.location.origin) return urlStr;
+            if (!u.pathname.startsWith('/video')) return urlStr;
+            // API・動画ストリーム・静的アップロードへのリンクは除外
+            if (/^\/video\/(?:api|stream|uploads|builds)\//i.test(u.pathname)) return urlStr;
+            if (u.searchParams.get('app') === '1' || u.searchParams.get('noapp') === '0' || u.searchParams.get('web') === '0') {
+                return urlStr;
+            }
+            if (hasNoAppQueryParam(u.search)) return urlStr;
+            const p = getActiveStayWebParam();
+            u.searchParams.set(p.key, p.value);
+            return u.pathname + u.search + u.hash;
+        } catch (e) {
+            return urlStr;
+        }
+    }
+
+    // ?web / ?noapp 指定時、ページ遷移・新規タブ・SPA切替・検索フォーム送信のすべてでクエリを外れないよう自動維持
+    (function initStayWebQueryPersistence() {
+        try {
+            if (!scIsWebStayMode()) return;
+
+            // 1. 現在URLにクエリが抜けていればアドレスバーへ即時復元
+            const origReplaceState = history.replaceState.bind(history);
+            const origPushState = history.pushState.bind(history);
+            if (!hasNoAppQueryParam(window.location.search)) {
+                const fixedCur = appendStayWebParamToUrl(window.location.pathname + window.location.search + window.location.hash);
+                if (fixedCur && fixedCur !== (window.location.pathname + window.location.search + window.location.hash)) {
+                    try { origReplaceState(history.state, '', fixedCur); } catch (e) {}
+                }
+            }
+
+            // 2. SPA遷移 (pushState / replaceState) でも自動でクエリを維持
+            if (!window.__scStayWebHistoryWrapped) {
+                window.__scStayWebHistoryWrapped = true;
+                history.pushState = function (state, unused, url) {
+                    if (typeof url === 'string' && scIsWebStayMode()) {
+                        url = appendStayWebParamToUrl(url);
+                    }
+                    return origPushState(state, unused, url);
+                };
+                history.replaceState = function (state, unused, url) {
+                    if (typeof url === 'string' && scIsWebStayMode()) {
+                        url = appendStayWebParamToUrl(url);
+                    }
+                    return origReplaceState(state, unused, url);
+                };
+            }
+
+            // 3. window.open() による新規タブでも維持
+            if (typeof window.open === 'function' && !window.__scStayWebOpenWrapped) {
+                window.__scStayWebOpenWrapped = true;
+                const origOpen = window.open.bind(window);
+                window.open = function (url, target, features) {
+                    if (typeof url === 'string' && scIsWebStayMode()) {
+                        url = appendStayWebParamToUrl(url);
+                    }
+                    return origOpen(url, target, features);
+                };
+            }
+
+            // 4. 全 <a href="/video/..."> にクエリを自動付与（右クリック・新規タブ・Android App Links 対策）
+            const patchAnchor = (a) => {
+                if (!a || a.tagName !== 'A') return;
+                const rawHref = a.getAttribute('href');
+                if (!rawHref) return;
+                const next = appendStayWebParamToUrl(rawHref);
+                if (next && next !== rawHref) {
+                    a.setAttribute('href', next);
+                }
+            };
+            const patchTree = (root) => {
+                if (!root) return;
+                if (root.tagName === 'A') patchAnchor(root);
+                else if (root.querySelectorAll) {
+                    root.querySelectorAll('a[href]').forEach(patchAnchor);
+                }
+            };
+
+            const bindDomObservers = () => {
+                patchTree(document);
+                if (typeof MutationObserver === 'function' && document.body) {
+                    const mo = new MutationObserver((muts) => {
+                        if (!scIsWebStayMode()) return;
+                        for (const m of muts) {
+                            if (m.type === 'attributes' && m.attributeName === 'href') {
+                                patchAnchor(m.target);
+                            } else if (m.addedNodes && m.addedNodes.length) {
+                                m.addedNodes.forEach(patchTree);
+                            }
+                        }
+                    });
+                    mo.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['href'] });
+                }
+            };
+            if (document.readyState === 'loading') {
+                document.addEventListener('DOMContentLoaded', bindDomObservers, { once: true });
+            } else {
+                bindDomObservers();
+            }
+
+            // クリック直前にも念のため最新hrefを補正
+            const onLinkInteract = (e) => {
+                if (!scIsWebStayMode()) return;
+                const a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+                if (a) patchAnchor(a);
+            };
+            document.addEventListener('click', onLinkInteract, true);
+            document.addEventListener('auxclick', onLinkInteract, true);
+
+            // 5. GET フォーム送信時にも hidden input を自動挿入
+            document.addEventListener('submit', (e) => {
+                if (!scIsWebStayMode()) return;
+                const form = e.target;
+                if (!form || form.tagName !== 'FORM') return;
+                const method = String(form.getAttribute('method') || 'get').toLowerCase();
+                if (method !== 'get') return;
+                const p = getActiveStayWebParam();
+                if (!form.querySelector(`input[name="${p.key}"]`)) {
+                    const hid = document.createElement('input');
+                    hid.type = 'hidden';
+                    hid.name = p.key;
+                    hid.value = p.value;
+                    form.appendChild(hid);
+                }
+            }, true);
+        } catch (e) {}
+    })();
+
+    (function initNativeAppAutoLaunch() {
+        try {
+            if (window.self !== window.top) return; // iframe / SPAフレーム内は除外
+            const ua = navigator.userAgent || '';
+            // すでにアプリ内 WebView / Electron の場合は除外
+            if (/StreamCastAndroid|StreamCastDesktop|Electron/i.test(ua)) return;
+            const isWin = /Windows/i.test(ua);
+            const isAndroid = /Android/i.test(ua);
+            if (!isWin && !isAndroid) return;
+
+            // ?noapp=1 / ?noapp / ?web=1 / ?web / ?browser=1 / ?stay=1 が付いていれば一切アプリへ飛ばさない
+            if (scIsWebStayMode()) return;
+
+            const deepLink = buildStreamCastAppDeepLink();
+            if (!deepLink) return;
+
+            const autoDisabled = localStorage.getItem('sc_auto_open_app') === '0';
+
+            const showFallbackBar = () => {
+                if (document.hidden || document.getElementById('sc-app-handoff-bar')) return;
+                const bar = document.createElement('div');
+                bar.id = 'sc-app-handoff-bar';
+                bar.style.cssText = 'position:fixed;right:14px;bottom:14px;z-index:99990;display:flex;align-items:center;gap:8px;padding:8px 12px;border-radius:12px;background:rgba(13,22,39,0.96);border:1px solid rgba(0,168,225,0.45);box-shadow:0 10px 28px rgba(0,0,0,0.5);font-family:inherit;font-size:12px;color:#e2e8f0;max-width:calc(100vw - 28px);';
+                bar.innerHTML = `
+                    <a href="${escapeHtml(deepLink)}" style="padding:5px 10px;border-radius:8px;background:#00a8e1;color:#050a14;font-weight:700;text-decoration:none;white-space:nowrap;">アプリで開く</a>
+                    <button type="button" id="sc-app-handoff-off" style="background:none;border:0;color:#94a3b8;font-size:11px;cursor:pointer;white-space:nowrap;">${autoDisabled ? '自動起動ON' : '自動起動OFF'}</button>
+                    <button type="button" id="sc-app-handoff-close" style="background:none;border:0;color:#64748b;font-size:14px;cursor:pointer;line-height:1;padding:0 2px;">×</button>
+                `;
+                document.body.appendChild(bar);
+                const offBtn = document.getElementById('sc-app-handoff-off');
+                if (offBtn) {
+                    offBtn.onclick = () => {
+                        if (autoDisabled) {
+                            localStorage.removeItem('sc_auto_open_app');
+                            window.location.href = deepLink;
+                        } else {
+                            localStorage.setItem('sc_auto_open_app', '0');
+                            bar.remove();
+                        }
+                    };
+                }
+                const closeBtn = document.getElementById('sc-app-handoff-close');
+                if (closeBtn) closeBtn.onclick = () => bar.remove();
+            };
+
+            if (!autoDisabled) {
+                // 同一ページでの無限発火を避けつつ初回アクセス時に自動で streamcast:// を起動
+                const navKey = 'sc_launched_' + window.location.pathname + window.location.search;
+                const lastAt = Number(sessionStorage.getItem(navKey) || 0);
+                if (Date.now() - lastAt > 4000) {
+                    sessionStorage.setItem(navKey, String(Date.now()));
+                    setTimeout(() => {
+                        if (document.hidden) return;
+                        try { window.location.href = deepLink; } catch (e) {}
+                        // アプリ未インストールや初回確認が出た場合のみ控えめに手動ボタンを表示
+                        setTimeout(() => {
+                            if (!document.hidden && document.body) showFallbackBar();
+                        }, 1400);
+                    }, 120);
+                }
+            }
+        } catch (e) {}
+    })();
+
+    // ─── 有効なプラグインのみフロントエンドで安全に起動 (OFF時はゼロ通信・ゼロ負荷) ───
+    (async function initEnabledClientPlugins() {
+        try {
+            if (window.self !== window.top) return;
+            const r = await fetch('/video/api/plugins/public-config', { cache: 'no-store', credentials: 'same-origin' });
+            if (!r.ok) return;
+            const cfg = await r.json();
+            window.__scPluginConfig = cfg;
+            window.dispatchEvent(new CustomEvent('sc:plugins-ready', { detail: cfg }));
+
+            // 1. Web パフォーマンス監視 (Core Web Vitals: LCP / TTFB / CLS / Heap)
+            if (cfg && cfg.perfMonitor && cfg.perfMonitor.enabled) {
+                const rate = Number(cfg.perfMonitor.sampleRate || 100);
+                if (Math.random() * 100 <= rate) {
+                    const metrics = { page: window.location.pathname || '/', lcp: null, ttfb: null, cls: 0, inp: null, heapMb: null };
+                    try {
+                        const nav = performance.getEntriesByType('navigation')[0];
+                        if (nav && Number.isFinite(nav.responseStart) && nav.responseStart > 0) {
+                            metrics.ttfb = Math.round(nav.responseStart);
+                        }
+                    } catch (e) {}
+                    try {
+                        new PerformanceObserver((list) => {
+                            const entries = list.getEntries();
+                            const last = entries[entries.length - 1];
+                            if (last) metrics.lcp = Math.round(last.startTime);
+                        }).observe({ type: 'largest-contentful-paint', buffered: true });
+                    } catch (e) {}
+                    try {
+                        new PerformanceObserver((list) => {
+                            for (const e of list.getEntries()) {
+                                if (!e.hadRecentInput) metrics.cls = Math.round((metrics.cls + e.value) * 1000) / 1000;
+                            }
+                        }).observe({ type: 'layout-shift', buffered: true });
+                    } catch (e) {}
+                    let sent = false;
+                    const flush = () => {
+                        if (sent) return;
+                        sent = true;
+                        try {
+                            if (metrics.lcp === null && performance && performance.now) {
+                                metrics.lcp = Math.round(performance.now());
+                            }
+                            if (performance && performance.memory && performance.memory.usedJSHeapSize) {
+                                metrics.heapMb = Math.round((performance.memory.usedJSHeapSize / (1024 * 1024)) * 10) / 10;
+                            }
+                            const bodyStr = JSON.stringify(metrics);
+                            if (navigator.sendBeacon) {
+                                const blob = new Blob([bodyStr], { type: 'application/json' });
+                                navigator.sendBeacon('/video/api/plugins/perf/beacon', blob);
+                            } else {
+                                fetch('/video/api/plugins/perf/beacon', {
+                                    method: 'POST',
+                                    headers: { 'Content-Type': 'application/json' },
+                                    credentials: 'same-origin',
+                                    keepalive: true,
+                                    body: bodyStr
+                                }).catch(() => {});
+                            }
+                        } catch (e) {}
+                    };
+                    // ページ読込完了から2.5秒後に初回計測を自動送信（タブを閉じなくても即座に管理画面へ反映）
+                    const scheduleInitial = () => setTimeout(flush, 2500);
+                    if (document.readyState === 'complete') scheduleInitial();
+                    else window.addEventListener('load', scheduleInitial, { once: true });
+                    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flush(); });
+                    window.addEventListener('pagehide', flush);
+                }
+            }
+
+            // 2. Firebase Web Analytics & Web エラー収集 (ONのときのみ動的ロード)
+            if (cfg && cfg.firebase && cfg.firebase.enabled && cfg.firebase.analytics && cfg.firebase.measurementId && !window.__scFirebaseLoaded) {
+                window.__scFirebaseLoaded = true;
+                const sApp = document.createElement('script');
+                sApp.src = 'https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js';
+                sApp.async = true;
+                sApp.onload = () => {
+                    const sAn = document.createElement('script');
+                    sAn.src = 'https://www.gstatic.com/firebasejs/10.14.1/firebase-analytics-compat.js';
+                    sAn.async = true;
+                    sAn.onload = () => {
+                        try {
+                            if (window.firebase && !window.firebase.apps.length) {
+                                window.firebase.initializeApp({
+                                    apiKey: cfg.firebase.apiKey,
+                                    authDomain: cfg.firebase.authDomain,
+                                    projectId: cfg.firebase.projectId,
+                                    appId: cfg.firebase.appId,
+                                    measurementId: cfg.firebase.measurementId
+                                });
+                                if (typeof window.firebase.analytics === 'function') window.firebase.analytics();
+                            }
+                        } catch (e) {}
+                    };
+                    document.head.appendChild(sAn);
+                };
+                document.head.appendChild(sApp);
+            }
+            if (cfg && cfg.firebase && cfg.firebase.enabled && cfg.firebase.crashlytics && !window.__scWebErrBound) {
+                window.__scWebErrBound = true;
+                const reportErr = (msg) => {
+                    try {
+                        if (window.firebase && typeof window.firebase.analytics === 'function') {
+                            window.firebase.analytics().logEvent('exception', { description: String(msg || '').slice(0, 150), fatal: false });
+                        }
+                    } catch (e) {}
+                };
+                window.addEventListener('error', (ev) => reportErr(ev && ev.message));
+                window.addEventListener('unhandledrejection', (ev) => reportErr(ev && ev.reason && (ev.reason.message || ev.reason)));
+            }
+        } catch (e) {}
+    })();
+
+    function scGetDeviceId() {
+        try {
+            let id = localStorage.getItem('sc_browser_device_id');
+            if (!id) {
+                id = 'web_' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+                localStorage.setItem('sc_browser_device_id', id);
+            }
+            return id;
+        } catch (e) {
+            return 'web_anon';
+        }
+    }
+
+    function scGetTabSessionId() {
+        try {
+            let sid = sessionStorage.getItem('sc_tab_session_id');
+            if (!sid) {
+                sid = 'tab_' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+                sessionStorage.setItem('sc_tab_session_id', sid);
+            }
+            return sid;
+        } catch (e) {
+            return 'tab_' + Date.now().toString(36);
+        }
+    }
+
+    window.scGetDeviceId = scGetDeviceId;
+    window.scGetTabSessionId = scGetTabSessionId;
+    window.scIsWebStayMode = scIsWebStayMode;
+    window.scLinkifyText = scLinkifyText;
+    window.scBuildAppDeepLink = buildStreamCastAppDeepLink;
     window.scSafeFetchJson = scSafeFetchJson;
+    window.scSafeRedirectUrl = scSafeRedirectUrl;
+    window.scSafePathPart = scSafePathPart;
     window.escapeHtml = window.escapeHtml || escapeHtml;
     window.scEscapeHtml = escapeHtml;
     window.getCardThumbUrl = getCardThumbUrl;

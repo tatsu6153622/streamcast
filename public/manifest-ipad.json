@@ -1,0 +1,37 @@
+{
+  "name": "StreamCast for iPad",
+  "short_name": "StreamCast",
+  "description": "StreamCast iPadOS 最適化アプリ（動画視聴・ショート・ライブ・シリーズ・URL取り込み・TVリモコン・ウォッチパーティー）",
+  "start_url": "/video/ipad.html",
+  "scope": "/video/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#070b13",
+  "theme_color": "#0b111e",
+  "icons": [
+    {
+      "src": "/video/apple-touch-icon.png",
+      "sizes": "180x180",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/video/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/video/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/video/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

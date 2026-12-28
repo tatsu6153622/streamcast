@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.StreamCast" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="android:windowBackground">@color/sc_bg</item>
+        <item name="android:statusBarColor">@color/sc_bg</item>
+        <item name="android:navigationBarColor">@color/sc_bg</item>
+        <item name="colorPrimary">@color/sc_accent</item>
+        <item name="colorSurface">@color/sc_surface</item>
+    </style>
+
+    <style name="Theme.StreamCast.Tv" parent="Theme.StreamCast">
+        <item name="android:windowFullscreen">true</item>
+        <item name="android:windowOverscan">true</item>
+    </style>
+</resources>

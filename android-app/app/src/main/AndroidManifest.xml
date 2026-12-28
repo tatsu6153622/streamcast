@@ -1,0 +1,157 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.CAMERA" />
+
+    <!-- スマホ / タブレット / Android TV の単一APK共通対応 -->
+    <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.software.leanback" android:required="false" />
+    <uses-feature android:name="android.hardware.screen.landscape" android:required="false" />
+
+    <application
+        android:name=".StreamCastApp"
+        android:allowBackup="true"
+        android:banner="@drawable/tv_banner"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:networkSecurityConfig="@xml/network_security_config"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.StreamCast"
+        android:usesCleartextTraffic="true">
+
+        <!-- アプリ内アップデート用 FileProvider -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+
+        <!-- スマホ・タブレット向け ネイティブ Material 3 ホーム (App Links + streamcast:// ディープリンク対応) -->
+        <activity
+            android:name=".ui.MainActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout"
+            android:exported="true"
+            android:launchMode="singleTop">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+
+            <!-- カスタムスキーム (streamcast://watch, streamcast://auth-done 等) -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="streamcast" />
+            </intent-filter>
+
+            <!-- Android App Links (StreamCast URL を直接アプリで開く。login.html 等はブラウザ維持のため除外) -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="marumaru.tailbef534.ts.net" android:path="/video" />
+                <data android:scheme="https" android:host="marumaru.tailbef534.ts.net" android:path="/video/" />
+                <data android:scheme="https" android:host="marumaru.tailbef534.ts.net" android:path="/video/index.html" />
+                <data android:scheme="https" android:host="marumaru.tailbef534.ts.net" android:path="/video/watch.html" />
+                <data android:scheme="https" android:host="marumaru.tailbef534.ts.net" android:path="/video/shorts.html" />
+                <data android:scheme="https" android:host="marumaru.tailbef534.ts.net" android:path="/video/channel.html" />
+                <data android:scheme="https" android:host="marumaru.tailbef534.ts.net" android:path="/video/playlist.html" />
+                <data android:scheme="https" android:host="marumaru.tailbef534.ts.net" android:path="/video/live.html" />
+                <data android:scheme="https" android:host="marumaru.tailbef534.ts.net" android:path="/video/search.html" />
+            </intent-filter>
+        </activity>
+
+        <!-- すべて100%ネイティブ画面 -->
+        <activity
+            android:name=".ui.WatchActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout"
+            android:exported="false"
+            android:supportsPictureInPicture="true" />
+        <activity
+            android:name=".ui.SearchActivity"
+            android:exported="false"
+            android:windowSoftInputMode="stateVisible|adjustResize" />
+        <activity
+            android:name=".ui.LiveActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:exported="false" />
+        <activity
+            android:name=".ui.PlaylistActivity"
+            android:exported="false" />
+        <activity
+            android:name=".ui.ChannelActivity"
+            android:exported="false" />
+        <activity
+            android:name=".ui.StudioActivity"
+            android:exported="false" />
+        <activity
+            android:name=".ui.RemoteActivity"
+            android:exported="false" />
+        <activity
+            android:name=".ui.QrScannerActivity"
+            android:exported="false" />
+        <activity
+            android:name=".offline.OfflineActivity"
+            android:exported="false" />
+        <activity
+            android:name=".offline.OfflinePlayerActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:exported="false" />
+        <activity
+            android:name=".ui.SettingsActivity"
+            android:exported="false" />
+        <activity
+            android:name=".ui.ExternalLinkActivity"
+            android:exported="false" />
+
+        <!-- Android TV / Google TV 専用ランチャー -->
+        <activity
+            android:name=".tv.TvMainActivity"
+            android:banner="@drawable/tv_banner"
+            android:exported="true"
+            android:screenOrientation="landscape"
+            android:theme="@style/Theme.StreamCast.Tv">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <activity
+            android:name=".tv.TvPlayerActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:exported="false"
+            android:screenOrientation="landscape"
+            android:theme="@style/Theme.StreamCast.Tv" />
+
+        <!-- オフライン動画バックグラウンド保存サービス (アプリを閉じても継続) -->
+        <service
+            android:name=".offline.OfflineDownloadService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <!-- 音声ファイル (audio.m4a) 専用バックグラウンド再生サービス -->
+        <service
+            android:name=".audio.BackgroundAudioService"
+            android:exported="true"
+            android:foregroundServiceType="mediaPlayback">
+            <intent-filter>
+                <action android:name="androidx.media3.session.MediaSessionService" />
+            </intent-filter>
+        </service>
+    </application>
+</manifest>

@@ -1,0 +1,694 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>TV リモコン - StreamCast</title>
+    <link rel="icon" type="image/svg+xml" href="/video/favicon.svg">
+    <link rel="icon" type="image/png" sizes="32x32" href="/video/favicon-32x32.png">
+    <link rel="shortcut icon" href="/video/favicon.ico">
+    <link rel="apple-touch-icon" sizes="180x180" href="/video/apple-touch-icon.png">
+    <link rel="manifest" href="/video/manifest.json">
+    <meta name="theme-color" content="#06080f">
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+    <script src="/video/ui-dialog.js?v=2"></script>
+    <script src="/video/common.js?v=15"></script>
+    <style>
+        body { -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
+        .dpad-btn { transition: transform 0.1s ease, background-color 0.15s ease, border-color 0.15s ease; user-select: none; -webkit-user-select: none; }
+        .dpad-btn:active { transform: scale(0.93); background: rgba(0, 168, 225, 0.28); }
+        .console-card {
+            background: linear-gradient(180deg, rgba(22, 29, 46, 0.88) 0%, rgba(14, 19, 32, 0.94) 100%);
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+        }
+        @media (min-width: 1024px) {
+            #rpanel-pad, #rpanel-cast { display: flex !important; }
+        }
+    </style>
+</head>
+<body class="bg-[#06080f] text-white min-h-screen flex flex-col font-sans antialiased">
+    <!-- ヘッダー -->
+    <header class="sticky top-0 z-30 h-14 sm:h-16 bg-[#06080f]/90 backdrop-blur-xl border-b border-white/[0.08] px-4 lg:px-8 flex items-center">
+        <div class="w-full max-w-[1480px] mx-auto flex items-center justify-between gap-3">
+            <div class="flex items-center gap-3 min-w-0">
+                <a href="/video/" class="w-9 h-9 rounded-full bg-white/[0.07] hover:bg-white/15 flex items-center justify-center text-xs shrink-0 transition-colors" title="ホームへ戻る">
+                    <i class="fas fa-arrow-left"></i>
+                </a>
+                <div class="min-w-0">
+                    <h1 class="text-sm sm:text-base font-black text-white flex items-center gap-2 truncate tracking-tight">
+                        <span class="w-2 h-2 rounded-full bg-[#00a8e1] shrink-0"></span>
+                        <span>TV リモコン</span>
+                    </h1>
+                    <p id="remote-conn-status" class="text-[11px] text-gray-400 font-mono truncate">未接続</p>
+                </div>
+            </div>
+            <div class="flex items-center gap-2 shrink-0">
+                <a href="/video/tv-activate.html" class="px-3 py-1.5 rounded-full bg-white/[0.08] hover:bg-white/15 border border-white/10 text-xs font-bold text-gray-200 whitespace-nowrap transition-colors" title="QRコード認証">
+                    <i class="fas fa-qrcode mr-1.5 text-[#00a8e1]"></i>TVログイン
+                </a>
+                <button type="button" onclick="refreshDevicesList()" class="w-9 h-9 rounded-full bg-white/[0.08] hover:bg-white/15 border border-white/10 flex items-center justify-center text-xs transition-colors" title="デバイス再検索">
+                    <i class="fas fa-sync-alt"></i>
+                </button>
+            </div>
+        </div>
+    </header>
+
+    <!-- メイン: モバイル=1カラム / PC・iPad横=12カラム フルワイド3ペインコンソール (デッドスペースゼロ) -->
+    <main class="flex-1 w-full max-w-[1480px] mx-auto px-4 lg:px-8 py-4 lg:py-6 flex flex-col gap-4">
+        <!-- トップ接続デバイスバー (全幅活用) -->
+        <section class="console-card rounded-2xl px-4 py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div class="flex flex-wrap items-center gap-2.5 min-w-0 flex-1">
+                <span class="text-xs font-bold text-gray-300 flex items-center gap-1.5 shrink-0">
+                    <i class="fas fa-tv text-[#00a8e1]"></i>
+                    <span>接続先</span>
+                    <span id="remote-online-count" class="text-[10px] font-mono px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/25">0</span>
+                </span>
+                <div id="remote-devices-bar" class="flex items-center gap-2 overflow-x-auto no-scrollbar text-xs flex-1 min-w-0 py-0.5">
+                    <div class="text-gray-500 text-xs">オンラインのテレビを検索中...</div>
+                </div>
+            </div>
+            <div class="flex items-center gap-2 shrink-0">
+                <button type="button" onclick="cleanupUnusedDevices()" class="px-2.5 py-1.5 rounded-lg bg-white/[0.05] hover:bg-white/10 text-[11px] text-gray-400 hover:text-white font-semibold transition-colors whitespace-nowrap" title="使っていない過去端末の履歴を削除">
+                    <i class="fas fa-broom mr-1"></i>履歴整理
+                </button>
+                <button type="button" onclick="togglePinPairBox()" class="px-3 py-1.5 rounded-lg bg-[#00a8e1]/15 hover:bg-[#00a8e1]/25 border border-[#00a8e1]/35 text-[11px] text-[#38bdf8] font-bold transition-colors whitespace-nowrap">
+                    + 6桁PIN接続
+                </button>
+            </div>
+        </section>
+
+        <!-- 6桁PIN入力ボックス -->
+        <div id="remote-pin-box" class="hidden console-card rounded-2xl p-3.5 flex items-center gap-2 max-w-md">
+            <input id="remote-pin-input" type="text" inputmode="numeric" maxlength="6" placeholder="テレビ表示の6桁PIN"
+                onkeydown="if(event.key==='Enter'){pairByPin();}"
+                class="flex-1 bg-black/50 border border-white/15 rounded-xl px-3 py-2 text-sm font-mono tracking-widest text-center text-white focus:outline-none focus:border-[#00a8e1]">
+            <button type="button" onclick="pairByPin()" class="px-5 py-2 rounded-xl bg-[#00a8e1] hover:bg-[#1a98ff] text-black text-xs font-black shrink-0">接続</button>
+        </div>
+
+        <!-- 3ペイン統合グリッド (PCでは全パネル常時表示・モバイルではタブ切替) -->
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 lg:gap-5 flex-1 items-start">
+
+            <!-- 左ペイン (5/12): 再生中モニター & プレイヤー操作 -->
+            <section id="now-playing-card" class="lg:col-span-5 console-card rounded-2xl p-4 sm:p-5 space-y-4">
+                <!-- 大判プレビュー & タイトル -->
+                <div class="flex flex-col sm:flex-row lg:flex-col gap-3.5">
+                    <div class="relative w-full sm:w-40 lg:w-full aspect-video rounded-xl overflow-hidden bg-black border border-white/10 shrink-0">
+                        <img id="np-thumb" src="/video/default_thumb.jpg" alt="" class="w-full h-full object-cover">
+                        <div class="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-transparent"></div>
+                        <div class="absolute top-2.5 left-2.5 flex items-center gap-1.5">
+                            <span id="np-screen-badge" class="px-2 py-0.5 rounded-md bg-black/70 border border-white/15 text-[10px] font-black tracking-wider text-[#38bdf8] backdrop-blur">STANDBY</span>
+                        </div>
+                        <div class="absolute bottom-2.5 right-2.5">
+                            <button type="button" id="btn-pull-to-phone" onclick="pullPlaybackToPhone()" class="hidden px-2.5 py-1.5 rounded-lg bg-black/75 hover:bg-[#00a8e1] hover:text-black border border-white/20 text-white text-[11px] font-bold backdrop-blur transition-colors" title="この端末で続きを観る">
+                                <i class="fas fa-arrow-up-right-from-square mr-1"></i>この端末で観る
+                            </button>
+                        </div>
+                    </div>
+                    <div class="min-w-0 flex-1 flex flex-col justify-center">
+                        <h2 id="np-title" class="text-sm sm:text-base font-black text-white line-clamp-2 leading-snug">テレビで再生中の動画はありません</h2>
+                        <div id="np-time-text" class="text-xs font-mono text-gray-400 mt-1">00:00 / 00:00</div>
+                    </div>
+                </div>
+
+                <!-- シークバー -->
+                <div class="space-y-1">
+                    <input type="range" id="np-seek-slider" min="0" max="100" value="0" oninput="previewSeekSlider(Number(this.value))" onchange="seekToRemoteSlider(Number(this.value))"
+                        class="w-full accent-[#00a8e1] cursor-pointer h-1.5">
+                </div>
+
+                <!-- トランスポート操作 -->
+                <div class="grid grid-cols-5 gap-2">
+                    <button type="button" onclick="sendRemoteCmd('prev')" class="dpad-btn py-3 rounded-xl bg-white/[0.06] hover:bg-white/12 border border-white/[0.08] text-xs font-bold flex flex-col items-center justify-center gap-1">
+                        <i class="fas fa-backward-step"></i><span class="text-[10px] text-gray-400">前へ</span>
+                    </button>
+                    <button type="button" onclick="sendRemoteCmd('seek_delta', -10)" class="dpad-btn py-3 rounded-xl bg-white/[0.06] hover:bg-white/12 border border-white/[0.08] text-xs font-bold flex flex-col items-center justify-center gap-1">
+                        <i class="fas fa-rotate-left"></i><span class="text-[10px] text-gray-400">-10秒</span>
+                    </button>
+                    <button type="button" id="btn-remote-play" onclick="sendRemoteCmd('toggle_play')" class="dpad-btn py-3 rounded-xl bg-[#00a8e1] hover:bg-[#1ab6ef] text-black text-lg font-black flex items-center justify-center shadow-lg">
+                        <i id="remote-play-icon" class="fas fa-play"></i>
+                    </button>
+                    <button type="button" onclick="sendRemoteCmd('seek_delta', 10)" class="dpad-btn py-3 rounded-xl bg-white/[0.06] hover:bg-white/12 border border-white/[0.08] text-xs font-bold flex flex-col items-center justify-center gap-1">
+                        <i class="fas fa-rotate-right"></i><span class="text-[10px] text-gray-400">+10秒</span>
+                    </button>
+                    <button type="button" onclick="sendRemoteCmd('next')" class="dpad-btn py-3 rounded-xl bg-white/[0.06] hover:bg-white/12 border border-white/[0.08] text-xs font-bold flex flex-col items-center justify-center gap-1">
+                        <i class="fas fa-forward-step"></i><span class="text-[10px] text-gray-400">次へ</span>
+                    </button>
+                </div>
+
+                <!-- 補助機能 -->
+                <div class="grid grid-cols-4 gap-2 text-xs">
+                    <button type="button" onclick="sendRemoteCmd('skip_op')" class="dpad-btn py-2.5 rounded-xl bg-white/[0.06] hover:bg-white/12 border border-white/[0.08] font-bold text-[#38bdf8]">OPスキップ</button>
+                    <button type="button" onclick="sendRemoteCmd('toggle_subtitle')" class="dpad-btn py-2.5 rounded-xl bg-white/[0.06] hover:bg-white/12 border border-white/[0.08] font-bold"><i class="fas fa-closed-captioning mr-1"></i>字幕</button>
+                    <button type="button" onclick="cycleRemoteSpeed()" class="dpad-btn py-2.5 rounded-xl bg-white/[0.06] hover:bg-white/12 border border-white/[0.08] font-bold font-mono" id="btn-remote-speed">1.0x</button>
+                    <button type="button" onclick="sendRemoteCmd('toggle_mute')" class="dpad-btn py-2.5 rounded-xl bg-white/[0.06] hover:bg-white/12 border border-white/[0.08] font-bold" id="btn-remote-mute"><i class="fas fa-volume-high mr-1"></i>消音</button>
+                </div>
+
+                <!-- 音量バー -->
+                <div class="flex items-center gap-3 pt-1">
+                    <i class="fas fa-volume-down text-xs text-gray-400"></i>
+                    <input type="range" id="remote-volume-slider" min="0" max="100" value="100" oninput="sendRemoteCmd('set_volume', Number(this.value) / 100)" class="flex-1 accent-[#00a8e1] h-1.5 cursor-pointer">
+                    <i class="fas fa-volume-up text-xs text-gray-400"></i>
+                </div>
+            </section>
+
+            <!-- モバイル専用タブ切替 (PCでは非表示・両方常時表示) -->
+            <div class="lg:hidden grid grid-cols-2 gap-1.5 console-card rounded-xl p-1 text-xs font-bold">
+                <button type="button" id="rtab-pad" onclick="switchRemoteTab('pad')" class="py-2 rounded-lg bg-[#00a8e1] text-black transition-colors">
+                    <i class="fas fa-gamepad mr-1.5"></i>十字キー・入力
+                </button>
+                <button type="button" id="rtab-cast" onclick="switchRemoteTab('cast')" class="py-2 rounded-lg text-gray-300 hover:bg-white/5 transition-colors">
+                    <i class="fas fa-paper-plane mr-1.5"></i>動画を送る・キュー
+                </button>
+            </div>
+
+            <!-- 中央ペイン (3/12): 十字キー + 文字送信 -->
+            <section id="rpanel-pad" class="lg:col-span-3 console-card rounded-2xl p-4 sm:p-5 flex flex-col justify-between gap-4">
+                <div class="flex items-center justify-between text-xs">
+                    <span class="font-bold text-gray-200 flex items-center gap-1.5"><i class="fas fa-gamepad text-[#00a8e1]"></i>十字キー</span>
+                    <div class="flex gap-1.5">
+                        <button type="button" onclick="sendRemoteCmd('dpad', 'back')" class="dpad-btn px-2.5 py-1.5 rounded-lg bg-white/[0.08] hover:bg-white/15 text-[11px] font-bold">
+                            <i class="fas fa-undo mr-1"></i>戻る
+                        </button>
+                        <button type="button" onclick="sendRemoteCmd('dpad', 'home')" class="dpad-btn px-2.5 py-1.5 rounded-lg bg-white/[0.08] hover:bg-white/15 text-[11px] font-bold">
+                            <i class="fas fa-home mr-1"></i>ホーム
+                        </button>
+                    </div>
+                </div>
+
+                <!-- 十字キーパッド -->
+                <div class="grid grid-cols-3 gap-2.5 w-full max-w-[236px] mx-auto py-2">
+                    <div></div>
+                    <button type="button" onclick="sendRemoteCmd('dpad', 'up')" class="dpad-btn aspect-square rounded-2xl bg-white/[0.08] hover:bg-white/15 border border-white/10 flex items-center justify-center text-lg">
+                        <i class="fas fa-chevron-up"></i>
+                    </button>
+                    <div></div>
+
+                    <button type="button" onclick="sendRemoteCmd('dpad', 'left')" class="dpad-btn aspect-square rounded-2xl bg-white/[0.08] hover:bg-white/15 border border-white/10 flex items-center justify-center text-lg">
+                        <i class="fas fa-chevron-left"></i>
+                    </button>
+                    <button type="button" onclick="sendRemoteCmd('dpad', 'select')" class="dpad-btn aspect-square rounded-full bg-[#00a8e1]/20 hover:bg-[#00a8e1]/35 border-2 border-[#00a8e1]/70 flex items-center justify-center text-xs font-black text-white shadow-lg">
+                        決定
+                    </button>
+                    <button type="button" onclick="sendRemoteCmd('dpad', 'right')" class="dpad-btn aspect-square rounded-2xl bg-white/[0.08] hover:bg-white/15 border border-white/10 flex items-center justify-center text-lg">
+                        <i class="fas fa-chevron-right"></i>
+                    </button>
+
+                    <div></div>
+                    <button type="button" onclick="sendRemoteCmd('dpad', 'down')" class="dpad-btn aspect-square rounded-2xl bg-white/[0.08] hover:bg-white/15 border border-white/10 flex items-center justify-center text-lg">
+                        <i class="fas fa-chevron-down"></i>
+                    </button>
+                    <div></div>
+                </div>
+
+                <!-- キーボード入力送信 -->
+                <div class="space-y-2 pt-2 border-t border-white/[0.08]">
+                    <div class="flex gap-2">
+                        <input id="remote-text-input" type="text" placeholder="TV検索欄へ文字入力..."
+                            onkeydown="if(event.key==='Enter'){sendRemoteText();}"
+                            class="flex-1 min-w-0 bg-black/50 border border-white/15 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-[#00a8e1]">
+                        <button type="button" onclick="sendRemoteText()" class="px-3.5 py-2 rounded-xl bg-white/12 hover:bg-[#00a8e1] hover:text-black text-white text-xs font-bold shrink-0 transition-colors">
+                            送信
+                        </button>
+                    </div>
+                    <p class="hidden lg:block text-[10px] text-gray-500 font-mono">PCキー対応: ↑↓←→ 移動 / Enter 決定 / Space 再生・停止 / Esc 戻る</p>
+                </div>
+            </section>
+
+            <!-- 右ペイン (4/12): 動画送信・クイック検索 & TV再生キュー -->
+            <section id="rpanel-cast" class="hidden lg:flex lg:col-span-4 console-card rounded-2xl p-4 sm:p-5 flex-col gap-4">
+                <div class="space-y-2.5 flex-1 flex flex-col min-h-0">
+                    <div class="flex items-center justify-between gap-2">
+                        <span class="text-xs font-bold text-gray-200 flex items-center gap-1.5"><i class="fas fa-paper-plane text-[#00a8e1]"></i>動画を送る</span>
+                    </div>
+                    <div class="relative flex items-center">
+                        <i class="fas fa-search absolute left-3 text-gray-400 text-xs pointer-events-none"></i>
+                        <input id="remote-video-search" type="text" oninput="searchVideosForCast()" placeholder="タイトルを検索してテレビで再生..."
+                            class="w-full bg-black/50 border border-white/15 rounded-xl pl-8 pr-3 py-2 text-xs text-white focus:outline-none focus:border-[#00a8e1]">
+                    </div>
+                    <div id="remote-cast-results" class="space-y-1.5 max-h-[260px] lg:max-h-[300px] overflow-y-auto pr-0.5">
+                        <div class="text-center py-6 text-xs text-gray-500">読み込み中...</div>
+                    </div>
+                </div>
+
+                <div class="pt-3 border-t border-white/[0.08] space-y-2">
+                    <div class="flex items-center justify-between gap-2">
+                        <span class="text-xs font-bold text-white flex items-center gap-1.5"><i class="fas fa-list-ol text-[#00a8e1]"></i>TV再生キュー</span>
+                        <button type="button" onclick="sendQueueCmd('clear')" class="text-[11px] text-gray-400 hover:text-red-400 font-bold">キュー空</button>
+                    </div>
+                    <div id="remote-queue-list" class="space-y-1.5 max-h-44 overflow-y-auto text-xs text-gray-400">
+                        <div class="text-center py-2">キューは空です</div>
+                    </div>
+                </div>
+            </section>
+        </div>
+    </main>
+
+    <script>
+        let remoteWs = null;
+        let selectedDeviceId = localStorage.getItem('sc_remote_target_device') || '';
+        let remoteGrantToken = localStorage.getItem('sc_remote_grant_token') || '';
+        let pairedPinDevice = null;
+        let currentTvState = null;
+        let currentTvQueue = [];
+        let speedSteps = [1.0, 1.25, 1.5, 2.0, 0.75];
+        let speedIdx = 0;
+
+        function switchRemoteTab(tab) {
+            const padBtn = document.getElementById('rtab-pad');
+            const castBtn = document.getElementById('rtab-cast');
+            const padPanel = document.getElementById('rpanel-pad');
+            const castPanel = document.getElementById('rpanel-cast');
+            const isPad = tab !== 'cast';
+            if (padPanel) padPanel.classList.toggle('hidden', !isPad);
+            if (castPanel) castPanel.classList.toggle('hidden', isPad);
+            if (padBtn) padBtn.className = isPad ? 'py-2 rounded-lg bg-[#00a8e1] text-black transition-colors' : 'py-2 rounded-lg text-gray-300 hover:bg-white/5 transition-colors';
+            if (castBtn) castBtn.className = !isPad ? 'py-2 rounded-lg bg-[#00a8e1] text-black transition-colors' : 'py-2 rounded-lg text-gray-300 hover:bg-white/5 transition-colors';
+        }
+
+        function previewSeekSlider(sec) {
+            const timeEl = document.getElementById('np-time-text');
+            const dur = currentTvState ? (Number(currentTvState.duration) || 0) : 0;
+            if (timeEl && dur > 0) timeEl.textContent = `${fmtSec(sec)} / ${fmtSec(dur)}`;
+        }
+
+        function fmtSec(s) {
+            s = Math.max(0, Math.floor(Number(s) || 0));
+            const h = Math.floor(s / 3600);
+            const m = Math.floor((s % 3600) / 60);
+            const sec = s % 60;
+            return h > 0
+                ? `${h}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}`
+                : `${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
+        }
+
+        function setConnStatus(txt, ok = false) {
+            const el = document.getElementById('remote-conn-status');
+            if (!el) return;
+            el.textContent = txt;
+            el.className = `text-[11px] font-mono truncate ${ok ? 'text-emerald-400' : 'text-gray-400'}`;
+        }
+
+        function connectRemoteWs() {
+            if (remoteWs && (remoteWs.readyState === WebSocket.OPEN || remoteWs.readyState === WebSocket.CONNECTING)) return;
+            const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+            remoteWs = new WebSocket(`${proto}//${location.host}/video/ws`);
+            remoteWs.onopen = () => {
+                if (selectedDeviceId) subscribeToTv(selectedDeviceId);
+            };
+            remoteWs.onmessage = (ev) => {
+                try {
+                    const msg = JSON.parse(ev.data);
+                    if (msg.type === 'tv_state_update' && msg.device) {
+                        if (!selectedDeviceId || msg.deviceId === selectedDeviceId) {
+                            applyDeviceSnapshot(msg.device);
+                        }
+                    } else if (msg.type === 'tv_queue_update' && Array.isArray(msg.queue)) {
+                        currentTvQueue = msg.queue;
+                        renderQueueList();
+                    } else if (msg.type === 'tv_error' && msg.error) {
+                        setConnStatus(msg.error, false);
+                    }
+                } catch (e) {}
+            };
+            remoteWs.onclose = () => {
+                setTimeout(connectRemoteWs, 2500);
+            };
+        }
+
+        function subscribeToTv(devId) {
+            selectedDeviceId = devId;
+            try { localStorage.setItem('sc_remote_target_device', devId); } catch (e) {}
+            if (!remoteWs || remoteWs.readyState !== WebSocket.OPEN) return;
+            const token = localStorage.getItem('token') || '';
+            remoteWs.send(JSON.stringify({
+                type: 'tv_subscribe',
+                targetDeviceId: devId,
+                token: token || undefined,
+                remoteToken: remoteGrantToken || undefined
+            }));
+        }
+
+        function applyDeviceSnapshot(dev) {
+            if (!dev) return;
+            setConnStatus(`${dev.name} (${dev.online ? 'オンライン' : 'オフライン'})`, Boolean(dev.online));
+            const st = dev.state || null;
+            currentTvState = st;
+            if (Array.isArray(dev.queue)) {
+                currentTvQueue = dev.queue;
+                renderQueueList();
+            }
+            const titleEl = document.getElementById('np-title');
+            const thumbEl = document.getElementById('np-thumb');
+            const timeEl = document.getElementById('np-time-text');
+            const badgeEl = document.getElementById('np-screen-badge');
+            const seekEl = document.getElementById('np-seek-slider');
+            const playIcon = document.getElementById('remote-play-icon');
+            const pullBtn = document.getElementById('btn-pull-to-phone');
+            const spdBtn = document.getElementById('btn-remote-speed');
+            const volSlider = document.getElementById('remote-volume-slider');
+
+            if (st && st.videoId) {
+                titleEl.textContent = st.title || st.videoId;
+                thumbEl.src = `/video/stream/${encodeURIComponent(st.videoId)}/${encodeURIComponent(st.thumbnail || 'thumbnail.jpg')}`;
+                const cur = Number(st.currentTime) || 0;
+                const dur = Number(st.duration) || 0;
+                timeEl.textContent = `${fmtSec(cur)} / ${fmtSec(dur)}`;
+                if (dur > 0) {
+                    seekEl.max = String(Math.floor(dur));
+                    seekEl.value = String(Math.min(Math.floor(dur), Math.floor(cur)));
+                }
+                badgeEl.textContent = st.playing ? 'PLAYING ON TV' : 'PAUSED ON TV';
+                playIcon.className = st.playing ? 'fas fa-pause' : 'fas fa-play';
+                pullBtn.classList.remove('hidden');
+                if (spdBtn && st.playbackRate) spdBtn.textContent = `${Number(st.playbackRate).toFixed(2).replace(/\.00$/, '.0')}x`;
+                if (volSlider && typeof st.volume === 'number') volSlider.value = String(Math.round(st.volume * 100));
+            } else {
+                badgeEl.textContent = dev.online ? 'READY' : 'OFFLINE';
+                titleEl.textContent = dev.online ? '待機中（右の一覧から動画を送信できます）' : 'テレビがオフラインです';
+                thumbEl.src = '/video/default_thumb.jpg';
+                timeEl.textContent = '00:00 / 00:00';
+                playIcon.className = 'fas fa-play';
+                pullBtn.classList.add('hidden');
+            }
+        }
+
+        async function refreshDevicesList() {
+            const bar = document.getElementById('remote-devices-bar');
+            const cntEl = document.getElementById('remote-online-count');
+            const token = localStorage.getItem('token');
+            const selfWebTvId = localStorage.getItem('sc_web_tv_device_id') || '';
+            const devs = [];
+            try {
+                const qs = selfWebTvId ? `?excludeDeviceId=${encodeURIComponent(selfWebTvId)}` : '';
+                const headers = (token && token !== 'cookie-session') ? { 'Authorization': `Bearer ${token}` } : {};
+                const res = await fetch(`/video/api/app/devices${qs}`, {
+                    headers,
+                    credentials: 'same-origin'
+                });
+                if (res.ok) {
+                    const d = await res.json();
+                    (d.devices || []).filter(x => x && x.online).forEach(x => devs.push(x));
+                }
+            } catch (e) {}
+            if (pairedPinDevice && pairedPinDevice.online && !devs.some(d => d.deviceId === pairedPinDevice.deviceId)) {
+                devs.unshift(pairedPinDevice);
+            }
+
+            if (cntEl) cntEl.textContent = String(devs.length);
+
+            const qDev = new URLSearchParams(window.location.search).get('deviceId');
+            if (qDev && devs.some(d => d.deviceId === qDev)) {
+                selectedDeviceId = qDev;
+            } else if (!devs.some(d => d.deviceId === selectedDeviceId)) {
+                const onlineTv = devs.find(d => (d.deviceType || '').includes('tv')) || devs[0];
+                selectedDeviceId = onlineTv ? onlineTv.deviceId : '';
+            }
+
+            if (devs.length === 0) {
+                bar.innerHTML = '<div class="text-xs text-gray-400">オンラインのテレビがありません。TV側で「TV待機中」にするか「6桁PIN接続」してください。</div>';
+                setConnStatus('オンラインのテレビ待機中', false);
+            } else {
+                bar.innerHTML = devs.map(d => {
+                    const act = d.deviceId === selectedDeviceId;
+                    return `<button type="button" onclick="selectTargetDevice('${scEscapeHtml(d.deviceId)}')" class="px-3 py-1.5 rounded-full border text-left shrink-0 flex items-center gap-2 transition-colors ${act ? 'bg-[#00a8e1]/20 border-[#00a8e1] text-white' : 'bg-black/40 border-white/10 text-gray-300 hover:bg-white/10'}">
+                        <span class="w-2 h-2 rounded-full bg-emerald-400 shrink-0"></span>
+                        <span class="font-bold whitespace-nowrap">${scEscapeHtml(d.name)}</span>
+                    </button>`;
+                }).join('');
+                const picked = devs.find(d => d.deviceId === selectedDeviceId);
+                if (picked) applyDeviceSnapshot(picked);
+            }
+            if (selectedDeviceId) subscribeToTv(selectedDeviceId);
+        }
+
+        async function cleanupUnusedDevices() {
+            const token = localStorage.getItem('token');
+            const headers = (token && token !== 'cookie-session') ? { 'Authorization': `Bearer ${token}` } : {};
+            try {
+                const res = await fetch('/video/api/app/devices/cleanup', {
+                    method: 'POST',
+                    headers,
+                    credentials: 'same-origin'
+                });
+                const d = await res.json().catch(() => ({}));
+                if (res.ok) {
+                    if (typeof uiToast === 'function') uiToast(`未使用の過去端末 ${d.removed || 0} 件を整理しました`, 'success', 2500);
+                    refreshDevicesList();
+                } else if (res.status === 401 && typeof uiToast === 'function') {
+                    uiToast('ログインすると端末履歴を整理できます', 'info');
+                }
+            } catch (e) {}
+        }
+
+        function selectTargetDevice(devId) {
+            selectedDeviceId = devId;
+            refreshDevicesList();
+        }
+
+        function togglePinPairBox() {
+            const box = document.getElementById('remote-pin-box');
+            box.classList.toggle('hidden');
+            if (!box.classList.contains('hidden')) {
+                const inp = document.getElementById('remote-pin-input');
+                if (inp) inp.focus();
+            }
+        }
+
+        async function pairByPin() {
+            const pin = (document.getElementById('remote-pin-input')?.value || '').trim();
+            const token = localStorage.getItem('token');
+            try {
+                const res = await fetch('/video/api/app/tv/pair', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        ...(token && token !== 'cookie-session' ? { 'Authorization': `Bearer ${token}` } : {})
+                    },
+                    credentials: 'same-origin',
+                    body: JSON.stringify({ pin })
+                });
+                const d = await res.json();
+                if (!res.ok) {
+                    if (typeof uiAlert === 'function') uiAlert(d.error || '接続失敗');
+                    return;
+                }
+                remoteGrantToken = d.remoteToken || '';
+                try { localStorage.setItem('sc_remote_grant_token', remoteGrantToken); } catch (e) {}
+                pairedPinDevice = d.device;
+                selectedDeviceId = d.device.deviceId;
+                document.getElementById('remote-pin-box').classList.add('hidden');
+                if (typeof uiToast === 'function') uiToast(`${d.device.name} に接続しました`, 'success', 2200);
+                refreshDevicesList();
+                applyDeviceSnapshot(d.device);
+                subscribeToTv(selectedDeviceId);
+            } catch (e) {}
+        }
+
+        async function sendRemoteCmd(action, value = null) {
+            if (!selectedDeviceId) {
+                if (typeof uiToast === 'function') uiToast('操作するテレビを選択してください', 'info');
+                return;
+            }
+            const token = localStorage.getItem('token') || '';
+            if (remoteWs && remoteWs.readyState === WebSocket.OPEN) {
+                remoteWs.send(JSON.stringify({
+                    type: 'tv_command',
+                    targetDeviceId: selectedDeviceId,
+                    token: token || undefined,
+                    remoteToken: remoteGrantToken || undefined,
+                    action,
+                    value
+                }));
+                if (navigator.vibrate) { try { navigator.vibrate(12); } catch (e) {} }
+                return;
+            }
+            await fetch(`/video/api/app/tv/${encodeURIComponent(selectedDeviceId)}/command`, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    ...(token && token !== 'cookie-session' ? { 'Authorization': `Bearer ${token}` } : {}),
+                    ...(remoteGrantToken ? { 'X-Remote-Token': remoteGrantToken } : {})
+                },
+                credentials: 'same-origin',
+                body: JSON.stringify({ action, value })
+            }).catch(() => {});
+        }
+
+        function seekToRemoteSlider(sec) {
+            sendRemoteCmd('seek', sec);
+        }
+
+        function cycleRemoteSpeed() {
+            speedIdx = (speedIdx + 1) % speedSteps.length;
+            const rate = speedSteps[speedIdx];
+            document.getElementById('btn-remote-speed').textContent = `${rate}x`;
+            sendRemoteCmd('set_rate', rate);
+        }
+
+        function sendRemoteText() {
+            const inp = document.getElementById('remote-text-input');
+            const val = (inp?.value || '').trim();
+            if (!val) return;
+            sendRemoteCmd('text_input', val);
+            inp.value = '';
+            if (typeof uiToast === 'function') uiToast(`「${val}」をテレビへ送信しました`, 'success', 2000);
+        }
+
+        function pullPlaybackToPhone() {
+            if (!currentTvState || !currentTvState.videoId) return;
+            const cur = Math.floor(Number(currentTvState.currentTime) || 0);
+            const listPart = currentTvState.listId ? `&list=${encodeURIComponent(currentTvState.listId)}` : '';
+            window.location.href = `/video/watch.html?id=${encodeURIComponent(currentTvState.videoId)}&t=${cur}${listPart}&autoplay=1`;
+        }
+
+        async function castVideoToTv(vid, startSec = 0) {
+            if (!selectedDeviceId) {
+                if (typeof uiToast === 'function') uiToast('先にテレビを選択してください', 'info');
+                return;
+            }
+            const token = localStorage.getItem('token') || '';
+            const res = await fetch(`/video/api/app/tv/${encodeURIComponent(selectedDeviceId)}/cast`, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    ...(token && token !== 'cookie-session' ? { 'Authorization': `Bearer ${token}` } : {}),
+                    ...(remoteGrantToken ? { 'X-Remote-Token': remoteGrantToken } : {})
+                },
+                credentials: 'same-origin',
+                body: JSON.stringify({ videoId: vid, startSec, autoplay: true })
+            });
+            if (res.ok && typeof uiToast === 'function') {
+                uiToast('テレビで再生を開始しました', 'success', 2500);
+            }
+        }
+
+        async function sendQueueCmd(mode, vid = '') {
+            if (!selectedDeviceId) return;
+            const token = localStorage.getItem('token') || '';
+            const res = await fetch(`/video/api/app/tv/${encodeURIComponent(selectedDeviceId)}/queue`, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    ...(token && token !== 'cookie-session' ? { 'Authorization': `Bearer ${token}` } : {}),
+                    ...(remoteGrantToken ? { 'X-Remote-Token': remoteGrantToken } : {})
+                },
+                credentials: 'same-origin',
+                body: JSON.stringify({ mode, videoId: vid })
+            });
+            if (res.ok) {
+                const d = await res.json();
+                currentTvQueue = d.queue || [];
+                renderQueueList();
+            }
+        }
+
+        function renderQueueList() {
+            const box = document.getElementById('remote-queue-list');
+            if (!box) return;
+            if (!currentTvQueue || currentTvQueue.length === 0) {
+                box.innerHTML = '<div class="text-center py-3 text-gray-500">キューは空です</div>';
+                return;
+            }
+            box.innerHTML = currentTvQueue.map((item, idx) => `
+                <div class="flex items-center justify-between gap-2 bg-black/35 border border-white/[0.08] rounded-xl px-3 py-2">
+                    <div class="flex items-center gap-2 min-w-0 flex-1">
+                        <span class="font-mono text-[10px] text-[#00a8e1]">#${idx + 1}</span>
+                        <span class="text-white truncate">${scEscapeHtml(item.title || item.videoId)}</span>
+                    </div>
+                    <div class="flex items-center gap-1 shrink-0">
+                        <button type="button" onclick="castVideoToTv('${scEscapeHtml(item.videoId)}')" class="px-2 py-0.5 rounded-lg bg-white/10 hover:bg-[#00a8e1] hover:text-black text-white text-[10px] font-bold">再生</button>
+                        <button type="button" onclick="sendQueueCmd('remove','${scEscapeHtml(item.videoId)}')" class="px-1.5 py-0.5 text-gray-400 hover:text-red-400"><i class="fas fa-times"></i></button>
+                    </div>
+                </div>
+            `).join('');
+        }
+
+        function renderCastCandidateList(list) {
+            const box = document.getElementById('remote-cast-results');
+            if (!box) return;
+            if (!Array.isArray(list) || list.length === 0) {
+                box.innerHTML = '<div class="text-center py-6 text-xs text-gray-500">該当する動画がありません</div>';
+                return;
+            }
+            box.innerHTML = list.slice(0, 12).map(v => `
+                <div class="flex items-center justify-between gap-2.5 bg-black/35 hover:bg-white/[0.06] border border-white/[0.08] rounded-xl p-2 transition-colors">
+                    <div class="flex items-center gap-2.5 min-w-0 flex-1">
+                        <img src="/video/stream/${encodeURIComponent(v.id)}/${encodeURIComponent(v.thumbnail || 'thumbnail.jpg')}" class="w-16 aspect-video rounded-lg object-cover bg-black shrink-0" loading="lazy" onerror="this.src='/video/default_thumb.jpg'">
+                        <div class="min-w-0">
+                            <div class="text-xs font-bold text-white truncate">${scEscapeHtml(v.title)}</div>
+                            <div class="text-[10px] text-gray-400 truncate">${scEscapeHtml(v.uploader_name || '公式')}</div>
+                        </div>
+                    </div>
+                    <div class="flex gap-1.5 shrink-0">
+                        <button type="button" onclick="castVideoToTv('${scEscapeHtml(v.id)}')" class="px-2.5 py-1.5 rounded-lg bg-[#00a8e1] hover:bg-[#1ab6ef] text-black text-[11px] font-black">再生</button>
+                        <button type="button" onclick="sendQueueCmd('append','${scEscapeHtml(v.id)}')" class="px-2 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-[11px] font-bold" title="キューへ追加">+</button>
+                    </div>
+                </div>
+            `).join('');
+        }
+
+        async function loadInitialCastSuggestions() {
+            try {
+                const token = localStorage.getItem('token');
+                const headers = (token && token !== 'cookie-session') ? { 'Authorization': `Bearer ${token}` } : {};
+                const res = await fetch('/video/api/home-bootstrap', { headers, credentials: 'same-origin' });
+                if (!res.ok) return;
+                const d = await res.json();
+                const picks = (d.recommended && d.recommended.length ? d.recommended : d.videos) || [];
+                renderCastCandidateList(picks);
+            } catch (e) {}
+        }
+
+        let searchTimer = null;
+        function searchVideosForCast() {
+            clearTimeout(searchTimer);
+            searchTimer = setTimeout(async () => {
+                const q = (document.getElementById('remote-video-search')?.value || '').trim();
+                if (!q) {
+                    loadInitialCastSuggestions();
+                    return;
+                }
+                try {
+                    const token = localStorage.getItem('token');
+                    const headers = (token && token !== 'cookie-session') ? { 'Authorization': `Bearer ${token}` } : {};
+                    const res = await fetch(`/video/api/search?q=${encodeURIComponent(q)}&type=video&limit=12`, {
+                        headers,
+                        credentials: 'same-origin'
+                    });
+                    if (!res.ok) return;
+                    const d = await res.json();
+                    renderCastCandidateList(d.videos || []);
+                } catch (e) {}
+            }, 220);
+        }
+
+        // PCキーボードでのリモコン操作サポート
+        document.addEventListener('keydown', (e) => {
+            const tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : '';
+            if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+            if (e.key === 'ArrowUp') { e.preventDefault(); sendRemoteCmd('dpad', 'up'); }
+            else if (e.key === 'ArrowDown') { e.preventDefault(); sendRemoteCmd('dpad', 'down'); }
+            else if (e.key === 'ArrowLeft') { e.preventDefault(); sendRemoteCmd('dpad', 'left'); }
+            else if (e.key === 'ArrowRight') { e.preventDefault(); sendRemoteCmd('dpad', 'right'); }
+            else if (e.key === 'Enter') { e.preventDefault(); sendRemoteCmd('dpad', 'select'); }
+            else if (e.key === ' ') { e.preventDefault(); sendRemoteCmd('toggle_play'); }
+            else if (e.key === 'Escape') { e.preventDefault(); sendRemoteCmd('dpad', 'back'); }
+        });
+
+        connectRemoteWs();
+        refreshDevicesList();
+        loadInitialCastSuggestions();
+        setInterval(() => {
+            if (!document.hidden) refreshDevicesList();
+        }, 15000);
+        document.addEventListener('visibilitychange', () => {
+            if (!document.hidden) {
+                connectRemoteWs();
+                refreshDevicesList();
+            }
+        });
+    </script>
+</body>
+</html>

@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>視聴履歴 - StreamCast</title>
+    <link rel="icon" type="image/svg+xml" href="/video/favicon.svg">
+    <link rel="icon" type="image/png" sizes="32x32" href="/video/favicon-32x32.png">
+    <link rel="shortcut icon" href="/video/favicon.ico">
+    <link rel="apple-touch-icon" sizes="180x180" href="/video/apple-touch-icon.png">
+    <link rel="manifest" href="/video/manifest.json">
+    <meta name="theme-color" content="#0f1219">
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <script src="/video/ui-dialog.js?v=1"></script>
+    <script src="/video/common.js?v=15"></script>
+</head>
+<body class="bg-[#070b14] text-white min-h-screen flex flex-col font-sans antialiased pb-16 md:pb-6">
+    <header class="sticky top-0 z-30 bg-[#070b14]/95 backdrop-blur-xl border-b border-white/10 px-4 py-3">
+        <div class="max-w-5xl mx-auto flex items-center justify-between gap-3">
+            <div class="flex items-center gap-2.5 min-w-0">
+                <a href="/video/" class="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-xs shrink-0">
+                    <i class="fas fa-arrow-left"></i>
+                </a>
+                <h1 class="text-sm sm:text-base font-black text-white flex items-center gap-2 truncate">
+                    <i class="fas fa-history text-[#00a8e1]"></i>
+                    <span>視聴履歴</span>
+                </h1>
+            </div>
+            <div class="flex items-center gap-1.5 sm:gap-2 shrink-0">
+                <button type="button" id="btn-history-pause" onclick="toggleHistoryPause()" class="px-2.5 sm:px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-[11px] sm:text-xs font-bold text-gray-200 transition-colors whitespace-nowrap">
+                    <i class="fas fa-pause mr-1"></i><span class="sm:hidden">一時停止</span><span class="hidden sm:inline">履歴を一時停止</span>
+                </button>
+                <button type="button" onclick="clearAllHistory()" class="px-2.5 sm:px-3 py-1.5 rounded-xl bg-red-500/15 hover:bg-red-500/25 border border-red-500/30 text-[11px] sm:text-xs font-bold text-red-300 transition-colors whitespace-nowrap">
+                    <i class="fas fa-trash mr-1"></i><span class="sm:hidden">全削除</span><span class="hidden sm:inline">すべて削除</span>
+                </button>
+            </div>
+        </div>
+    </header>
+
+    <main class="flex-1 w-full max-w-5xl mx-auto px-4 pt-5 space-y-5">
+        <div id="history-paused-banner" class="hidden bg-amber-500/15 border border-amber-400/35 rounded-2xl px-4 py-3 text-xs text-amber-200 flex items-center justify-between gap-3">
+            <span><i class="fas fa-pause-circle mr-1.5 text-amber-400"></i>現在、視聴履歴の記録は一時停止中です。</span>
+            <button type="button" onclick="toggleHistoryPause()" class="px-3 py-1 rounded-lg bg-amber-400 text-black font-black shrink-0">記録を再開</button>
+        </div>
+
+        <div class="flex items-center gap-2 bg-[#131a2a] border border-white/10 rounded-2xl px-3.5 py-2.5">
+            <i class="fas fa-search text-gray-400 text-xs"></i>
+            <input id="history-search-input" type="text" oninput="debouncedLoadHistory()" placeholder="視聴履歴をタイトル・投稿者名で検索..."
+                class="flex-1 bg-transparent text-xs sm:text-sm text-white placeholder-gray-500 focus:outline-none">
+        </div>
+
+        <div id="history-list" class="space-y-6">
+            <div class="text-center py-12 text-gray-500 text-xs">読み込み中...</div>
+        </div>
+    </main>
+
+    <script>
+        let historyPaused = false;
+        let searchTimer = null;
+
+        function fmtSec(s) {
+            s = Math.max(0, Math.floor(Number(s) || 0));
+            const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+            return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}` : `${m}:${String(sec).padStart(2, '0')}`;
+        }
+
+        function updatePauseUi() {
+            const btn = document.getElementById('btn-history-pause');
+            const banner = document.getElementById('history-paused-banner');
+            if (banner) banner.classList.toggle('hidden', !historyPaused);
+            if (btn) {
+                btn.innerHTML = historyPaused
+                    ? '<i class="fas fa-play mr-1 text-emerald-400"></i><span class="sm:hidden">再開</span><span class="hidden sm:inline">記録を再開</span>'
+                    : '<i class="fas fa-pause mr-1"></i><span class="sm:hidden">一時停止</span><span class="hidden sm:inline">履歴を一時停止</span>';
+            }
+        }
+
+        function debouncedLoadHistory() {
+            clearTimeout(searchTimer);
+            searchTimer = setTimeout(loadHistory, 220);
+        }
+
+        function dayLabel(rawDt) {
+            const s = String(rawDt || '').replace('T', ' ').slice(0, 10);
+            if (!s) return '過去の履歴';
+            const today = new Date().toISOString().slice(0, 10);
+            const yest = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+            if (s === today) return '今日';
+            if (s === yest) return '昨日';
+            return s;
+        }
+
+        async function loadHistory() {
+            const box = document.getElementById('history-list');
+            const token = localStorage.getItem('token');
+            const headers = (token && token !== 'cookie-session') ? { 'Authorization': `Bearer ${token}` } : {};
+            const q = (document.getElementById('history-search-input')?.value || '').trim();
+            try {
+                const res = await fetch(`/video/api/history${q ? `?q=${encodeURIComponent(q)}` : ''}`, {
+                    headers,
+                    credentials: 'same-origin'
+                });
+                if (res.status === 401) {
+                    box.innerHTML = `<div class="text-center py-16 space-y-3">
+                        <p class="text-sm text-gray-400">視聴履歴を見るにはログインしてください</p>
+                        <a href="/video/login.html?redirect=/video/history.html" class="inline-block px-5 py-2.5 rounded-xl bg-[#00a8e1] text-black text-xs font-black">ログイン</a>
+                    </div>`;
+                    return;
+                }
+                const d = await res.json();
+                historyPaused = Boolean(d.paused);
+                updatePauseUi();
+                const items = Array.isArray(d.items) ? d.items : [];
+                if (items.length === 0) {
+                    box.innerHTML = '<div class="text-center py-16 text-gray-500 text-xs font-bold">視聴履歴はありません</div>';
+                    return;
+                }
+
+                const groups = new Map();
+                for (const it of items) {
+                    const lbl = dayLabel(it.updated_at);
+                    if (!groups.has(lbl)) groups.set(lbl, []);
+                    groups.get(lbl).push(it);
+                }
+
+                box.innerHTML = Array.from(groups.entries()).map(([lbl, arr]) => `
+                    <section class="space-y-2.5">
+                        <h2 class="text-xs font-black text-gray-400 uppercase tracking-wider px-1">${scEscapeHtml(lbl)}</h2>
+                        <div class="space-y-2">
+                            ${arr.map(v => {
+                                const dur = Number(v.duration) || 0;
+                                const pos = Math.max(0, Number(v.position) || 0);
+                                const pct = dur > 0 ? Math.min(100, Math.round((pos / dur) * 100)) : 0;
+                                const thumb = `/video/stream/${encodeURIComponent(v.id)}/${encodeURIComponent(v.thumbnail || 'thumbnail.jpg')}`;
+                                const resumeUrl = `/video/watch.html?id=${encodeURIComponent(v.id)}&t=${Math.floor(pos)}`;
+                                return `
+                                    <div class="flex items-center gap-3 bg-[#131a2a] hover:bg-[#192238] border border-white/10 rounded-2xl p-2.5 transition-colors group">
+                                        <a href="${resumeUrl}" class="relative w-32 sm:w-44 aspect-video rounded-xl overflow-hidden bg-black shrink-0 border border-white/10">
+                                            <img src="${thumb}" class="w-full h-full object-cover" loading="lazy" onerror="this.src='/video/default_thumb.jpg'">
+                                            ${dur > 0 ? `<span class="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded bg-black/80 text-[10px] font-mono text-white">${fmtSec(dur)}</span>` : ''}
+                                            <div class="absolute bottom-0 left-0 right-0 h-1 bg-white/20">
+                                                <div class="h-full bg-[#00a8e1]" style="width:${pct}%"></div>
+                                            </div>
+                                        </a>
+                                        <div class="min-w-0 flex-1 space-y-1">
+                                            <a href="${resumeUrl}" class="block text-xs sm:text-sm font-bold text-white hover:text-[#00a8e1] line-clamp-2">${scEscapeHtml(v.title || '')}</a>
+                                            <div class="text-[11px] text-gray-400 truncate">${scEscapeHtml(v.uploader_name || v.uploader_username || '公式')} · ${Number(v.views || 0)}回視聴</div>
+                                            <div class="text-[10px] font-mono text-sky-300">続きから: ${fmtSec(pos)}${dur > 0 ? ` (${pct}%)` : ''}</div>
+                                        </div>
+                                        <button type="button" onclick="deleteHistoryItem('${scEscapeHtml(v.id)}')" class="w-8 h-8 rounded-full hover:bg-red-500/20 text-gray-500 hover:text-red-400 flex items-center justify-center shrink-0 transition-colors" title="履歴から削除">
+                                            <i class="fas fa-times"></i>
+                                        </button>
+                                    </div>
+                                `;
+                            }).join('')}
+                        </div>
+                    </section>
+                `).join('');
+            } catch (e) {
+                box.innerHTML = '<div class="text-center py-12 text-red-400 text-xs">履歴の読み込みに失敗しました</div>';
+            }
+        }
+
+        async function deleteHistoryItem(vid) {
+            const token = localStorage.getItem('token');
+            if (!token) return;
+            await fetch(`/video/api/history/${encodeURIComponent(vid)}`, {
+                method: 'DELETE',
+                headers: { 'Authorization': `Bearer ${token}` },
+                credentials: 'same-origin'
+            });
+            loadHistory();
+        }
+
+        async function clearAllHistory() {
+            const ok = typeof uiConfirm === 'function'
+                ? await uiConfirm('このプロフィールの視聴履歴をすべて削除しますか？', '視聴履歴を全削除', { danger: true, confirmText: 'すべて削除' })
+                : confirm('視聴履歴をすべて削除しますか？');
+            if (!ok) return;
+            const token = localStorage.getItem('token');
+            if (!token) return;
+            await fetch('/video/api/history', {
+                method: 'DELETE',
+                headers: { 'Authorization': `Bearer ${token}` },
+                credentials: 'same-origin'
+            });
+            if (typeof uiToast === 'function') uiToast('視聴履歴をすべて削除しました', 'success');
+            loadHistory();
+        }
+
+        async function toggleHistoryPause() {
+            const token = localStorage.getItem('token');
+            if (!token) return;
+            const res = await fetch('/video/api/history/pause', {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+                credentials: 'same-origin',
+                body: JSON.stringify({ paused: !historyPaused })
+            });
+            if (res.ok) {
+                const d = await res.json();
+                historyPaused = Boolean(d.paused);
+                updatePauseUi();
+                if (typeof uiToast === 'function') uiToast(historyPaused ? '視聴履歴の記録を一時停止しました' : '視聴履歴の記録を再開しました', 'info');
+            }
+        }
+
+        window.addEventListener('DOMContentLoaded', loadHistory);
+    </script>
+</body>
+</html>

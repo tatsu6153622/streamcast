@@ -1,0 +1,845 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover">
+  <title>StreamCast for iPad</title>
+    <link rel="icon" type="image/svg+xml" href="/video/favicon.svg">
+    <link rel="icon" type="image/png" sizes="32x32" href="/video/favicon-32x32.png">
+    <link rel="shortcut icon" href="/video/favicon.ico">
+    <link rel="apple-touch-icon" sizes="180x180" href="/video/apple-touch-icon.png">
+  <link rel="manifest" href="/video/manifest-ipad.json">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="StreamCast">
+  <meta name="theme-color" content="#0b111e">
+  <script src="https://cdn.jsdelivr.net/npm/hls.js@latest"></script>
+  <style>
+    :root {
+      --bg: #070b13; --surface: #0b111e; --card: #111827; --border: rgba(255,255,255,0.08);
+      --accent: #00a8e1; --text: #f1f5f9; --dim: #8a9bb5;
+    }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    html, body {
+      margin: 0; padding: 0; height: 100%; background: var(--bg); color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", sans-serif;
+      overscroll-behavior: none;
+    }
+    .ipad-shell {
+      display: grid; grid-template-columns: 224px 1fr; height: 100vh; height: 100dvh;
+      padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom);
+      padding-left: env(safe-area-inset-left); padding-right: env(safe-area-inset-right);
+    }
+    @media (max-width: 760px) {
+      .ipad-shell { grid-template-columns: 74px 1fr; }
+      .nav-label, .brand-txt { display: none; }
+    }
+    .sidebar {
+      background: var(--surface); border-right: 1px solid var(--border);
+      display: flex; flex-direction: column; padding: 14px 10px; gap: 4px; overflow-y: auto;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; padding: 6px 10px 16px; font-weight: 800; font-size: 17px; }
+    .brand-icon { width: 28px; height: 28px; border-radius: 50%; background: var(--accent); display: grid; place-items: center; color: #050a14; font-size: 13px; flex-shrink: 0; }
+    .brand-txt span { color: var(--accent); }
+    .nav-btn {
+      display: flex; align-items: center; gap: 12px; width: 100%; height: 44px; padding: 0 12px;
+      border: 0; border-radius: 12px; background: transparent; color: var(--dim);
+      font-size: 14px; font-weight: 700; cursor: pointer; text-align: left;
+    }
+    .nav-btn.active { background: rgba(0,168,225,0.18); color: #38bdf8; }
+    .nav-btn:active { transform: scale(0.98); }
+    .main-col { display: flex; flex-direction: column; min-width: 0; overflow: hidden; }
+    .topbar {
+      height: 56px; padding: 0 20px; border-bottom: 1px solid var(--border);
+      display: flex; align-items: center; gap: 12px; background: rgba(11,17,30,0.88);
+      backdrop-filter: blur(14px);
+    }
+    .search-box {
+      flex: 1; max-width: 460px; height: 36px; border-radius: 999px; border: 1px solid var(--border);
+      background: #070c16; color: #fff; padding: 0 16px; font-size: 14px; outline: none;
+    }
+    .btn {
+      height: 36px; padding: 0 14px; border-radius: 10px; border: 1px solid var(--border);
+      background: var(--card); color: #fff; font-size: 13px; font-weight: 700; cursor: pointer;
+    }
+    .btn-primary { background: var(--accent); color: #050a14; border-color: transparent; }
+    .content { flex: 1; overflow-y: auto; padding: 20px 24px 48px; -webkit-overflow-scrolling: touch; }
+    .sec-title { font-size: 18px; font-weight: 800; margin: 18px 0 12px; }
+    .grid {
+      display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 16px;
+    }
+    .card {
+      background: var(--card); border: 1px solid var(--border); border-radius: 14px;
+      overflow: hidden; cursor: pointer; transition: transform 0.14s ease;
+    }
+    .card:active { transform: scale(0.97); }
+    .thumb-wrap { position: relative; aspect-ratio: 16 / 9; background: #04070d; overflow: hidden; }
+    .thumb-wrap img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .badge {
+      position: absolute; right: 8px; bottom: 8px; padding: 2px 7px; border-radius: 6px;
+      background: rgba(5,10,18,0.86); color: #fff; font-size: 11px; font-weight: 800;
+    }
+    .state-badge {
+      position: absolute; left: 8px; top: 8px; padding: 2px 7px; border-radius: 6px;
+      background: rgba(2,132,199,0.92); color: #fff; font-size: 10.5px; font-weight: 800;
+    }
+    .state-badge.watched { background: rgba(5,150,105,0.92); }
+    .prog { position: absolute; left: 0; right: 0; bottom: 0; height: 4px; background: rgba(255,255,255,0.2); }
+    .prog > div { height: 100%; background: var(--accent); }
+    .card-body { padding: 10px 12px 12px; }
+    .card-title { font-size: 13.5px; font-weight: 700; line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+    .card-meta { font-size: 11.5px; color: var(--dim); margin-top: 4px; }
+
+    /* カスタム iPad プレイヤー（Safari ネイティブプレイヤーを一切使わず完全カスタム全画面に対応） */
+    .player-sheet {
+      position: fixed; inset: 0; z-index: 60; background: #05080f; display: none; flex-direction: column;
+      padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom);
+      user-select: none; -webkit-user-select: none;
+    }
+    .player-sheet.open { display: flex; }
+    .player-sheet.is-fullscreen {
+      padding-top: 0; padding-bottom: 0; background: #000; z-index: 9999;
+    }
+    .player-sheet.is-fullscreen .player-head,
+    .player-sheet.is-fullscreen .player-bar,
+    .player-sheet.is-fullscreen .chapter-strip {
+      display: none !important;
+    }
+    .player-head {
+      height: 52px; padding: 0 16px; display: flex; align-items: center; gap: 12px;
+      border-bottom: 1px solid var(--border); background: #0b111e; flex-shrink: 0;
+    }
+    .player-video-wrap {
+      position: relative; flex: 1; background: #000; display: flex; align-items: center; justify-content: center;
+      min-height: 0; overflow: hidden; touch-action: manipulation;
+    }
+    .player-video-wrap video {
+      width: 100%; height: 100%; max-height: 100%; background: #000; object-fit: contain;
+      -webkit-touch-callout: none;
+    }
+    .ip-sub-overlay {
+      position: absolute; left: 5%; right: 5%; bottom: 72px; text-align: center; pointer-events: none; z-index: 12;
+      transition: bottom 0.2s ease;
+    }
+    .player-video-wrap.controls-hidden .ip-sub-overlay { bottom: max(22px, env(safe-area-inset-bottom)); }
+    .ip-sub-text {
+      display: inline-block; max-width: 92%; padding: 5px 12px; border-radius: 8px;
+      background: rgba(0,0,0,0.72); color: #fff; font-size: clamp(16px, 2.3vw, 28px);
+      font-weight: 700; line-height: 1.4; white-space: pre-line; text-shadow: 0 1px 4px rgba(0,0,0,0.9);
+    }
+    .ip-sub-text:empty { display: none; }
+
+    .ip-overlay {
+      position: absolute; inset: 0; z-index: 15; display: flex; flex-direction: column; justify-content: space-between;
+      background: linear-gradient(180deg, rgba(0,0,0,0.68) 0%, transparent 28%, transparent 66%, rgba(0,0,0,0.86) 100%);
+      transition: opacity 0.22s ease;
+    }
+    .player-video-wrap.controls-hidden .ip-overlay {
+      opacity: 0; pointer-events: none;
+    }
+    .ip-top-hud {
+      display: flex; align-items: center; gap: 10px;
+      padding: max(12px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) 10px max(16px, env(safe-area-inset-left));
+    }
+    .ip-fs-only { display: none; }
+    .player-sheet.is-fullscreen .ip-fs-only { display: inline-flex; align-items: center; gap: 6px; }
+    .ip-hud-title {
+      flex: 1; font-size: 14px; font-weight: 800; color: #fff; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      text-shadow: 0 1px 4px rgba(0,0,0,0.85);
+    }
+    .ip-center-controls {
+      display: flex; align-items: center; justify-content: center; gap: 28px; pointer-events: none;
+    }
+    .ip-round-btn {
+      pointer-events: auto; width: 56px; height: 56px; border-radius: 999px;
+      border: 1px solid rgba(255,255,255,0.22); background: rgba(8,12,22,0.62);
+      backdrop-filter: blur(10px); color: #fff; font-size: 16px; font-weight: 800;
+      display: flex; align-items: center; justify-content: center; cursor: pointer;
+    }
+    .ip-round-btn.big { width: 68px; height: 68px; font-size: 24px; background: rgba(0,168,225,0.88); color: #04101d; border-color: transparent; }
+    .ip-round-btn:active { transform: scale(0.92); }
+    .ip-bottom-hud {
+      padding: 8px max(16px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+      display: flex; flex-direction: column; gap: 8px;
+    }
+    .ip-seek-wrap {
+      position: relative; height: 28px; display: flex; align-items: center; cursor: pointer; touch-action: none;
+    }
+    .ip-seek-track {
+      position: relative; width: 100%; height: 6px; border-radius: 999px; background: rgba(255,255,255,0.24); overflow: visible;
+    }
+    .ip-seek-buf { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 999px; background: rgba(255,255,255,0.34); width: 0%; }
+    .ip-seek-fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 999px; background: var(--accent); width: 0%; }
+    .ip-seek-thumb {
+      position: absolute; top: 50%; width: 16px; height: 16px; border-radius: 50%; background: #fff;
+      box-shadow: 0 0 8px rgba(0,0,0,0.6); transform: translate(-50%, -50%); left: 0%;
+    }
+    .ip-ch-tick {
+      position: absolute; top: -2px; bottom: -2px; width: 3px; border-radius: 2px;
+      background: #05080f; pointer-events: none; z-index: 2;
+    }
+    .ip-ctrl-row {
+      display: flex; align-items: center; gap: 8px; flex-wrap: nowrap;
+    }
+    .ip-time { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; color: #e2e8f0; white-space: nowrap; }
+    .ip-ch-pill {
+      max-width: 240px; padding: 4px 10px; border-radius: 999px; border: 1px solid rgba(56,189,248,0.35);
+      background: rgba(14,165,233,0.18); color: #bae6fd; font-size: 12px; font-weight: 700;
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; display: none;
+    }
+    .ip-ch-pill.show { display: inline-block; }
+    .ip-icon-btn {
+      height: 36px; min-width: 36px; padding: 0 10px; border-radius: 10px;
+      border: 1px solid rgba(255,255,255,0.14); background: rgba(15,23,42,0.72);
+      color: #fff; font-size: 13px; font-weight: 700; cursor: pointer; white-space: nowrap;
+    }
+    .ip-icon-btn.active { background: rgba(0,168,225,0.28); border-color: rgba(56,189,248,0.6); color: #7dd3fc; }
+    .ip-hud-toast {
+      position: absolute; top: max(58px, calc(env(safe-area-inset-top) + 46px)); left: 50%; transform: translateX(-50%);
+      z-index: 20; padding: 6px 14px; border-radius: 999px; background: rgba(8,12,22,0.85);
+      border: 1px solid rgba(255,255,255,0.16); color: #fff; font-size: 13px; font-weight: 800;
+      pointer-events: none; opacity: 0; transition: opacity 0.18s ease;
+    }
+    .ip-hud-toast.show { opacity: 1; }
+
+    .chapter-strip {
+      display: none; gap: 8px; padding: 8px 16px; background: #090e1a; border-top: 1px solid var(--border);
+      overflow-x: auto; flex-shrink: 0;
+    }
+    .chapter-strip.show { display: flex; }
+    .ch-chip {
+      flex-shrink: 0; padding: 6px 11px; border-radius: 999px; border: 1px solid var(--border);
+      background: var(--card); color: #cbd5e1; font-size: 12px; font-weight: 700; cursor: pointer;
+    }
+    .ch-chip.active { background: rgba(0,168,225,0.22); border-color: #38bdf8; color: #e0f2fe; }
+
+    .ip-modal-backdrop {
+      position: fixed; inset: 0; z-index: 10020; background: rgba(0,0,0,0.68);
+      display: none; align-items: center; justify-content: center; padding: 20px;
+    }
+    .ip-modal-backdrop.open { display: flex; }
+    .ip-modal {
+      width: min(440px, 100%); max-height: 75vh; background: #0f172a; border: 1px solid rgba(255,255,255,0.14);
+      border-radius: 16px; overflow: hidden; display: flex; flex-direction: column;
+    }
+    .ip-modal-head {
+      padding: 14px 16px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between;
+      font-weight: 800; font-size: 14px;
+    }
+    .ip-modal-body { overflow-y: auto; padding: 8px; display: flex; flex-direction: column; gap: 4px; }
+    .ip-ch-item {
+      display: flex; align-items: center; gap: 10px; width: 100%; padding: 10px 12px; border: 0;
+      border-radius: 10px; background: transparent; color: #e2e8f0; text-align: left; cursor: pointer; font-size: 13px;
+    }
+    .ip-ch-item.active { background: rgba(0,168,225,0.22); color: #7dd3fc; font-weight: 800; }
+    .ip-ch-item .t { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: #38bdf8; font-size: 12px; flex-shrink: 0; }
+
+    .player-bar {
+      padding: 10px 16px; background: #0b111e; border-top: 1px solid var(--border);
+      display: flex; align-items: center; gap: 8px; flex-wrap: wrap; flex-shrink: 0;
+    }
+    .panel { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 18px; max-width: 680px; }
+    .field { width: 100%; height: 42px; border-radius: 10px; border: 1px solid var(--border); background: #070c16; color: #fff; padding: 0 12px; font-size: 14px; margin: 6px 0 12px; }
+    .install-tip {
+      background: rgba(0,168,225,0.12); border: 1px solid rgba(0,168,225,0.35); border-radius: 12px;
+      padding: 10px 14px; font-size: 12.5px; color: #bae6fd; margin-bottom: 14px; display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    }
+  </style>
+</head>
+<body>
+  <div class="ipad-shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-icon">▶</div>
+        <div class="brand-txt">Stream<span>Cast</span></div>
+      </div>
+      <button class="nav-btn active" data-tab="home"><span class="nav-label">ホーム</span></button>
+      <button class="nav-btn" data-tab="shorts"><span class="nav-label">ショート</span></button>
+      <button class="nav-btn" data-tab="live"><span class="nav-label">ライブ</span></button>
+      <button class="nav-btn" data-tab="series"><span class="nav-label">シリーズ</span></button>
+      <button class="nav-btn" data-tab="history"><span class="nav-label">履歴・マイリスト</span></button>
+      <button class="nav-btn" data-tab="url"><span class="nav-label">URLから動画追加</span></button>
+      <div style="flex:1"></div>
+      <button class="nav-btn" onclick="location.href='/video/remote.html'"><span class="nav-label">TVリモコン</span></button>
+      <button class="nav-btn" onclick="location.href='/video/manage.html'"><span class="nav-label">管理画面</span></button>
+    </aside>
+
+    <div class="main-col">
+      <header class="topbar">
+        <input id="q" class="search-box" type="search" placeholder="タイトル・タグ・セリフを検索...">
+        <button class="btn" id="btn-refresh">更新</button>
+        <button class="btn btn-primary" id="btn-auth">ログイン</button>
+      </header>
+      <main id="content" class="content"></main>
+    </div>
+  </div>
+
+  <!-- iPad カスタム HLS プレイヤー (完全カスタム全画面 / チャプター / 字幕 / PiP / 速度 / ウォッチパーティー対応) -->
+  <div id="player-sheet" class="player-sheet">
+    <div class="player-head">
+      <button class="btn" id="btn-close-player">← 戻る</button>
+      <div id="p-title" style="font-weight:800;font-size:15px;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">再生中</div>
+      <button class="btn" id="btn-p-fs-top">全画面</button>
+      <button class="btn" id="btn-p-pip">PiP</button>
+      <button class="btn" id="btn-p-party">同時視聴</button>
+    </div>
+    <div id="player-video-wrap" class="player-video-wrap">
+      <video id="ipad-video" playsinline webkit-playsinline x-webkit-airplay="allow"></video>
+      <div class="ip-sub-overlay"><span id="ip-sub-text" class="ip-sub-text"></span></div>
+      <div id="ip-hud-toast" class="ip-hud-toast"></div>
+      <div id="ip-overlay" class="ip-overlay">
+        <div class="ip-top-hud">
+          <button class="ip-icon-btn ip-fs-only" id="btn-fs-exit-top">← 全画面終了</button>
+          <div id="ip-hud-title" class="ip-hud-title"></div>
+          <button class="ip-icon-btn ip-fs-only" id="btn-fs-chapters" style="display:none;">チャプター</button>
+        </div>
+        <div class="ip-center-controls">
+          <button class="ip-round-btn" id="btn-ip-back" title="10秒戻す">-10</button>
+          <button class="ip-round-btn big" id="btn-ip-play" title="再生/一時停止">▶</button>
+          <button class="ip-round-btn" id="btn-ip-fwd" title="10秒進む">+10</button>
+        </div>
+        <div class="ip-bottom-hud">
+          <div id="ip-seek-wrap" class="ip-seek-wrap">
+            <div id="ip-seek-track" class="ip-seek-track">
+              <div id="ip-seek-buf" class="ip-seek-buf"></div>
+              <div id="ip-seek-fill" class="ip-seek-fill"></div>
+              <div id="ip-seek-thumb" class="ip-seek-thumb"></div>
+            </div>
+          </div>
+          <div class="ip-ctrl-row">
+            <span id="ip-time" class="ip-time">0:00 / 0:00</span>
+            <button id="ip-ch-pill" class="ip-ch-pill" type="button"></button>
+            <div style="flex:1"></div>
+            <button id="btn-ip-sub" class="ip-icon-btn" style="display:none;" type="button">字幕</button>
+            <button id="btn-ip-speed" class="ip-icon-btn" type="button">1.0x</button>
+            <button id="btn-ip-mute" class="ip-icon-btn" type="button">音声</button>
+            <button id="btn-ip-fs" class="ip-icon-btn" type="button">全画面</button>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div id="ip-chapter-strip" class="chapter-strip"></div>
+    <div class="player-bar">
+      <select id="p-speed" class="btn">
+        <option value="0.75">0.75x</option>
+        <option value="1" selected>1.0x</option>
+        <option value="1.25">1.25x</option>
+        <option value="1.5">1.5x</option>
+        <option value="2">2.0x</option>
+      </select>
+      <button class="btn" id="btn-p-chapters" style="display:none;">チャプター一覧</button>
+      <button class="btn" id="btn-p-wl">マイリスト</button>
+      <button class="btn" id="btn-p-like">高評価</button>
+      <button class="btn" id="btn-p-full-web">詳細ページで開く</button>
+    </div>
+  </div>
+
+  <!-- チャプター一覧モーダル -->
+  <div id="ip-ch-modal" class="ip-modal-backdrop">
+    <div class="ip-modal">
+      <div class="ip-modal-head">
+        <span>チャプター一覧</span>
+        <button class="btn" id="btn-ch-modal-close" style="height:30px;padding:0 10px;">閉じる</button>
+      </div>
+      <div id="ip-ch-modal-body" class="ip-modal-body"></div>
+    </div>
+  </div>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const state = {
+      home: null, tab: 'home', hls: null, curVideoId: '',
+      isFullscreen: false, chapters: [], activeChIdx: -1,
+      subtitles: [], subIdx: -1, subCues: [],
+      hideTimer: null, toastTimer: null, scrubbing: false
+    };
+
+    function fmtDur(s) {
+      s = Math.max(0, Math.floor(Number(s) || 0));
+      const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+      return h > 0 ? `${h}:${String(m).padStart(2,'0')}:${String(sec).padStart(2,'0')}` : `${m}:${String(sec).padStart(2,'0')}`;
+    }
+    function esc(s) { return String(s || '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m])); }
+    function authHeaders() {
+      const t = localStorage.getItem('token');
+      const h = { 'Content-Type': 'application/json' };
+      if (t && t !== 'cookie-session') h['Authorization'] = `Bearer ${t}`;
+      return h;
+    }
+
+    function showToast(msg) {
+      const el = $('ip-hud-toast');
+      el.textContent = msg;
+      el.classList.add('show');
+      clearTimeout(state.toastTimer);
+      state.toastTimer = setTimeout(() => el.classList.remove('show'), 1400);
+    }
+
+    function showControls(autoHide = true) {
+      $('player-video-wrap').classList.remove('controls-hidden');
+      clearTimeout(state.hideTimer);
+      const v = $('ipad-video');
+      if (autoHide && v && !v.paused && !state.scrubbing) {
+        state.hideTimer = setTimeout(() => {
+          if (!v.paused && !state.scrubbing) $('player-video-wrap').classList.add('controls-hidden');
+        }, 3500);
+      }
+    }
+
+    function setCustomFullscreen(next) {
+      state.isFullscreen = Boolean(next);
+      $('player-sheet').classList.toggle('is-fullscreen', state.isFullscreen);
+      $('btn-ip-fs').textContent = state.isFullscreen ? '縮小' : '全画面';
+      $('btn-p-fs-top').textContent = state.isFullscreen ? '縮小' : '全画面';
+      $('btn-fs-chapters').style.display = (state.isFullscreen && state.chapters.length > 0) ? 'inline-flex' : 'none';
+      showControls(true);
+    }
+
+    function parseDescChapters(desc, durSec) {
+      if (!desc) return [];
+      const out = [];
+      const seen = new Set();
+      String(desc).split(/\r?\n/).forEach((raw) => {
+        const line = raw.trim();
+        if (!line) return;
+        const m = line.match(/^(?:[-•・*]\s*)?[\[\(【]?(?:(\d{1,2}):)?(\d{1,2}):(\d{2})[\]\)】]?\s*(?:[-–—:：|｜\/]|\s+)?\s*(.*)$/);
+        if (!m) return;
+        const h = m[1] ? Number(m[1]) : 0, min = Number(m[2]), sec = Number(m[3]);
+        if (sec >= 60 || (m[1] && min >= 60)) return;
+        const start = h * 3600 + min * 60 + sec;
+        if (durSec > 0 && start >= durSec) return;
+        if (seen.has(start)) return;
+        seen.add(start);
+        const title = (m[4] || '').replace(/^[-–—:：|｜\/\s]+/, '').trim() || `チャプター ${fmtDur(start)}`;
+        out.push({ start_sec: start, title });
+      });
+      out.sort((a, b) => a.start_sec - b.start_sec);
+      return out.length >= 2 ? out : [];
+    }
+
+    function renderChaptersUI() {
+      const chs = state.chapters;
+      const strip = $('ip-chapter-strip');
+      const btnBar = $('btn-p-chapters');
+      const btnFs = $('btn-fs-chapters');
+      const track = $('ip-seek-track');
+      track.querySelectorAll('.ip-ch-tick').forEach(el => el.remove());
+
+      if (!chs.length) {
+        strip.classList.remove('show');
+        strip.innerHTML = '';
+        btnBar.style.display = 'none';
+        btnFs.style.display = 'none';
+        $('ip-ch-pill').classList.remove('show');
+        return;
+      }
+      btnBar.style.display = 'inline-block';
+      btnFs.style.display = state.isFullscreen ? 'inline-flex' : 'none';
+      strip.classList.add('show');
+      strip.innerHTML = chs.map((c, i) => `<button class="ch-chip" data-ch-idx="${i}" type="button">${esc(fmtDur(c.start_sec))} ${esc(c.title)}</button>`).join('');
+      strip.querySelectorAll('.ch-chip').forEach((btn) => {
+        btn.onclick = () => seekToChapter(Number(btn.dataset.chIdx));
+      });
+      renderChapterTicks();
+      updateActiveChapterUI();
+    }
+
+    function renderChapterTicks() {
+      const track = $('ip-seek-track');
+      track.querySelectorAll('.ip-ch-tick').forEach(el => el.remove());
+      const v = $('ipad-video');
+      const dur = v && isFinite(v.duration) && v.duration > 0 ? v.duration : 0;
+      if (!dur || !state.chapters.length) return;
+      state.chapters.forEach((c) => {
+        if (c.start_sec <= 0 || c.start_sec >= dur) return;
+        const tick = document.createElement('div');
+        tick.className = 'ip-ch-tick';
+        tick.style.left = `${(c.start_sec / dur) * 100}%`;
+        track.appendChild(tick);
+      });
+    }
+
+    function updateActiveChapterUI() {
+      const v = $('ipad-video');
+      const cur = v ? (v.currentTime || 0) : 0;
+      let idx = -1;
+      for (let i = 0; i < state.chapters.length; i++) {
+        if (cur >= state.chapters[i].start_sec - 0.3) idx = i;
+        else break;
+      }
+      if (idx === state.activeChIdx) return;
+      state.activeChIdx = idx;
+      const pill = $('ip-ch-pill');
+      if (idx >= 0) {
+        pill.textContent = `${state.chapters[idx].title} ▾`;
+        pill.classList.add('show');
+      } else {
+        pill.classList.remove('show');
+      }
+      $('ip-chapter-strip').querySelectorAll('.ch-chip').forEach((el, i) => {
+        el.classList.toggle('active', i === idx);
+      });
+    }
+
+    function seekToChapter(idx) {
+      const ch = state.chapters[idx];
+      if (!ch) return;
+      const v = $('ipad-video');
+      v.currentTime = ch.start_sec;
+      v.play().catch(() => {});
+      showToast(`${fmtDur(ch.start_sec)} ${ch.title}`);
+      updateActiveChapterUI();
+      $('ip-ch-modal').classList.remove('open');
+    }
+
+    function openChapterModal() {
+      if (!state.chapters.length) return;
+      $('ip-ch-modal-body').innerHTML = state.chapters.map((c, i) => `
+        <button class="ip-ch-item ${i === state.activeChIdx ? 'active' : ''}" data-ch-idx="${i}" type="button">
+          <span class="t">${esc(fmtDur(c.start_sec))}</span>
+          <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(c.title)}</span>
+        </button>`).join('');
+      $('ip-ch-modal-body').querySelectorAll('.ip-ch-item').forEach((btn) => {
+        btn.onclick = () => seekToChapter(Number(btn.dataset.chIdx));
+      });
+      $('ip-ch-modal').classList.add('open');
+    }
+
+    function parseVttTime(str) {
+      const p = String(str || '').trim().split(':');
+      if (p.length === 3) return Number(p[0]) * 3600 + Number(p[1]) * 60 + parseFloat(p[2]);
+      if (p.length === 2) return Number(p[0]) * 60 + parseFloat(p[1]);
+      return 0;
+    }
+    function parseVtt(text) {
+      const cues = [];
+      const blocks = String(text || '').replace(/\r/g, '').split(/\n\n+/);
+      for (const b of blocks) {
+        const lines = b.split('\n').map(l => l.trim()).filter(Boolean);
+        const timeIdx = lines.findIndex(l => l.includes('-->'));
+        if (timeIdx < 0) continue;
+        const [s, e] = lines[timeIdx].split('-->').map(x => parseVttTime(x.trim().split(/\s+/)[0]));
+        const txt = lines.slice(timeIdx + 1).join('\n').replace(/<[^>]+>/g, '').trim();
+        if (txt && e > s) cues.push({ s, e, txt });
+      }
+      return cues;
+    }
+    async function selectSubtitle(idx) {
+      state.subIdx = idx;
+      state.subCues = [];
+      $('ip-sub-text').textContent = '';
+      const btn = $('btn-ip-sub');
+      if (idx < 0 || !state.subtitles[idx]) {
+        btn.classList.remove('active');
+        btn.textContent = '字幕OFF';
+        return;
+      }
+      const sub = state.subtitles[idx];
+      btn.classList.add('active');
+      btn.textContent = `字幕:${sub.label || sub.lang || 'ON'}`;
+      try {
+        const r = await fetch(sub.url, { credentials: 'include' });
+        if (r.ok) state.subCues = parseVtt(await r.text());
+      } catch (e) {}
+    }
+
+    function cardHtml(v) {
+      const thumb = v.thumbnailUrl || `/video/stream/${encodeURIComponent(v.id)}/${v.thumbnail || 'thumbnail.jpg'}`;
+      const progRatio = Number(v.progressRatio || 0);
+      const watched = Boolean(v.watched || (v.duration > 0 && progRatio >= 0.9));
+      const rem = v.duration > 0 && v.progressSec > 0 ? fmtDur(Math.max(0, v.duration - v.progressSec)) : '';
+      const stateBadge = watched ? `<span class="state-badge watched">✓ 視聴済み</span>`
+        : (progRatio > 0.02 ? `<span class="state-badge">残り ${rem}</span>` : '');
+      const progBar = (watched || progRatio > 0.02)
+        ? `<div class="prog"><div style="width:${watched ? 100 : Math.min(99, Math.round(progRatio * 100))}%"></div></div>` : '';
+      return `
+        <div class="card" data-vid="${esc(v.id)}" data-title="${esc(v.title)}" data-series="${v.isSeries ? '1' : '0'}">
+          <div class="thumb-wrap">
+            <img src="${esc(thumb)}" loading="lazy" alt="">
+            ${stateBadge}
+            <span class="badge">${v.isSeries ? `全${v.videoCount || 0}話` : fmtDur(v.duration)}</span>
+            ${progBar}
+          </div>
+          <div class="card-body">
+            <div class="card-title">${esc(v.title)}</div>
+            <div class="card-meta">${esc(v.uploaderName || 'StreamCast')}</div>
+          </div>
+        </div>`;
+    }
+
+    function bindCards() {
+      document.querySelectorAll('.card[data-vid]').forEach((el) => {
+        el.onclick = () => {
+          if (el.dataset.series === '1') location.href = `/video/playlist.html?id=${encodeURIComponent(el.dataset.vid)}`;
+          else openPlayer(el.dataset.vid, el.dataset.title);
+        };
+      });
+    }
+
+    async function loadHome() {
+      const [bootRes, homeRes] = await Promise.all([
+        fetch('/video/api/app/bootstrap', { credentials: 'include', headers: authHeaders() }),
+        fetch('/video/api/app/tv/home', { credentials: 'include', headers: authHeaders() })
+      ]);
+      const boot = bootRes.ok ? await bootRes.json() : {};
+      state.home = homeRes.ok ? await homeRes.json() : {};
+      $('btn-auth').textContent = boot.authenticated && boot.user ? (boot.user.display_name || boot.user.username) : 'ログイン';
+      $('btn-auth').onclick = () => location.href = (boot.authenticated && boot.user && boot.user.id)
+        ? `/video/channel.html?id=${encodeURIComponent(boot.user.id)}`
+        : '/video/login.html?redirect=/video/ipad.html';
+      renderTab(state.tab);
+    }
+
+    function renderTab(tab) {
+      state.tab = tab;
+      document.querySelectorAll('.nav-btn[data-tab]').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
+      const h = state.home || {};
+      const isStandalone = window.navigator.standalone === true || window.matchMedia('(display-mode: standalone)').matches;
+      const tip = !isStandalone
+        ? `<div class="install-tip"><span>iPadの共有ボタン →「ホーム画面に追加」で完全フルスクリーンアプリとして起動できます。</span><button class="btn" onclick="this.parentElement.remove()">閉じる</button></div>`
+        : '';
+
+      if (tab === 'url') {
+        $('content').innerHTML = `${tip}
+          <div class="panel">
+            <h2 style="margin:0 0 12px;">Web動画・プレイリストをURLから追加</h2>
+            <label style="font-size:12px;color:var(--dim);">動画 / プレイリスト URL (YouTube / TVer / ABEMA / Web動画)</label>
+            <input id="ip-url" class="field" type="url" placeholder="https://www.youtube.com/watch?v=...">
+            <label style="display:flex;align-items:center;gap:8px;font-size:13px;margin-bottom:12px;"><input type="checkbox" id="ip-batch"> プレイリスト・チャンネルを一括取得する</label>
+            <label style="font-size:12px;color:var(--dim);">タイトル / シリーズ名（空欄なら自動取得）</label>
+            <input id="ip-title" class="field" type="text" placeholder="任意">
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+              <select id="ip-q" class="field"><option value="1080">1080p (推奨)</option><option value="2160">最高画質</option><option value="720">720p</option><option value="480">480p</option></select>
+              <select id="ip-vis" class="field"><option value="public">公開</option><option value="unlisted">限定公開</option><option value="private">非公開</option></select>
+            </div>
+            <div id="ip-url-msg" style="font-size:13px;color:#38bdf8;min-height:20px;margin-bottom:10px;"></div>
+            <button id="ip-url-go" class="btn btn-primary" style="width:100%;height:44px;">URLから取り込み開始</button>
+          </div>`;
+        $('ip-url-go').onclick = async () => {
+          const url = $('ip-url').value.trim();
+          if (!/^https?:\/\//i.test(url)) { $('ip-url-msg').textContent = '有効なURLを入力してください'; return; }
+          const batch = $('ip-batch').checked;
+          const title = $('ip-title').value.trim();
+          $('ip-url-go').disabled = true;
+          $('ip-url-msg').textContent = 'サーバーへ送信中...';
+          const r = await fetch(batch ? '/video/api/yt-download-batch' : '/video/api/yt-download', {
+            method: 'POST', credentials: 'include', headers: authHeaders(),
+            body: JSON.stringify({ url, quality: $('ip-q').value, visibility: $('ip-vis').value, title, playlist_title: title, batch, download_mode: batch ? 'batch' : 'single' })
+          });
+          const d = await r.json().catch(() => ({}));
+          $('ip-url-go').disabled = false;
+          $('ip-url-msg').textContent = r.ok ? (d.message || '取り込みを開始しました！') : (d.error || '失敗しました');
+        };
+        return;
+      }
+
+      if (tab === 'shorts') { location.href = '/video/shorts.html'; return; }
+      if (tab === 'live') { location.href = '/video/live.html'; return; }
+
+      const sections = [];
+      if (tab === 'home') {
+        if ((h.continueWatching || []).length) sections.push({ title: '続けて観る', items: h.continueWatching });
+        if ((h.featured || []).length) sections.push({ title: '注目タイトル', items: h.featured });
+        if ((h.recent || []).length) sections.push({ title: '新着動画', items: h.recent });
+        (h.categoryRows || []).forEach(c => { if ((c.items || []).length) sections.push({ title: c.name, items: c.items }); });
+      } else if (tab === 'series') {
+        sections.push({ title: 'シリーズ・プレイリスト', items: (h.series || []).map(s => ({ ...s, isSeries: true })) });
+      } else if (tab === 'history') {
+        if ((h.continueWatching || []).length) sections.push({ title: '続けて観る', items: h.continueWatching });
+        if ((h.watchHistory || []).length) sections.push({ title: '視聴履歴', items: h.watchHistory });
+        if ((h.watchlist || []).length) sections.push({ title: 'マイリスト', items: h.watchlist });
+      }
+      $('content').innerHTML = tip + (sections.length
+        ? sections.map(s => `<h2 class="sec-title">${esc(s.title)}</h2><div class="grid">${s.items.map(cardHtml).join('')}</div>`).join('')
+        : '<p style="color:var(--dim);">表示できる動画がありません</p>');
+      bindCards();
+    }
+
+    async function openPlayer(vid, title) {
+      state.curVideoId = vid;
+      state.chapters = [];
+      state.activeChIdx = -1;
+      state.subtitles = [];
+      state.subCues = [];
+      state.subIdx = -1;
+      $('ip-sub-text').textContent = '';
+      $('p-title').textContent = title || '再生中';
+      $('ip-hud-title').textContent = title || '再生中';
+      setCustomFullscreen(false);
+      $('player-sheet').classList.add('open');
+      showControls(true);
+
+      const v = $('ipad-video');
+      if (state.hls) { state.hls.destroy(); state.hls = null; }
+      const r = await fetch(`/video/api/app/videos/${encodeURIComponent(vid)}/playback-bundle`, {
+        method: 'POST', credentials: 'include', headers: authHeaders(), body: JSON.stringify({})
+      });
+      if (!r.ok) { alert('動画を読み込めませんでした'); return; }
+      const b = await r.json();
+      const apiCh = Array.isArray(b.chapters) ? b.chapters.map(c => ({ start_sec: Number(c.start_sec || 0), title: c.title || '' })) : [];
+      const descCh = parseDescChapters(b.video && b.video.description, b.video && b.video.duration);
+      const merged = apiCh.length ? apiCh : descCh;
+      state.chapters = merged;
+      renderChaptersUI();
+
+      state.subtitles = Array.isArray(b.subtitles) ? b.subtitles : [];
+      $('btn-ip-sub').style.display = state.subtitles.length ? 'inline-block' : 'none';
+      if (state.subtitles.length) {
+        const jaIdx = state.subtitles.findIndex(s => /^ja/i.test(s.lang || ''));
+        selectSubtitle(jaIdx >= 0 ? jaIdx : -1);
+      }
+
+      const src = b.playback && b.playback.hlsMasterUrl;
+      if (v.canPlayType('application/vnd.apple.mpegurl')) {
+        v.src = src;
+      } else if (window.Hls && Hls.isSupported()) {
+        state.hls = new Hls({ xhrSetup: (xhr) => { xhr.withCredentials = true; } });
+        state.hls.loadSource(src);
+        state.hls.attachMedia(v);
+      }
+      if (b.resumePositionSec > 3) v.addEventListener('loadedmetadata', () => { v.currentTime = b.resumePositionSec; }, { once: true });
+      v.play().catch(() => {});
+    }
+
+    const vidEl = $('ipad-video');
+    function syncPlayBtn() {
+      $('btn-ip-play').textContent = vidEl.paused ? '▶' : '❚❚';
+    }
+    vidEl.addEventListener('play', () => { syncPlayBtn(); showControls(true); });
+    vidEl.addEventListener('pause', () => { syncPlayBtn(); showControls(false); });
+    vidEl.addEventListener('loadedmetadata', () => {
+      renderChapterTicks();
+      $('ip-time').textContent = `${fmtDur(vidEl.currentTime)} / ${fmtDur(vidEl.duration)}`;
+    });
+    vidEl.addEventListener('timeupdate', () => {
+      const dur = isFinite(vidEl.duration) && vidEl.duration > 0 ? vidEl.duration : 0;
+      const cur = vidEl.currentTime || 0;
+      if (!state.scrubbing && dur > 0) {
+        const pct = Math.max(0, Math.min(100, (cur / dur) * 100));
+        $('ip-seek-fill').style.width = `${pct}%`;
+        $('ip-seek-thumb').style.left = `${pct}%`;
+      }
+      if (dur > 0 && vidEl.buffered && vidEl.buffered.length > 0) {
+        const bufEnd = vidEl.buffered.end(vidEl.buffered.length - 1);
+        $('ip-seek-buf').style.width = `${Math.min(100, (bufEnd / dur) * 100)}%`;
+      }
+      $('ip-time').textContent = `${fmtDur(cur)} / ${fmtDur(dur)}`;
+      updateActiveChapterUI();
+      if (state.subCues.length) {
+        const active = state.subCues.filter(c => cur >= c.s && cur <= c.e).map(c => c.txt).join('\n');
+        if ($('ip-sub-text').textContent !== active) $('ip-sub-text').textContent = active;
+      }
+    });
+
+    // オーバーレイ表示切替（ビデオ領域タップ）
+    $('player-video-wrap').addEventListener('click', (e) => {
+      if (e.target.closest('button, .ip-seek-wrap, .ip-bottom-hud, .ip-top-hud')) return;
+      const wrap = $('player-video-wrap');
+      if (wrap.classList.contains('controls-hidden')) showControls(true);
+      else wrap.classList.add('controls-hidden');
+    });
+
+    // カスタムシークバー操作（ポインター/タッチ対応）
+    function seekFromClientX(clientX) {
+      const rect = $('ip-seek-track').getBoundingClientRect();
+      const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
+      const dur = isFinite(vidEl.duration) && vidEl.duration > 0 ? vidEl.duration : 0;
+      $('ip-seek-fill').style.width = `${ratio * 100}%`;
+      $('ip-seek-thumb').style.left = `${ratio * 100}%`;
+      if (dur > 0) vidEl.currentTime = ratio * dur;
+    }
+    const seekWrap = $('ip-seek-wrap');
+    seekWrap.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+      state.scrubbing = true;
+      seekWrap.setPointerCapture(e.pointerId);
+      seekFromClientX(e.clientX);
+      showControls(false);
+    });
+    seekWrap.addEventListener('pointermove', (e) => {
+      if (!state.scrubbing) return;
+      seekFromClientX(e.clientX);
+    });
+    const endScrub = () => {
+      if (!state.scrubbing) return;
+      state.scrubbing = false;
+      showControls(true);
+    };
+    seekWrap.addEventListener('pointerup', endScrub);
+    seekWrap.addEventListener('pointercancel', endScrub);
+
+    $('btn-ip-play').onclick = (e) => { e.stopPropagation(); if (vidEl.paused) vidEl.play().catch(() => {}); else vidEl.pause(); };
+    $('btn-ip-back').onclick = (e) => { e.stopPropagation(); vidEl.currentTime = Math.max(0, (vidEl.currentTime || 0) - 10); showToast('-10秒'); showControls(true); };
+    $('btn-ip-fwd').onclick = (e) => { e.stopPropagation(); vidEl.currentTime = Math.min(vidEl.duration || 1e9, (vidEl.currentTime || 0) + 10); showToast('+10秒'); showControls(true); };
+    $('btn-ip-mute').onclick = (e) => { e.stopPropagation(); vidEl.muted = !vidEl.muted; $('btn-ip-mute').textContent = vidEl.muted ? '消音中' : '音声'; showControls(true); };
+    $('btn-ip-fs').onclick = (e) => { e.stopPropagation(); setCustomFullscreen(!state.isFullscreen); };
+    $('btn-p-fs-top').onclick = () => setCustomFullscreen(!state.isFullscreen);
+    $('btn-fs-exit-top').onclick = (e) => { e.stopPropagation(); setCustomFullscreen(false); };
+    $('ip-ch-pill').onclick = (e) => { e.stopPropagation(); openChapterModal(); };
+    $('btn-p-chapters').onclick = openChapterModal;
+    $('btn-fs-chapters').onclick = (e) => { e.stopPropagation(); openChapterModal(); };
+    $('btn-ch-modal-close').onclick = () => $('ip-ch-modal').classList.remove('open');
+    $('ip-ch-modal').onclick = (e) => { if (e.target === $('ip-ch-modal')) $('ip-ch-modal').classList.remove('open'); };
+
+    const speeds = [0.75, 1, 1.25, 1.5, 2];
+    $('btn-ip-speed').onclick = (e) => {
+      e.stopPropagation();
+      const cur = Number(vidEl.playbackRate || 1);
+      const next = speeds[(speeds.indexOf(cur) + 1) % speeds.length];
+      vidEl.playbackRate = next;
+      $('p-speed').value = String(next);
+      $('btn-ip-speed').textContent = `${next.toFixed(next % 1 === 0 ? 1 : 2)}x`;
+      showToast(`再生速度 ${next}x`);
+      showControls(true);
+    };
+    $('btn-ip-sub').onclick = (e) => {
+      e.stopPropagation();
+      if (!state.subtitles.length) return;
+      const next = state.subIdx + 1 >= state.subtitles.length ? -1 : state.subIdx + 1;
+      selectSubtitle(next);
+      showToast(next < 0 ? '字幕 OFF' : `字幕: ${state.subtitles[next].label || state.subtitles[next].lang}`);
+      showControls(true);
+    };
+
+    $('btn-close-player').onclick = () => {
+      setCustomFullscreen(false);
+      vidEl.pause(); vidEl.removeAttribute('src'); vidEl.load();
+      if (state.hls) { state.hls.destroy(); state.hls = null; }
+      $('player-sheet').classList.remove('open');
+    };
+    $('p-speed').onchange = () => {
+      const next = Number($('p-speed').value || 1);
+      vidEl.playbackRate = next;
+      $('btn-ip-speed').textContent = `${next.toFixed(next % 1 === 0 ? 1 : 2)}x`;
+    };
+    $('btn-p-pip').onclick = () => {
+      if (vidEl.webkitSetPresentationMode) vidEl.webkitSetPresentationMode('picture-in-picture');
+      else if (document.pictureInPictureEnabled) vidEl.requestPictureInPicture().catch(() => {});
+    };
+    $('btn-p-party').onclick = async () => {
+      if (!state.curVideoId) return;
+      const r = await fetch('/video/api/watch-party', { method: 'POST', credentials: 'include', headers: authHeaders(), body: JSON.stringify({ videoId: state.curVideoId }) });
+      const d = await r.json().catch(() => ({}));
+      if (r.ok && d.url) location.href = d.url;
+    };
+    $('btn-p-wl').onclick = () => fetch(`/video/api/watchlist/${encodeURIComponent(state.curVideoId)}`, { method: 'POST', credentials: 'include', headers: authHeaders() }).then(() => showToast('マイリストを更新しました'));
+    $('btn-p-like').onclick = () => fetch(`/video/api/videos/${encodeURIComponent(state.curVideoId)}/rate`, { method: 'POST', credentials: 'include', headers: authHeaders(), body: JSON.stringify({ type: 'like' }) }).then(() => showToast('高評価しました'));
+    $('btn-p-full-web').onclick = () => { if (state.curVideoId) location.href = `/video/watch.html?id=${encodeURIComponent(state.curVideoId)}`; };
+    $('btn-refresh').onclick = loadHome;
+    $('q').addEventListener('keydown', async (e) => {
+      if (e.key !== 'Enter') return;
+      const q = $('q').value.trim(); if (!q) return;
+      const r = await fetch(`/video/api/search?type=video&q=${encodeURIComponent(q)}`, { credentials: 'include', headers: authHeaders() });
+      const d = r.ok ? await r.json() : {};
+      const items = d.videos || d.items || [];
+      $('content').innerHTML = `<h2 class="sec-title">「${esc(q)}」の検索結果 (${items.length}件)</h2><div class="grid">${items.map(cardHtml).join('')}</div>`;
+      bindCards();
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && state.isFullscreen) { e.preventDefault(); setCustomFullscreen(false); }
+    });
+    document.querySelectorAll('.nav-btn[data-tab]').forEach(b => { b.onclick = () => renderTab(b.dataset.tab); });
+    loadHome();
+  </script>
+</body>
+</html>

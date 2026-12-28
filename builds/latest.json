@@ -1,0 +1,22 @@
+{
+  "updatedAt": "2026-12-29T00:47:00+09:00",
+  "notes": "StreamCast Android v2.0.5 / Windows v2.0.3 アップデート\n・Android ExoPlayer の ERROR_CODE_IO_BAD_HTTP_STATUS を根本修正（アプリ内シーク/画質切替時の誤403解消、オンデマンド配信向け 90 秒ストリームタイムアウト、HTTP エラー時のストリームセッション自動再取得＆シームレス復帰）\n・Android タブレット再生画面の動画を固定表示からページスクロール連動へ変更（TextureView 採用で角丸のまま滑らかにスクロール、全画面/PiP時は自動固定切替）\n・Windows アプリ再生画面のおすすめ動画サイドバー横幅を拡張（clamp(380px, 29vw, 460px)・大きめサムネイル）\n・Web 高速化（HTML/JS/CSS/SVG/JSON の Brotli/Gzip メモリキャッシュ圧縮配信、レンダリング阻害 Google Fonts @import の非同期化、静的キャッシュ最適化）\n・未使用の外部無料演算ワーカー機能を完全削除",
+  "android": {
+    "versionCode": 33,
+    "versionName": "2.0.5",
+    "file": "StreamCast-Android-2.0.5.apk",
+    "filename": "StreamCast-Android-2.0.5.apk"
+  },
+  "windows": {
+    "version": "2.0.3",
+    "file": "StreamCast-Setup-2.0.3-x64.exe",
+    "filename": "StreamCast-Setup-2.0.3-x64.exe",
+    "portableFile": "StreamCast-Portable-2.0.3-x64.exe",
+    "portableFilename": "StreamCast-Portable-2.0.3-x64.exe"
+  },
+  "ipad": {
+    "version": "1.0.2",
+    "webAppUrl": "/video/ipad.html",
+    "xcodeProjectFile": "StreamCast-iPad-Xcode-1.0.0.zip"
+  }
+}

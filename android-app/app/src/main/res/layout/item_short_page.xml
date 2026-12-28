@@ -1,0 +1,192 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#000000">
+
+    <ImageView
+        android:id="@+id/iv_short_poster"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:scaleType="centerCrop"
+        android:contentDescription="ショートサムネイル" />
+
+    <androidx.media3.ui.PlayerView
+        android:id="@+id/short_player_view"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        app:use_controller="false"
+        app:resize_mode="fit" />
+
+    <!-- タップ=一時停止/再生・長押し=2倍速 ジェスチャー層 -->
+    <View
+        android:id="@+id/short_touch_layer"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
+
+    <!-- 2倍速インジケーター -->
+    <TextView
+        android:id="@+id/tv_short_speed_pill"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|center_horizontal"
+        android:layout_marginTop="28dp"
+        android:paddingStart="12dp"
+        android:paddingEnd="12dp"
+        android:paddingTop="4dp"
+        android:paddingBottom="4dp"
+        android:background="@drawable/bg_badge_dark"
+        android:text="2.0x 再生中"
+        android:textColor="@color/sc_accent"
+        android:textSize="12sp"
+        android:textStyle="bold"
+        android:visibility="gone" />
+
+    <!-- 中央一時停止アイコン -->
+    <ImageView
+        android:id="@+id/iv_short_paused"
+        android:layout_width="56dp"
+        android:layout_height="56dp"
+        android:layout_gravity="center"
+        android:padding="12dp"
+        android:background="@drawable/bg_circle_btn"
+        android:src="@drawable/ic_play"
+        app:tint="#FFFFFF"
+        android:visibility="gone"
+        android:contentDescription="一時停止中" />
+
+    <!-- 右側縦アクションバー -->
+    <LinearLayout
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|end"
+        android:layout_marginEnd="10dp"
+        android:layout_marginBottom="92dp"
+        android:gravity="center_horizontal"
+        android:orientation="vertical">
+
+        <ImageButton
+            android:id="@+id/btn_short_comment"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
+            android:background="@drawable/bg_circle_btn"
+            android:src="@drawable/ic_comment"
+            app:tint="#FFFFFF"
+            android:contentDescription="コメント" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:layout_marginBottom="10dp"
+            android:text="コメント"
+            android:textColor="#E2E8F0"
+            android:textSize="10sp" />
+
+        <ImageButton
+            android:id="@+id/btn_short_audio"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
+            android:background="@drawable/bg_circle_btn"
+            android:src="@drawable/ic_headphones"
+            app:tint="@color/sc_accent"
+            android:contentDescription="音声BG" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:layout_marginBottom="10dp"
+            android:text="音声BG"
+            android:textColor="#E2E8F0"
+            android:textSize="10sp" />
+
+        <ImageButton
+            android:id="@+id/btn_short_offline"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
+            android:background="@drawable/bg_circle_btn"
+            android:src="@drawable/ic_offline"
+            app:tint="#FFFFFF"
+            android:contentDescription="保存" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:layout_marginBottom="10dp"
+            android:text="保存"
+            android:textColor="#E2E8F0"
+            android:textSize="10sp" />
+
+        <ImageButton
+            android:id="@+id/btn_short_open_watch"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
+            android:background="@drawable/bg_circle_btn"
+            android:src="@drawable/ic_fullscreen"
+            app:tint="#FFFFFF"
+            android:contentDescription="詳細再生" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:text="横画面"
+            android:textColor="#E2E8F0"
+            android:textSize="10sp" />
+    </LinearLayout>
+
+    <!-- 下部タイトル + 時間 + スムーズシークバー -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom"
+        android:orientation="vertical"
+        android:paddingStart="14dp"
+        android:paddingEnd="14dp"
+        android:paddingTop="18dp"
+        android:paddingBottom="10dp"
+        android:background="@drawable/bg_hero_scrim">
+
+        <TextView
+            android:id="@+id/tv_short_uploader"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginEnd="60dp"
+            android:textColor="@color/sc_accent"
+            android:textSize="12sp"
+            android:textStyle="bold"
+            android:maxLines="1"
+            android:ellipsize="end" />
+
+        <TextView
+            android:id="@+id/tv_short_title"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="3dp"
+            android:textColor="#FFFFFF"
+            android:textSize="14sp"
+            android:textStyle="bold"
+            android:maxLines="2"
+            android:ellipsize="end" />
+
+        <TextView
+            android:id="@+id/tv_short_time"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:text="0:00 / 0:00"
+            android:textColor="#CBD5E1"
+            android:textSize="11sp" />
+
+        <SeekBar
+            android:id="@+id/sb_short_seek"
+            android:layout_width="match_parent"
+            android:layout_height="22dp"
+            android:max="1000"
+            android:progressTint="@color/sc_accent"
+            android:thumbTint="@color/sc_accent" />
+    </LinearLayout>
+</FrameLayout>

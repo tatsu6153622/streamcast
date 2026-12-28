@@ -1,0 +1,12 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "com.streamcast.app",
+      "sha256_cert_fingerprints": [
+        "5B:ED:8C:7A:5F:C8:53:E8:00:C3:1C:CB:6D:00:1F:D8:FD:FF:5C:14:87:EC:A2:16:E2:4A:01:AF:81:D3:A6:79"
+      ]
+    }
+  }
+]

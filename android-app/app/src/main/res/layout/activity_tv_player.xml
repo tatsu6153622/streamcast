@@ -1,0 +1,438 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/tv_player_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#000000"
+    android:keepScreenOn="true">
+
+    <!-- 100% オリジナル TV シネマプレイヤー (デフォルトコントローラー廃止) -->
+    <androidx.media3.ui.PlayerView
+        android:id="@+id/tv_player_view"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        app:use_controller="false"
+        app:show_buffering="when_playing"
+        app:resize_mode="fit" />
+
+    <!-- フレーム同期カスタム字幕オーバーレイ (Web版完全同等・アカウント自動同期) -->
+    <TextView
+        android:id="@+id/tv_custom_subtitle"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|center_horizontal"
+        android:layout_marginStart="40dp"
+        android:layout_marginEnd="40dp"
+        android:layout_marginBottom="40dp"
+        android:gravity="center"
+        android:textColor="#FFFFFF"
+        android:textSize="22sp"
+        android:visibility="gone" />
+
+    <!-- 統計情報 (Stats for Nerds) -->
+    <TextView
+        android:id="@+id/tv_stats_overlay"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|start"
+        android:layout_margin="20dp"
+        android:padding="10dp"
+        android:background="#CC070B13"
+        android:textColor="#E2E8F0"
+        android:textSize="11sp"
+        android:fontFamily="monospace"
+        android:visibility="gone" />
+
+    <!-- 上部 中央フィードバックHUD (シーク・音量・速度・声くっきり・字幕切替) -->
+    <TextView
+        android:id="@+id/tv_hud_toast"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|center_horizontal"
+        android:layout_marginTop="24dp"
+        android:paddingStart="18dp"
+        android:paddingEnd="18dp"
+        android:paddingTop="8dp"
+        android:paddingBottom="8dp"
+        android:background="@drawable/bg_pill"
+        android:textColor="#38BDF8"
+        android:textSize="15sp"
+        android:textStyle="bold"
+        android:visibility="gone" />
+
+    <!-- ショートモード時の操作ヒント -->
+    <TextView
+        android:id="@+id/tv_shorts_hint"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|end"
+        android:layout_marginTop="20dp"
+        android:layout_marginEnd="24dp"
+        android:paddingStart="12dp"
+        android:paddingEnd="12dp"
+        android:paddingTop="5dp"
+        android:paddingBottom="5dp"
+        android:background="@drawable/bg_pill"
+        android:text="▲▼ 前後のショート · 決定でメニュー"
+        android:textColor="#7DD3FC"
+        android:textSize="11sp"
+        android:textStyle="bold"
+        android:visibility="gone" />
+
+    <!-- OP/ED スキップフローティングボタン -->
+    <TextView
+        android:id="@+id/btn_tv_skip_op"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|end"
+        android:layout_marginEnd="32dp"
+        android:layout_marginBottom="168dp"
+        android:paddingStart="18dp"
+        android:paddingEnd="18dp"
+        android:paddingTop="9dp"
+        android:paddingBottom="9dp"
+        android:background="@drawable/bg_play_pill"
+        android:text="OPをスキップ ▶▶"
+        android:textColor="#050A14"
+        android:textSize="13sp"
+        android:textStyle="bold"
+        android:visibility="gone" />
+
+    <!-- オリジナル TV シネマHUD (上/下/左/右キーで表示・シークバー＆サムネイルプレビュー対応) -->
+    <FrameLayout
+        android:id="@+id/tv_custom_hud"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone">
+
+        <!-- 上部 グラデーションヘッダー -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_gravity="top"
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:paddingStart="28dp"
+            android:paddingEnd="28dp"
+            android:paddingTop="20dp"
+            android:paddingBottom="22dp"
+            android:background="#B005080F">
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:orientation="vertical">
+
+                <TextView
+                    android:id="@+id/tv_hud_title"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="再生中"
+                    android:textColor="#FFFFFF"
+                    android:textSize="19sp"
+                    android:textStyle="bold"
+                    android:maxLines="1"
+                    android:ellipsize="end" />
+
+                <TextView
+                    android:id="@+id/tv_hud_sub"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:textColor="#94A3B8"
+                    android:textSize="12sp"
+                    android:maxLines="1"
+                    android:ellipsize="end" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/tv_hud_badges"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:paddingTop="5dp"
+                android:paddingBottom="5dp"
+                android:background="@drawable/bg_pill"
+                android:text="自動 · 1.0x"
+                android:textColor="#7DD3FC"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <!-- 下部 シークプレビューカード + インタラクティブシークバー + D-pad操作ドック -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_gravity="bottom"
+            android:orientation="vertical"
+            android:clipChildren="false"
+            android:clipToPadding="false"
+            android:paddingStart="28dp"
+            android:paddingEnd="28dp"
+            android:paddingTop="14dp"
+            android:paddingBottom="18dp"
+            android:background="#D405080F">
+
+            <!-- シーク位置に追従するサムネイルプレビューカード (sprite.jpg / thumb_%d.jpg) -->
+            <FrameLayout
+                android:id="@+id/tv_seek_preview_lane"
+                android:layout_width="match_parent"
+                android:layout_height="136dp"
+                android:layout_marginBottom="4dp"
+                android:clipChildren="false"
+                android:visibility="gone">
+
+                <LinearLayout
+                    android:id="@+id/tv_seek_preview_card"
+                    android:layout_width="208dp"
+                    android:layout_height="wrap_content"
+                    android:layout_gravity="bottom|start"
+                    android:orientation="vertical"
+                    android:padding="3dp"
+                    android:elevation="12dp"
+                    android:background="@drawable/bg_seek_preview_card">
+
+                    <FrameLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="112dp"
+                        android:background="#04070D">
+
+                        <ImageView
+                            android:id="@+id/iv_seek_preview"
+                            android:layout_width="match_parent"
+                            android:layout_height="match_parent"
+                            android:scaleType="centerCrop"
+                            android:contentDescription="シークプレビュー" />
+
+                        <TextView
+                            android:id="@+id/tv_seek_preview_delta"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_gravity="top|end"
+                            android:layout_margin="5dp"
+                            android:paddingStart="6dp"
+                            android:paddingEnd="6dp"
+                            android:paddingTop="1.5dp"
+                            android:paddingBottom="1.5dp"
+                            android:background="@drawable/bg_badge_dark"
+                            android:textColor="#38BDF8"
+                            android:textSize="10sp"
+                            android:textStyle="bold"
+                            android:fontFamily="monospace" />
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_gravity="bottom"
+                            android:background="#B805080F"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal"
+                            android:paddingStart="7dp"
+                            android:paddingEnd="7dp"
+                            android:paddingTop="3dp"
+                            android:paddingBottom="3dp">
+
+                            <TextView
+                                android:id="@+id/tv_seek_preview_time"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="0:00"
+                                android:textColor="#FFFFFF"
+                                android:textSize="12sp"
+                                android:textStyle="bold"
+                                android:fontFamily="monospace" />
+
+                            <TextView
+                                android:id="@+id/tv_seek_preview_chapter"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:layout_marginStart="6dp"
+                                android:textColor="#7DD3FC"
+                                android:textSize="10sp"
+                                android:textStyle="bold"
+                                android:maxLines="1"
+                                android:ellipsize="end" />
+                        </LinearLayout>
+                    </FrameLayout>
+                </LinearLayout>
+            </FrameLayout>
+
+            <!-- 時刻・チャプター・操作ガイド行 -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/tv_hud_time"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="0:00 / 0:00"
+                    android:textColor="#FFFFFF"
+                    android:textSize="13sp"
+                    android:textStyle="bold"
+                    android:fontFamily="monospace" />
+
+                <TextView
+                    android:id="@+id/tv_hud_chapter"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:layout_marginStart="14dp"
+                    android:textColor="#38BDF8"
+                    android:textSize="12.5sp"
+                    android:textStyle="bold"
+                    android:maxLines="1"
+                    android:ellipsize="end" />
+
+                <TextView
+                    android:id="@+id/tv_hud_guide"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="◀▶ シーク（画像プレビュー） · 決定でジャンプ · ▼ 操作メニュー"
+                    android:textColor="#94A3B8"
+                    android:textSize="11sp" />
+            </LinearLayout>
+
+            <!-- インタラクティブ・シークバー行 (フォーカス時にシアンハイライト枠表示) -->
+            <FrameLayout
+                android:id="@+id/tv_seek_focus_wrap"
+                android:layout_width="match_parent"
+                android:layout_height="34dp"
+                android:layout_marginTop="4dp"
+                android:layout_marginBottom="10dp"
+                android:paddingStart="6dp"
+                android:paddingEnd="6dp"
+                android:background="@drawable/tv_seek_bar_focus_bg">
+
+                <SeekBar
+                    android:id="@+id/sb_tv_seek"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_gravity="center_vertical"
+                    android:max="1000"
+                    android:focusable="false"
+                    android:focusableInTouchMode="false"
+                    android:progressTint="#00A8E1"
+                    android:secondaryProgressTint="#66FFFFFF"
+                    android:progressBackgroundTint="#44FFFFFF"
+                    android:thumb="@drawable/tv_seek_thumb"
+                    android:splitTrack="false" />
+            </FrameLayout>
+
+            <!-- 横並び操作ドック (全Web機能へリモコン1発アクセス) -->
+            <HorizontalScrollView
+                android:id="@+id/hsv_tv_dock"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:scrollbars="none">
+
+                <LinearLayout
+                    android:id="@+id/tv_dock_row"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal"
+                    android:paddingTop="3dp"
+                    android:paddingBottom="3dp">
+
+                    <TextView android:id="@+id/dock_play" style="@style/Widget.AppCompat.TextView" android:layout_width="wrap_content" android:layout_height="36dp" android:layout_marginEnd="8dp" android:paddingStart="16dp" android:paddingEnd="16dp" android:gravity="center" android:background="@drawable/tv_player_btn_bg" android:text="一時停止" android:textColor="#FFFFFF" android:textSize="12sp" android:textStyle="bold" />
+                    <TextView android:id="@+id/dock_party" android:layout_width="wrap_content" android:layout_height="36dp" android:layout_marginEnd="8dp" android:paddingStart="14dp" android:paddingEnd="14dp" android:gravity="center" android:background="@drawable/tv_player_btn_bg" android:text="同時視聴(QR)" android:textColor="#FFFFFF" android:textSize="12sp" android:textStyle="bold" />
+                    <TextView android:id="@+id/dock_subtitle" android:layout_width="wrap_content" android:layout_height="36dp" android:layout_marginEnd="8dp" android:paddingStart="14dp" android:paddingEnd="14dp" android:gravity="center" android:background="@drawable/tv_player_btn_bg" android:text="字幕・翻訳" android:textColor="#FFFFFF" android:textSize="12sp" android:textStyle="bold" />
+                    <TextView android:id="@+id/dock_chapters" android:layout_width="wrap_content" android:layout_height="36dp" android:layout_marginEnd="8dp" android:paddingStart="14dp" android:paddingEnd="14dp" android:gravity="center" android:background="@drawable/tv_player_btn_bg" android:text="チャプター" android:textColor="#FFFFFF" android:textSize="12sp" android:textStyle="bold" />
+                    <TextView android:id="@+id/dock_quality" android:layout_width="wrap_content" android:layout_height="36dp" android:layout_marginEnd="8dp" android:paddingStart="14dp" android:paddingEnd="14dp" android:gravity="center" android:background="@drawable/tv_player_btn_bg" android:text="画質: 自動" android:textColor="#FFFFFF" android:textSize="12sp" android:textStyle="bold" />
+                    <TextView android:id="@+id/dock_speed" android:layout_width="wrap_content" android:layout_height="36dp" android:layout_marginEnd="8dp" android:paddingStart="14dp" android:paddingEnd="14dp" android:gravity="center" android:background="@drawable/tv_player_btn_bg" android:text="速度: 1.0x" android:textColor="#FFFFFF" android:textSize="12sp" android:textStyle="bold" />
+                    <TextView android:id="@+id/dock_audio" android:layout_width="wrap_content" android:layout_height="36dp" android:layout_marginEnd="8dp" android:paddingStart="14dp" android:paddingEnd="14dp" android:gravity="center" android:background="@drawable/tv_player_btn_bg" android:text="音声・声くっきり" android:textColor="#FFFFFF" android:textSize="12sp" android:textStyle="bold" />
+                    <TextView android:id="@+id/dock_next" android:layout_width="wrap_content" android:layout_height="36dp" android:layout_marginEnd="8dp" android:paddingStart="14dp" android:paddingEnd="14dp" android:gravity="center" android:background="@drawable/tv_player_btn_bg" android:text="次の動画" android:textColor="#FFFFFF" android:textSize="12sp" android:textStyle="bold" />
+                    <TextView android:id="@+id/dock_watchlist" android:layout_width="wrap_content" android:layout_height="36dp" android:layout_marginEnd="8dp" android:paddingStart="14dp" android:paddingEnd="14dp" android:gravity="center" android:background="@drawable/tv_player_btn_bg" android:text="マイリスト" android:textColor="#FFFFFF" android:textSize="12sp" android:textStyle="bold" />
+                    <TextView android:id="@+id/dock_like" android:layout_width="wrap_content" android:layout_height="36dp" android:layout_marginEnd="8dp" android:paddingStart="14dp" android:paddingEnd="14dp" android:gravity="center" android:background="@drawable/tv_player_btn_bg" android:text="高評価" android:textColor="#FFFFFF" android:textSize="12sp" android:textStyle="bold" />
+                    <TextView android:id="@+id/dock_comments" android:layout_width="wrap_content" android:layout_height="36dp" android:layout_marginEnd="8dp" android:paddingStart="14dp" android:paddingEnd="14dp" android:gravity="center" android:background="@drawable/tv_player_btn_bg" android:text="コメント" android:textColor="#FFFFFF" android:textSize="12sp" android:textStyle="bold" />
+                    <TextView android:id="@+id/dock_channel" android:layout_width="wrap_content" android:layout_height="36dp" android:layout_marginEnd="8dp" android:paddingStart="14dp" android:paddingEnd="14dp" android:gravity="center" android:background="@drawable/tv_player_btn_bg" android:text="チャンネル" android:textColor="#FFFFFF" android:textSize="12sp" android:textStyle="bold" />
+                    <TextView android:id="@+id/dock_back10" android:layout_width="wrap_content" android:layout_height="36dp" android:layout_marginEnd="8dp" android:paddingStart="14dp" android:paddingEnd="14dp" android:gravity="center" android:background="@drawable/tv_player_btn_bg" android:text="-10秒" android:textColor="#FFFFFF" android:textSize="12sp" android:textStyle="bold" />
+                    <TextView android:id="@+id/dock_fwd10" android:layout_width="wrap_content" android:layout_height="36dp" android:layout_marginEnd="8dp" android:paddingStart="14dp" android:paddingEnd="14dp" android:gravity="center" android:background="@drawable/tv_player_btn_bg" android:text="+10秒" android:textColor="#FFFFFF" android:textSize="12sp" android:textStyle="bold" />
+                    <TextView android:id="@+id/dock_more" android:layout_width="wrap_content" android:layout_height="36dp" android:paddingStart="14dp" android:paddingEnd="14dp" android:gravity="center" android:background="@drawable/tv_player_btn_bg" android:text="スリープ・詳細" android:textColor="#FFFFFF" android:textSize="12sp" android:textStyle="bold" />
+                </LinearLayout>
+            </HorizontalScrollView>
+        </LinearLayout>
+    </FrameLayout>
+
+    <!-- 次の動画・次話 5秒カウントダウンオーバーレイ (リモコン左右＋決定で操作可) -->
+    <LinearLayout
+        android:id="@+id/tv_next_ep_overlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#E405080F"
+        android:gravity="center"
+        android:orientation="vertical"
+        android:padding="28dp"
+        android:visibility="gone">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="次の動画へ自動再生"
+            android:textColor="#38BDF8"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/tv_next_ep_title"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:maxWidth="560dp"
+            android:gravity="center"
+            android:textColor="#FFFFFF"
+            android:textSize="22sp"
+            android:textStyle="bold"
+            android:maxLines="2"
+            android:ellipsize="end" />
+
+        <TextView
+            android:id="@+id/tv_next_ep_timer"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="5秒後に再生します"
+            android:textColor="#CBD5E1"
+            android:textSize="15sp" />
+
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="20dp"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/btn_tv_next_cancel"
+                android:layout_width="wrap_content"
+                android:layout_height="44dp"
+                android:paddingStart="24dp"
+                android:paddingEnd="24dp"
+                android:gravity="center"
+                android:background="@drawable/tv_player_btn_bg"
+                android:text="キャンセル"
+                android:textColor="#FFFFFF"
+                android:textSize="14sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/btn_tv_next_now"
+                android:layout_width="wrap_content"
+                android:layout_height="44dp"
+                android:layout_marginStart="16dp"
+                android:paddingStart="28dp"
+                android:paddingEnd="28dp"
+                android:gravity="center"
+                android:background="@drawable/tv_player_btn_bg"
+                android:text="今すぐ再生"
+                android:textColor="#FFFFFF"
+                android:textSize="14sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+    </LinearLayout>
+</FrameLayout>

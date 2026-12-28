@@ -19,44 +19,28 @@ function loadEnvMap($path) {
 
 $env = loadEnvMap(__DIR__ . '/.env');
 $expectedToken = $env['RESTART_TOKEN'] ?? '';
-$secretKey = $env['SECRET_KEY'] ?? '';
 $providedToken = $_SERVER['HTTP_X_RESTART_TOKEN'] ?? '';
 
-if ($expectedToken === '' || !hash_equals($expectedToken, $providedToken)) {
+if ($expectedToken === '' || $providedToken === '' || !hash_equals($expectedToken, $providedToken)) {
     http_response_code(403);
     echo json_encode(['error' => 'Forbidden']);
     exit;
 }
 
-function base64UrlEncode($data) {
-    return str_replace(['+', '/', '='], ['-', '_', ''], base64_encode($data));
-}
+$ch = curl_init('http://127.0.0.1:3000/video/api/admin/system/restart');
+curl_setopt($ch, CURLOPT_POST, 1);
+curl_setopt($ch, CURLOPT_HTTPHEADER, [
+    'X-Restart-Token: ' . $expectedToken,
+    'Content-Type: application/json'
+]);
+curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+curl_setopt($ch, CURLOPT_TIMEOUT, 30);
+$response = curl_exec($ch);
+$httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+curl_close($ch);
 
-function callRestartWithSecret($key, $timeoutSec = 60) {
-    $header = base64UrlEncode(json_encode(['typ' => 'JWT', 'alg' => 'HS256']));
-    $payload = base64UrlEncode(json_encode(['id' => 2, 'username' => 'tatsuya', 'exp' => time() + 300]));
-    $signature = base64UrlEncode(hash_hmac('sha256', "$header.$payload", $key, true));
-    $jwt = "$header.$payload.$signature";
-
-    $ch = curl_init('http://127.0.0.1:3000/video/api/admin/system/restart');
-    curl_setopt($ch, CURLOPT_POST, 1);
-    curl_setopt($ch, CURLOPT_HTTPHEADER, [
-        'Authorization: Bearer ' . $jwt,
-        'Content-Type: application/json'
-    ]);
-    curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-    curl_setopt($ch, CURLOPT_TIMEOUT, $timeoutSec);
-    $response = curl_exec($ch);
-    $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-    $curlErr = curl_error($ch);
-    curl_close($ch);
-    return [$httpCode, $response, $curlErr];
-}
-
-list($httpCode, $response, $curlErr) = callRestartWithSecret($secretKey, 60);
-
+http_response_code($httpCode === 200 ? 200 : 502);
 echo json_encode([
-    'http_code' => $httpCode,
-    'response' => json_decode($response, true) ?: $response,
-    'curl_error' => $curlErr
-], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE);
+    'ok' => ($httpCode === 200),
+    'http_code' => $httpCode
+], JSON_UNESCAPED_UNICODE);

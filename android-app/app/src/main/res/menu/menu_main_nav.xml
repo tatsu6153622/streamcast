@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:id="@+id/nav_home" android:icon="@drawable/ic_home" android:title="ホーム" />
+    <item android:id="@+id/nav_shorts" android:icon="@drawable/ic_shorts" android:title="ショート" />
+    <item android:id="@+id/nav_offline" android:icon="@drawable/ic_offline" android:title="オフライン" />
+    <item android:id="@+id/nav_library" android:icon="@drawable/ic_library" android:title="ライブラリ" />
+    <item android:id="@+id/nav_account" android:icon="@drawable/ic_person" android:title="マイページ" />
+</menu>

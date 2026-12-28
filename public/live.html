@@ -4,53 +4,58 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>ライブ配信 - StreamCast</title>
-    <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22 fill=%22%2300a8e1%22>▶</text></svg>">
+    <link rel="icon" type="image/svg+xml" href="/video/favicon.svg">
+    <link rel="icon" type="image/png" sizes="32x32" href="/video/favicon-32x32.png">
+    <link rel="shortcut icon" href="/video/favicon.ico">
+    <link rel="apple-touch-icon" sizes="180x180" href="/video/apple-touch-icon.png">
     <link rel="manifest" href="/video/manifest.json">
     <meta name="theme-color" content="#0ea5e9">
     <link rel="preconnect" href="https://cdn.tailwindcss.com" crossorigin>
     <link rel="preconnect" href="https://cdnjs.cloudflare.com" crossorigin>
     <script src="https://cdn.tailwindcss.com"></script>
     <script src="/video/ui-dialog.js"></script>
-    <script src="/video/common.js"></script>
+    <script src="/video/common.js?v=15"></script>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
     <style>
-        @import url('https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;500;700;900&display=swap');
         body {
             font-family: 'Noto Sans JP', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
             background-color: #0b0d11;
             color: #eef1f5;
         }
     </style>
+    <link rel="preconnect" href="https://fonts.googleapis.com" crossorigin>
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;500;700;900&display=swap" media="print" onload="this.media='all'">
 </head>
-<body class="min-h-screen flex flex-col pb-20 md:pb-10">
+<body class="bg-[#070b14] min-h-screen flex flex-col pb-16 md:pb-0">
 
     <!-- ヘッダー -->
-    <header class="sticky top-0 h-16 bg-[#12151c]/95 border-b border-white/10 backdrop-blur-md flex items-center justify-between px-4 md:px-8 z-40 gap-4">
-        <div class="flex items-center gap-6 lg:gap-8">
-            <a href="/video/" class="flex items-center gap-1 text-xl font-black tracking-tight text-white flex-shrink-0">
-                <i class="fas fa-play-circle text-[#0ea5e9] mr-1"></i><span>Stream</span><span class="text-[#0ea5e9]">Cast</span>
+    <header class="sticky top-0 h-14 sm:h-16 bg-[#070b14]/95 border-b border-white/10 backdrop-blur-xl flex items-center justify-between px-3 sm:px-6 lg:px-8 z-40 gap-3">
+        <div class="flex items-center gap-4 lg:gap-6 min-w-0 shrink-0">
+            <a href="/video/" class="flex items-center gap-1 text-[17px] sm:text-xl font-black tracking-tight text-white shrink-0 whitespace-nowrap">
+                <i class="fas fa-play-circle text-[#00a8e1] mr-0.5 sm:mr-1"></i><span>Stream</span><span class="text-[#00a8e1]">Cast</span>
             </a>
-            <nav class="hidden md:flex items-center gap-6 text-sm font-bold text-gray-400">
-                <a href="/video/" class="hover:text-white transition-colors">ホーム</a>
-                <a href="/video/search.html" class="hover:text-white transition-colors">検索</a>
-                <a href="/video/playlist.html" class="hover:text-white transition-colors">プレイリスト</a>
-                <a href="/video/live.html" class="text-white border-b-2 border-[#0ea5e9] pb-1 flex items-center gap-1.5">
-                    <span class="w-2 h-2 rounded-full bg-red-500"></span> ライブ
+            <nav class="hidden md:flex items-center gap-1 lg:gap-1.5 text-[13px] font-bold text-gray-300 shrink-0">
+                <a href="/video/" class="px-2.5 py-1.5 rounded-lg hover:bg-white/10 hover:text-white transition-colors whitespace-nowrap shrink-0">ホーム</a>
+                <a href="/video/playlist.html" class="px-2.5 py-1.5 rounded-lg hover:bg-white/10 hover:text-white transition-colors whitespace-nowrap shrink-0">プレイリスト</a>
+                <a href="/video/shorts.html" class="px-2.5 py-1.5 rounded-lg hover:bg-white/10 hover:text-white transition-colors whitespace-nowrap shrink-0">ショート</a>
+                <a href="/video/live.html" class="px-2.5 py-1.5 rounded-lg bg-white/10 text-white inline-flex items-center gap-1.5 whitespace-nowrap shrink-0">
+                    <span class="w-1.5 h-1.5 rounded-full bg-red-500"></span>ライブ
                 </a>
             </nav>
         </div>
 
-        <div class="flex items-center gap-2.5 flex-shrink-0">
-            <a href="/video/search.html" class="sm:hidden text-gray-300 hover:text-white p-2">
+        <div class="flex items-center gap-2 shrink-0">
+            <a href="/video/search.html" class="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-gray-200 text-xs transition-colors" title="検索">
                 <i class="fas fa-search"></i>
             </a>
-            <a href="/video/manage.html" id="nav-studio-btn" class="hidden text-xs font-semibold text-gray-200 hover:text-white px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 border border-white/10 transition-colors flex items-center gap-1.5">
-                <i class="fas fa-sliders-h"></i> <span>管理</span>
+            <a href="/video/manage.html" id="nav-studio-btn" class="hidden text-xs font-bold text-[#00a8e1] px-3 py-1.5 rounded-full bg-[#00a8e1]/15 hover:bg-[#00a8e1]/25 border border-[#00a8e1]/30 transition-colors items-center gap-1.5 whitespace-nowrap">
+                <i class="fas fa-sliders-h"></i> <span>Studio</span>
             </a>
             <div id="user-area" class="flex items-center">
-                <a href="/video/login.html" id="btn-login" class="bg-[#0ea5e9] hover:bg-[#0284c7] text-white px-4 py-1.5 rounded-lg text-xs font-semibold transition-colors">ログイン</a>
+                <a href="/video/login.html" id="btn-login" class="bg-[#00a8e1] hover:bg-[#1a98ff] text-white px-3.5 py-1.5 rounded-full text-xs font-bold transition-colors whitespace-nowrap">ログイン</a>
                 <a href="#" id="user-profile-link" class="hidden flex items-center gap-2">
-                    <div id="user-avatar" class="w-8 h-8 rounded-full bg-[#0ea5e9] flex items-center justify-center text-xs font-bold text-white bg-cover bg-center border border-white/20">?</div>
+                    <div id="user-avatar" class="w-8 h-8 rounded-full bg-[#00a8e1] flex items-center justify-center text-xs font-bold text-white bg-cover bg-center border border-white/20">?</div>
                 </a>
             </div>
         </div>
@@ -107,26 +112,30 @@
     </main>
 
     <!-- モバイル用 ボトムナビゲーションバー -->
-    <nav class="md:hidden fixed bottom-0 left-0 right-0 h-16 bg-[#12151c]/95 backdrop-blur-md border-t border-white/10 z-50 flex items-center justify-around px-2 text-[10px] font-bold">
-        <a href="/video/" class="flex flex-col items-center gap-1 text-gray-400 hover:text-white">
-            <i class="fas fa-home text-base"></i>
-            <span>ホーム</span>
+    <nav class="md:hidden fixed bottom-0 left-0 right-0 h-16 bg-[#12151c]/95 backdrop-blur-md border-t border-white/10 z-50 flex items-center justify-around px-1 text-[9.5px] font-bold">
+        <a href="/video/" class="flex-1 min-w-0 flex flex-col items-center justify-center gap-1 text-gray-400 hover:text-white">
+            <i class="fas fa-home text-[15px]"></i>
+            <span class="truncate">ホーム</span>
         </a>
-        <a href="/video/search.html" class="flex flex-col items-center gap-1 text-gray-400 hover:text-white">
-            <i class="fas fa-search text-base"></i>
-            <span>検索</span>
+        <a href="/video/shorts.html" class="flex-1 min-w-0 flex flex-col items-center justify-center gap-1 text-gray-400 hover:text-white">
+            <i class="fas fa-bolt text-[15px]"></i>
+            <span class="truncate">ショート</span>
         </a>
-        <a href="/video/playlist.html" class="flex flex-col items-center gap-1 text-gray-400 hover:text-white">
-            <i class="fas fa-list text-base"></i>
-            <span>リスト</span>
+        <a href="/video/search.html" class="flex-1 min-w-0 flex flex-col items-center justify-center gap-1 text-gray-400 hover:text-white">
+            <i class="fas fa-search text-[15px]"></i>
+            <span class="truncate">検索</span>
         </a>
-        <a href="/video/live.html" class="flex flex-col items-center gap-1 text-[#0ea5e9]">
-            <i class="fas fa-broadcast-tower text-base"></i>
-            <span>ライブ</span>
+        <a href="/video/playlist.html" class="flex-1 min-w-0 flex flex-col items-center justify-center gap-1 text-gray-400 hover:text-white">
+            <i class="fas fa-list text-[15px]"></i>
+            <span class="truncate">リスト</span>
         </a>
-        <a href="/video/login.html" id="mobile-bottom-user-link" class="flex flex-col items-center gap-1 text-gray-400 hover:text-white">
-            <i class="fas fa-user-circle text-base"></i>
-            <span>マイページ</span>
+        <a href="/video/live.html" class="flex-1 min-w-0 flex flex-col items-center justify-center gap-1 text-[#0ea5e9]">
+            <i class="fas fa-broadcast-tower text-[15px]"></i>
+            <span class="truncate">ライブ</span>
+        </a>
+        <a href="/video/login.html" id="mobile-bottom-user-link" class="flex-1 min-w-0 flex flex-col items-center justify-center gap-1 text-gray-400 hover:text-white">
+            <i class="fas fa-user-circle text-[15px]"></i>
+            <span class="truncate">マイページ</span>
         </a>
     </nav>
 
@@ -228,8 +237,8 @@
                     activeEmpty.classList.add('hidden');
                     activeGrid.innerHTML = active.map(l => {
                         const thumb = l.thumbnail
-                            ? `/video/uploads/live/${l.thumbnail}`
-                            : (l.uploader_icon ? `/video/uploads/users/${l.uploader_icon}` : '/video/default_thumb.jpg');
+                            ? `/video/uploads/live/${encodeURIComponent(l.thumbnail)}`
+                            : (l.uploader_icon ? `/video/uploads/users/${encodeURIComponent(l.uploader_icon)}` : '/video/default_thumb.jpg');
                         return `
                             <a href="/video/watch.html?id=${encodeURIComponent(l.id)}&live=1" class="block bg-[#171a22] border border-white/10 hover:border-red-500/50 rounded-xl overflow-hidden transition-colors group">
                                 <div class="relative aspect-video bg-black">
@@ -270,8 +279,8 @@
                             ? `/video/watch.html?id=${encodeURIComponent(item.id)}&live=1`
                             : `/video/watch.html?id=${encodeURIComponent(item.id)}`;
                         const thumb = item._isLive
-                            ? (item.thumbnail ? `/video/uploads/live/${item.thumbnail}` : (item.uploader_icon ? `/video/uploads/users/${item.uploader_icon}` : '/video/default_thumb.jpg'))
-                            : (item.thumbnail ? `/video/stream/${item.id}/${item.thumbnail}` : '/video/default_thumb.jpg');
+                            ? (item.thumbnail ? `/video/uploads/live/${encodeURIComponent(item.thumbnail)}` : (item.uploader_icon ? `/video/uploads/users/${encodeURIComponent(item.uploader_icon)}` : '/video/default_thumb.jpg'))
+                            : (item.thumbnail ? `/video/stream/${encodeURIComponent(item.id)}/${encodeURIComponent(item.thumbnail)}` : '/video/default_thumb.jpg');
                         const badge = item._isLive ? 'ライブ予定' : '公開予定';
                         const suffix = item._isLive ? '配信予定' : '公開予定';
                         return `
@@ -306,7 +315,7 @@
                     archGrid.innerHTML = archives.map(a => `
                         <a href="/video/watch.html?id=${encodeURIComponent(a.id)}" class="block bg-[#171a22] border border-white/10 hover:border-white/25 rounded-xl overflow-hidden transition-colors group">
                             <div class="relative aspect-video bg-black">
-                                <img src="${a.thumbnail ? `/video/stream/${a.id}/${a.thumbnail}` : '/video/default_thumb.jpg'}" loading="lazy" decoding="async" onerror="this.src='/video/default_thumb.jpg'" class="w-full h-full object-cover">
+                                <img src="${a.thumbnail ? `/video/stream/${encodeURIComponent(a.id)}/${encodeURIComponent(a.thumbnail)}` : '/video/default_thumb.jpg'}" loading="lazy" decoding="async" onerror="this.src='/video/default_thumb.jpg'" class="w-full h-full object-cover">
                                 <span class="absolute top-2 left-2 bg-black/75 text-gray-200 text-[10px] font-semibold px-2 py-0.5 rounded">アーカイブ</span>
                             </div>
                             <div class="p-3 space-y-1">

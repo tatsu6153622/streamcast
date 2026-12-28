@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">StreamCast</string>
+    <string name="offline_title">オフライン保存</string>
+    <string name="settings_title">アプリ設定</string>
+    <string name="tv_standby">TV待機中</string>
+</resources>

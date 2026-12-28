@@ -4,7 +4,15 @@ const WebSocket = require('ws');
 const multer = require('multer');
 const ffmpeg = require('fluent-ffmpeg');
 const jwt = require('jsonwebtoken');
-const sqlite3 = require('sqlite3').verbose();
+const { createDatabase } = require('./lib/db');
+const {
+    parseEnvValue,
+    updateEnvFile,
+    validateMysqlInput,
+    isMysql2Installed,
+    testMysqlConnection,
+    migrateSqliteToMysql
+} = require('./lib/mysqlMigrator');
 const bcrypt = require('bcrypt');
 const fs = require('fs');
 const os = require('os');
@@ -17,13 +25,38 @@ const NodeMediaServer = require('node-media-server');
 const { RemoteLruCache } = require('./lib/lruCache');
 const { createBackupManager } = require('./lib/backup');
 const {
-    extractEmbeddedSubtitles, indexVttFileToDb, killActiveWhisperProcs, initWhisperJobsPersistence,
+    extractEmbeddedSubtitles, indexVttFileToDb, indexAllSubtitlesForVideo, killActiveWhisperProcs, initWhisperJobsPersistence,
     listWhisperTranscribeJobs, isWhisperQueuePaused, setWhisperQueuePaused, pauseWhisperJob, reorderWhisperJob, cancelWhisperJob,
     setRemoteWhisperBridge, setWhisperJobTarget, drainWhisperQueue
 } = require('./lib/mediaExtras');
 const { killActiveIntroProcs, listIntroDetectJobs } = require('./lib/introSkipper');
 const { mountFeatureRoutes } = require('./lib/featuresRoutes');
 const { computeVideoRecommendations } = require('./lib/recommender');
+const {
+    createStreamSession,
+    getStreamSessionBySid,
+    verifyMasterRequest,
+    mintQualityQuery,
+    verifyQualityRequest,
+    buildSegmentQuery,
+    verifySegmentRequest,
+    verifyAuxStreamRequest,
+    hasValidStreamCookieForVideo,
+    revokeStreamSession,
+    getStreamGuardStats
+} = require('./lib/streamGuard');
+const {
+    createSecurityShield,
+    createCryptoHelper,
+    sanitizeClientIp
+} = require('./lib/securityShield');
+const { createTvLinkManager } = require('./lib/tvLink');
+const { createYtAuthManager } = require('./lib/ytAuthManager');
+const { mountAppRoutes } = require('./lib/appRoutes');
+const { createProgressGuard } = require('./lib/progressGuard');
+const { mountAuthProviderRoutes } = require('./lib/authProviders');
+const { createPluginManager } = require('./lib/pluginManager');
+const { createModuleManager } = require('./lib/moduleManager');
 
 const app = express();
 const server = http.createServer(app);
@@ -41,7 +74,7 @@ const PORT = 3000;
                 const eqIdx = trimmed.indexOf('=');
                 if (eqIdx > 0) {
                     const k = trimmed.slice(0, eqIdx).trim();
-                    const v = trimmed.slice(eqIdx + 1).trim().replace(/^['"]|['"]$/g, '');
+                    const v = parseEnvValue(trimmed.slice(eqIdx + 1));
                     if (!process.env[k]) process.env[k] = v;
                 }
             }
@@ -60,6 +93,34 @@ const PORT = 3000;
     }
 })();
 const SECRET_KEY = process.env.SECRET_KEY;
+const { encryptSecret, decryptSecret } = createCryptoHelper(SECRET_KEY);
+const DUMMY_BCRYPT_HASH = bcrypt.hashSync('streamcast_dummy_timing_pad_v1', 10);
+const WEAK_COMMON_PASSWORDS = new Set([
+    'password', 'password1', 'password123', '12345678', '123456789', '1234567890',
+    'qwertyui', 'qwerty123', '00000000', '11111111', 'abcdefgh', 'admin123', 'streamcast'
+]);
+
+function isLikelyDangerousTextUpload(filePath) {
+    try {
+        if (!filePath || !fs.existsSync(filePath)) return false;
+        const fd = fs.openSync(filePath, 'r');
+        const buf = Buffer.alloc(128);
+        const n = fs.readSync(fd, buf, 0, 128, 0);
+        fs.closeSync(fd);
+        const head = buf.slice(0, n).toString('utf8').replace(/^\uFEFF/, '').trimStart();
+        if (/^(#EXTM3U|<!DOCTYPE|<html|<svg|<script|<\?php|#!\s*\/)/i.test(head)) return true;
+        return false;
+    } catch (e) {
+        return false;
+    }
+}
+
+// Slowloris / ヘッダーフラッド対策タイムアウト
+server.headersTimeout = 20000;
+server.keepAliveTimeout = 65000;
+server.maxHeadersCount = 60;
+
+let securityShield = null;
 
 // プロセスクラッシュ防止
 process.on('uncaughtException', (err) => console.error('Uncaught Exception:', err));
@@ -82,75 +143,215 @@ function safeJoin(...args) {
     return path.join(...cleaned);
 }
 
-app.set('trust proxy', true);
-app.use(express.json({ limit: '25mb' }));
-app.use(express.urlencoded({ extended: true, limit: '25mb' }));
+function resolveInside(baseDir, ...parts) {
+    const absBase = path.resolve(baseDir);
+    const cleaned = parts.map(a => {
+        if (Array.isArray(a)) return a.flat(Infinity).map(x => String(x || '')).join('/');
+        if (a === null || a === undefined) return '';
+        return String(a);
+    });
+    if (cleaned.some(s => s.includes('\0'))) return null;
+    const resolved = path.resolve(absBase, ...cleaned);
+    const prefix = absBase.endsWith(path.sep) ? absBase : absBase + path.sep;
+    if (resolved !== absBase && !resolved.startsWith(prefix)) return null;
+    return resolved;
+}
 
-// セキュリティヘッダー & オリジン制限CORS
+function isSafeId(val) {
+    return typeof val === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(val);
+}
+
+function isSafeFilename(val) {
+    if (typeof val !== 'string' || !val || val.length > 200) return false;
+    if (val.includes('..') || val.includes('/') || val.includes('\\') || val.includes('\0')) return false;
+    if (val.startsWith('.')) return false;
+    return /^[a-zA-Z0-9._-]+$/.test(val);
+}
+
+const ALLOWED_IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif']);
+const ALLOWED_MEDIA_EXTS = new Set(['.mp4', '.mkv', '.webm', '.mov', '.avi', '.m4v', '.ts', '.flv', '.wmv', '.mpg', '.mpeg', '.m4a', '.mp3', '.wav', '.flac', '.ogg', '.aac', '.3gp']);
+
+function hasValidImageMagicBytes(filePath) {
+    try {
+        if (!filePath || !fs.existsSync(filePath)) return false;
+        const fd = fs.openSync(filePath, 'r');
+        const buf = Buffer.alloc(16);
+        const bytesRead = fs.readSync(fd, buf, 0, 16, 0);
+        fs.closeSync(fd);
+        if (bytesRead < 4) return false;
+        if (buf[0] === 0xFF && buf[1] === 0xD8 && buf[2] === 0xFF) return true; // JPEG
+        if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4E && buf[3] === 0x47) return true; // PNG
+        if (buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x38) return true; // GIF
+        if (bytesRead >= 12 && buf[0] === 0x52 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x46 &&
+            buf[8] === 0x57 && buf[9] === 0x45 && buf[10] === 0x42 && buf[11] === 0x50) return true; // WebP
+        if (bytesRead >= 12 && buf[4] === 0x66 && buf[5] === 0x74 && buf[6] === 0x79 && buf[7] === 0x70) return true; // AVIF/HEIF
+        return false;
+    } catch (e) {
+        return false;
+    }
+}
+
+function unlinkQuietly(filePath) {
+    try { if (filePath && fs.existsSync(filePath)) fs.unlinkSync(filePath); } catch (e) {}
+}
+
+// 概要欄・コメント・タイトル等へのHTMLタグ／CSS／スクリプト混入を完全除去 (表示崩れ・XSS防止)
+function stripHtmlAndCss(input, maxLen = 10000) {
+    let s = String(input === null || input === undefined ? '' : input);
+    s = s.replace(/\u0000/g, '').replace(/[\u202A-\u202E\u2066-\u2069]/g, '');
+    s = s.replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '');
+    s = s.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '');
+    s = s.replace(/<!--[\s\S]*?-->/g, '');
+    s = s.replace(/<\/?[a-zA-Z!][a-zA-Z0-9:-]*(?:\s+[^<>]*)?\/?>/g, '');
+    return s.slice(0, maxLen);
+}
+
+app.disable('x-powered-by');
+app.set('trust proxy', 'loopback');
+
+// 最前段: IP自動BAN / Host検証 / WAF異常検知 / 階層レートリミット (JSONパース前に即時遮断)
 app.use((req, res, next) => {
+    if (securityShield) return securityShield.shieldMiddleware(req, res, next);
+    next();
+});
+
+app.use(express.json({ limit: '2mb' }));
+app.use(express.urlencoded({ extended: true, limit: '2mb' }));
+app.use((req, res, next) => {
+    if (securityShield) return securityShield.sanitizePayloadMiddleware(req, res, next);
+    next();
+});
+
+// セキュリティヘッダー & 厳格オリジン制限CORS / CSRF防御
+function getExtraAllowedOrigins() {
+    return String(process.env.ALLOWED_ORIGINS || '')
+        .split(',')
+        .map(s => s.trim().toLowerCase())
+        .filter(Boolean);
+}
+
+function isOriginAllowedForHost(originStr, reqHost) {
+    if (!originStr || originStr === 'null') return false;
+    try {
+        const u = new URL(originStr);
+        if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+        const h = String(reqHost || '').trim().toLowerCase();
+        if (h && u.host.toLowerCase() === h) return true;
+        const extra = getExtraAllowedOrigins();
+        if (extra.includes(u.origin.toLowerCase())) return true;
+        // ローカル開発時のみ localhost/127.0.0.1 を許可（リクエスト自体がローカル向けの場合に限定）
+        const reqHostname = h.split(':')[0];
+        if ((reqHostname === 'localhost' || reqHostname === '127.0.0.1') && (u.hostname === 'localhost' || u.hostname === '127.0.0.1')) {
+            return true;
+        }
+        return false;
+    } catch (e) {
+        return false;
+    }
+}
+
+app.use((req, res, next) => {
+    const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'SAMEORIGIN');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    const isAuthPopupPage = String(req.path || '').endsWith('/login.html') || String(req.path || '').endsWith('/manage.html');
+    res.setHeader('Cross-Origin-Opener-Policy', isAuthPopupPage ? 'same-origin-allow-popups' : 'same-origin');
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+    res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
+    res.setHeader('X-DNS-Prefetch-Control', 'off');
+    if (isHttps) {
+        res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
+    const reqPath = String(req.path || '');
+    if (
+        reqPath.includes('/api/admin/') ||
+        reqPath.includes('/api/users/me') ||
+        reqPath.endsWith('/api/login') ||
+        reqPath.endsWith('/api/register') ||
+        reqPath.includes('/api/auth/') ||
+        reqPath.includes('/api/profiles') ||
+        reqPath.includes('/api/app/auth/') ||
+        reqPath.includes('/playback-bundle') ||
+        reqPath.endsWith('/api/live/my-stream')
+    ) {
+        res.setHeader('Cache-Control', 'no-store, private');
+    }
     res.setHeader(
         'Content-Security-Policy',
-        "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob: https://cdn.tailwindcss.com https://vjs.zencdn.net https://cdn.jsdelivr.net; worker-src 'self' blob:; child-src 'self' blob:; style-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com https://vjs.zencdn.net https://fonts.googleapis.com; font-src 'self' data: https://cdnjs.cloudflare.com https://fonts.gstatic.com; img-src 'self' data: blob: https:; media-src 'self' blob: https:; connect-src 'self' blob: ws: wss: https:; frame-ancestors 'self';"
+        "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob: https://cdn.tailwindcss.com https://vjs.zencdn.net https://cdn.jsdelivr.net https://accounts.google.com https://challenges.cloudflare.com https://www.gstatic.com https://www.googletagmanager.com; worker-src 'self' blob:; child-src 'self' blob: https://accounts.google.com https://challenges.cloudflare.com; frame-src 'self' https://accounts.google.com https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com https://vjs.zencdn.net https://fonts.googleapis.com https://accounts.google.com; font-src 'self' data: https://cdnjs.cloudflare.com https://fonts.gstatic.com; img-src 'self' data: blob: https:; media-src 'self' blob: https:; connect-src 'self' blob: ws: wss: https:; frame-ancestors 'self';"
     );
 
     const origin = req.headers.origin;
     const host = req.headers.host || '';
-    if (origin) {
-        try {
-            const u = new URL(origin);
-            const isAllowedOrigin = u.host === host || u.hostname.endsWith('.ts.net') || u.hostname === 'localhost' || u.hostname === '127.0.0.1';
-            if (isAllowedOrigin) {
-                res.setHeader('Access-Control-Allow-Origin', origin);
-                res.setHeader('Access-Control-Allow-Credentials', 'true');
-                res.setHeader('Vary', 'Origin');
-            }
-        } catch (e) {}
+    const isSyncExtensionCors = (
+        req.path === '/video/api/admin/ytdlp/sync-cookies' ||
+        req.path === '/video/api/admin/ytdlp/sync-token' ||
+        req.path === '/video/api/login'
+    ) && /^chrome-extension:\/\/[a-z0-9]+$/i.test(String(origin || ''));
+    if (origin && (isOriginAllowedForHost(origin, host) || isSyncExtensionCors)) {
+        res.setHeader('Access-Control-Allow-Origin', origin);
+        if (!isSyncExtensionCors) res.setHeader('Access-Control-Allow-Credentials', 'true');
+        res.setHeader('Vary', 'Origin');
     }
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, Authorization, x-password');
+    res.setHeader('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, Authorization, x-password, X-SC-Nonce, X-SC-Stream-Key, X-SC-Device-Id, X-SC-Session-Id, X-SC-Client, X-Remote-Token, X-Profile-Id, X-Sync-Token');
     res.setHeader('Access-Control-Expose-Headers', 'X-SC-Source-PTS, X-SC-Raw-VPTS, X-SC-Raw-APTS');
     if (req.method === 'OPTIONS') return res.sendStatus(204);
 
-    // Cookie認証時の明示的 CSRF 防御 (状態変更リクエストで外部Origin/Refererを遮断)
-    if (['POST', 'PUT', 'DELETE', 'PATCH'].includes(req.method)) {
-        const hasBearer = Boolean(req.headers.authorization && req.headers.authorization.startsWith('Bearer '));
+    // Cookie認証時の厳格な CSRF 防御 (フェイルクローズ: 外部Origin/Origin:null/cross-site/参照元欠落を遮断)
+    const isTokenSyncEndpoint = req.path === '/video/api/admin/ytdlp/sync-cookies' && Boolean(req.headers['x-sync-token']);
+    if (['POST', 'PUT', 'DELETE', 'PATCH'].includes(req.method) && !isTokenSyncEndpoint) {
+        const bearerRaw = req.headers.authorization && req.headers.authorization.startsWith('Bearer ')
+            ? req.headers.authorization.slice(7).trim()
+            : '';
+        const hasRealBearer = Boolean(bearerRaw && bearerRaw !== 'cookie-session' && bearerRaw !== 'cookie' && bearerRaw !== 'null' && bearerRaw !== 'undefined');
         const hasCookie = Boolean(req.headers.cookie && req.headers.cookie.includes('sc_auth='));
-        if (hasCookie && !hasBearer) {
-            const checkRef = origin || req.headers.referer || '';
+        if (hasCookie && !hasRealBearer) {
+            const fetchSite = String(req.headers['sec-fetch-site'] || '').toLowerCase();
+            if (fetchSite && fetchSite !== 'same-origin' && fetchSite !== 'none') {
+                return res.status(403).json({ error: 'CSRF検証エラー: 外部サイトからのリクエストは許可されていません' });
+            }
+            const checkRef = origin !== undefined ? origin : (req.headers.referer || '');
             if (checkRef) {
-                try {
-                    const refHost = new URL(checkRef).host;
-                    if (refHost !== host && !refHost.endsWith('.ts.net') && !refHost.startsWith('localhost') && !refHost.startsWith('127.0.0.1')) {
-                        return res.status(403).json({ error: 'CSRF検証エラー: 不正なオリジンからのリクエストです' });
-                    }
-                } catch (e) {}
+                if (!isOriginAllowedForHost(checkRef, host)) {
+                    return res.status(403).json({ error: 'CSRF検証エラー: 不正なオリジンからのリクエストです' });
+                }
+            } else if (fetchSite && fetchSite !== 'same-origin') {
+                return res.status(403).json({ error: 'CSRF検証エラー: オリジン情報が不足しています' });
             }
         }
     }
     next();
 });
 
-// Node標準 zlib による JSON / HTML / JS / CSS / VTT Gzip 圧縮ミドルウェア
+// Node標準 zlib による JSON Brotli / Gzip 圧縮 (認証系APIはBREACH対策で非圧縮・巨大ボディはイベントループ保護でスキップ)
 app.use((req, res, next) => {
     const ae = String(req.headers['accept-encoding'] || '');
-    if (!/\bgzip\b/i.test(ae) || req.path.endsWith('.ts') || req.path.endsWith('.mp4') || req.path.endsWith('.m4a') || req.path.endsWith('.jpg') || req.path.endsWith('.webp')) {
+    const p = String(req.path || '');
+    const useBr = /\bbr\b/i.test(ae) && typeof zlib.brotliCompressSync === 'function';
+    const useGz = /\bgzip\b/i.test(ae);
+    if (
+        (!useBr && !useGz) ||
+        p.endsWith('.ts') || p.endsWith('.mp4') || p.endsWith('.m4a') || p.endsWith('.jpg') || p.endsWith('.webp') ||
+        p.endsWith('/api/login') || p.endsWith('/api/register') || p.includes('/api/users/me') || p.includes('/api/admin/audit-logs')
+    ) {
         return next();
     }
     const origJson = res.json.bind(res);
     res.json = (body) => {
         try {
             const raw = Buffer.from(JSON.stringify(body), 'utf8');
-            if (raw.length >= 1024) {
-                const gz = zlib.gzipSync(raw, { level: 6 });
+            if (raw.length >= 1024 && raw.length <= 4 * 1024 * 1024) {
+                const compressed = useBr
+                    ? zlib.brotliCompressSync(raw, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 } })
+                    : zlib.gzipSync(raw, { level: 5 });
                 res.setHeader('Content-Type', 'application/json; charset=utf-8');
-                res.setHeader('Content-Encoding', 'gzip');
+                res.setHeader('Content-Encoding', useBr ? 'br' : 'gzip');
                 res.setHeader('Vary', 'Accept-Encoding');
-                res.setHeader('Content-Length', String(gz.length));
-                return res.end(gz);
+                res.setHeader('Content-Length', String(compressed.length));
+                return res.end(compressed);
             }
         } catch (e) {}
         return origJson(body);
@@ -161,11 +362,29 @@ app.use((req, res, next) => {
 const router = express.Router();
 app.use('/video', router);
 
-const db = new sqlite3.Database('./database.sqlite');
-db.configure('busyTimeout', 10000);
-db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -16000;', (err) => {
-    if (err) console.warn('[SQLite PRAGMA warn]:', err.message);
+// Android App Links (Digital Asset Links) — /.well-known/assetlinks.json
+const ANDROID_ASSET_LINKS = [{
+    relation: ['delegate_permission/common.handle_all_urls'],
+    target: {
+        namespace: 'android_app',
+        package_name: 'com.streamcast.app',
+        sha256_cert_fingerprints: [
+            '5B:ED:8C:7A:5F:C8:53:E8:00:C3:1C:CB:6D:00:1F:D8:FD:FF:5C:14:87:EC:A2:16:E2:4A:01:AF:81:D3:A6:79'
+        ]
+    }
+}];
+app.get('/.well-known/assetlinks.json', (_req, res) => {
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.json(ANDROID_ASSET_LINKS);
 });
+router.get('/.well-known/assetlinks.json', (_req, res) => {
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.json(ANDROID_ASSET_LINKS);
+});
+
+const db = createDatabase({ rootDir: __dirname, env: process.env });
 
 let cachedWatchHtml = { content: null, mtimeMs: 0, checkedAt: 0 };
 function getWatchHtmlTemplate() {
@@ -197,6 +416,15 @@ function escapeMetaHtml(str) {
         .replace(/>/g, '&gt;');
 }
 
+function getPublicBaseUrl(req) {
+    if (process.env.PUBLIC_BASE_URL) {
+        return String(process.env.PUBLIC_BASE_URL).replace(/\/+$/, '');
+    }
+    const safeProto = (req && req.headers && (req.headers['x-forwarded-proto'] === 'https' || req.secure)) ? 'https' : 'http';
+    const rawHost = String((req && req.get && req.get('host')) || (req && req.headers && req.headers.host) || 'localhost').replace(/[^a-zA-Z0-9.:_-]/g, '');
+    return `${safeProto}://${rawHost}`;
+}
+
 router.get(['/watch', '/watch.html'], (req, res) => {
     try {
         const videoId = req.query.id;
@@ -205,9 +433,7 @@ router.get(['/watch', '/watch.html'], (req, res) => {
         if (!html) return res.status(404).send('watch.html が見つかりません。');
         if (!videoId) return res.send(html);
 
-        const host = req.get('host');
-        const protocol = req.headers['x-forwarded-proto'] || req.protocol;
-        const baseUrl = `${protocol}://${host}`;
+        const baseUrl = getPublicBaseUrl(req);
         const pageUrl = `${baseUrl}${req.originalUrl}`;
 
         const injectOgp = (title, desc, thumbUrl) => {
@@ -260,117 +486,230 @@ router.get(['/watch', '/watch.html'], (req, res) => {
             res.send(html);
         });
     } catch (e) {
-        res.status(500).send('SSR Error: ' + e.message);
+        console.error('[Watch SSR Error]:', e);
+        res.status(500).send('ページの読み込み中にエラーが発生しました。');
     }
 });
 
 router.get('/default_thumb.jpg', (req, res) => {
     let p = safeJoin(__dirname, 'public', 'default_thumb.jpg');
     if (!fs.existsSync(p)) p = safeJoin(__dirname, 'default_thumb.jpg');
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
     res.type('image/jpeg');
     res.sendFile(p);
 });
 app.get('/default_thumb.jpg', (req, res) => {
     let p = safeJoin(__dirname, 'public', 'default_thumb.jpg');
     if (!fs.existsSync(p)) p = safeJoin(__dirname, 'default_thumb.jpg');
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
     res.type('image/jpeg');
     res.sendFile(p);
 });
 
-router.use(express.static('public'));
+// 静的テキスト資産 (HTML / JS / CSS / SVG / JSON) の Brotli / Gzip メモリキャッシュ圧縮配信
+// 転送量を約 75〜85% 削減し、mtime 連動キャッシュにより 2 回目以降は圧縮 CPU コストゼロで高速応答
+const staticCompressedCache = new Map();
+const STATIC_COMPRESS_MIME = {
+    '.html': 'text/html; charset=utf-8',
+    '.js': 'application/javascript; charset=utf-8',
+    '.css': 'text/css; charset=utf-8',
+    '.svg': 'image/svg+xml; charset=utf-8',
+    '.json': 'application/json; charset=utf-8'
+};
+router.use((req, res, next) => {
+    if (req.method !== 'GET' && req.method !== 'HEAD') return next();
+    const ae = String(req.headers['accept-encoding'] || '');
+    const enc = (/\bbr\b/i.test(ae) && typeof zlib.brotliCompressSync === 'function')
+        ? 'br'
+        : (/\bgzip\b/i.test(ae) ? 'gzip' : '');
+    if (!enc) return next();
+
+    let reqPath = String(req.path || '/');
+    if (reqPath === '/' || reqPath === '') reqPath = '/index.html';
+    const ext = path.extname(reqPath).toLowerCase();
+    const mime = STATIC_COMPRESS_MIME[ext];
+    if (!mime) return next();
+    // watch.html の OGP 動的差し替え (動画詳細付きアクセス) は下の専用ハンドラへ譲る
+    if (reqPath === '/watch.html' && req.query && req.query.id) return next();
+
+    const absPath = safeJoin(__dirname, 'public', reqPath.replace(/^\/+/, ''));
+    if (!absPath || !fs.existsSync(absPath)) return next();
+    let st;
+    try { st = fs.statSync(absPath); } catch { return next(); }
+    if (!st.isFile() || st.size < 1024 || st.size > 4 * 1024 * 1024) return next();
+
+    const etag = `W/"${st.size.toString(16)}-${Math.floor(st.mtimeMs).toString(16)}-${enc}"`;
+    if (req.headers['if-none-match'] === etag) {
+        res.setHeader('ETag', etag);
+        res.setHeader('Vary', 'Accept-Encoding');
+        return res.status(304).end();
+    }
+
+    const cacheKey = `${absPath}|${enc}`;
+    let entry = staticCompressedCache.get(cacheKey);
+    if (!entry || entry.mtimeMs !== st.mtimeMs || entry.size !== st.size) {
+        try {
+            const raw = fs.readFileSync(absPath);
+            const buf = enc === 'br'
+                ? zlib.brotliCompressSync(raw, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 5 } })
+                : zlib.gzipSync(raw, { level: 6 });
+            entry = { mtimeMs: st.mtimeMs, size: st.size, buf };
+            if (staticCompressedCache.size > 80) {
+                const firstKey = staticCompressedCache.keys().next().value;
+                if (firstKey) staticCompressedCache.delete(firstKey);
+            }
+            staticCompressedCache.set(cacheKey, entry);
+        } catch {
+            return next();
+        }
+    }
+
+    if (ext === '.html') {
+        res.setHeader('Cache-Control', 'no-cache');
+    } else if (reqPath.startsWith('/vendor/')) {
+        res.setHeader('Cache-Control', 'public, max-age=86400, stale-while-revalidate=604800');
+    } else {
+        res.setHeader('Cache-Control', 'public, max-age=3600, stale-while-revalidate=86400');
+    }
+    res.setHeader('Content-Type', mime);
+    res.setHeader('Content-Encoding', enc);
+    res.setHeader('Vary', 'Accept-Encoding');
+    res.setHeader('ETag', etag);
+    res.setHeader('Content-Length', String(entry.buf.length));
+    if (req.method === 'HEAD') return res.status(200).end();
+    return res.status(200).end(entry.buf);
+});
+
+router.use(express.static('public', {
+    etag: true,
+    setHeaders: (res, filePath) => {
+        if (/\.html$/i.test(filePath)) {
+            res.setHeader('Cache-Control', 'no-cache');
+        } else if (/[\\\/]vendor[\\\/]/i.test(filePath) || /\.(png|jpg|jpeg|webp|svg|ico|woff2?)$/i.test(filePath)) {
+            res.setHeader('Cache-Control', 'public, max-age=86400, stale-while-revalidate=604800');
+        } else if (/\.(css|js)$/i.test(filePath)) {
+            res.setHeader('Cache-Control', 'public, max-age=3600, stale-while-revalidate=86400');
+        }
+    }
+}));
 
 db.serialize(() => {
-    db.run("CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT UNIQUE, password TEXT, description TEXT, icon TEXT, background TEXT, display_name TEXT, role TEXT DEFAULT 'uploader', stream_key TEXT)");
-    db.run("CREATE TABLE IF NOT EXISTS videos (id TEXT PRIMARY KEY, title TEXT, visibility TEXT, allowed_users TEXT, uploader_id INTEGER, status TEXT, description TEXT, password TEXT, views INTEGER DEFAULT 0, thumbnail TEXT DEFAULT 'thumbnail.jpg', show_on_home INTEGER DEFAULT 0, scheduled_at DATETIME, category TEXT DEFAULT 'movie', tags TEXT DEFAULT '', rating TEXT DEFAULT 'G', duration REAL DEFAULT 0, is_featured INTEGER DEFAULT 0, created_at DATETIME DEFAULT CURRENT_TIMESTAMP)");
-    db.run("CREATE TABLE IF NOT EXISTS comments (id INTEGER PRIMARY KEY AUTOINCREMENT, video_id TEXT, user_id INTEGER, username TEXT, content TEXT, created_at DATETIME DEFAULT CURRENT_TIMESTAMP)");
-    db.run("CREATE TABLE IF NOT EXISTS encoding_status (video_id TEXT, quality TEXT, status TEXT, progress INTEGER, PRIMARY KEY(video_id, quality))");
-    db.run("CREATE TABLE IF NOT EXISTS video_likes (video_id TEXT, user_id INTEGER, type TEXT, PRIMARY KEY(video_id, user_id))");
-    db.run("CREATE TABLE IF NOT EXISTS subscriptions (subscriber_id INTEGER, channel_id INTEGER, PRIMARY KEY(subscriber_id, channel_id))");
-    db.run("CREATE TABLE IF NOT EXISTS playlists (id TEXT PRIMARY KEY, title TEXT, visibility TEXT, user_id INTEGER, created_at DATETIME DEFAULT CURRENT_TIMESTAMP, thumbnail TEXT, description TEXT DEFAULT '')");
-    db.run("CREATE TABLE IF NOT EXISTS playlist_videos (playlist_id TEXT, video_id TEXT, added_at DATETIME DEFAULT CURRENT_TIMESTAMP, position INTEGER DEFAULT 0, season_number INTEGER DEFAULT 1, PRIMARY KEY(playlist_id, video_id))");
-    db.run("CREATE TABLE IF NOT EXISTS playlist_seasons (playlist_id TEXT, season_number INTEGER, title TEXT, thumbnail TEXT, description TEXT DEFAULT '', PRIMARY KEY(playlist_id, season_number))");
-    db.run("CREATE TABLE IF NOT EXISTS video_progress (user_id INTEGER, video_id TEXT, position REAL DEFAULT 0, updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(user_id, video_id))");
-    db.run("CREATE TABLE IF NOT EXISTS watchlist (user_id INTEGER, video_id TEXT, added_at DATETIME DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(user_id, video_id))");
-    db.run("CREATE TABLE IF NOT EXISTS live_streams (id TEXT PRIMARY KEY, title TEXT, description TEXT, uploader_id INTEGER, stream_key TEXT UNIQUE, is_live INTEGER DEFAULT 0, started_at DATETIME, viewer_count INTEGER DEFAULT 0, visibility TEXT DEFAULT 'public', thumbnail TEXT, category TEXT DEFAULT 'live', scheduled_at DATETIME, save_archive INTEGER DEFAULT 0, created_at DATETIME DEFAULT CURRENT_TIMESTAMP)");
-    db.run("CREATE TABLE IF NOT EXISTS live_chat (id INTEGER PRIMARY KEY AUTOINCREMENT, stream_id TEXT, user_id INTEGER, username TEXT, display_name TEXT, message TEXT, created_at DATETIME DEFAULT CURRENT_TIMESTAMP)");
-    db.run("CREATE TABLE IF NOT EXISTS daily_views (date TEXT, video_id TEXT, views INTEGER DEFAULT 0, PRIMARY KEY(date, video_id))");
-    db.run("CREATE TABLE IF NOT EXISTS transcode_settings (name TEXT PRIMARY KEY, height INTEGER, bitrate TEXT, crf INTEGER DEFAULT 23, preset TEXT DEFAULT 'fast', maxrate TEXT, bufsize TEXT, enabled INTEGER DEFAULT 1)");
-    db.run("CREATE TABLE IF NOT EXISTS categories (id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT UNIQUE, name TEXT, sort_order INTEGER DEFAULT 0)");
-    db.run("CREATE TABLE IF NOT EXISTS system_settings (key TEXT PRIMARY KEY, value TEXT)");
-    db.run("CREATE TABLE IF NOT EXISTS admin_audit_logs (id INTEGER PRIMARY KEY AUTOINCREMENT, actor_id INTEGER, actor_username TEXT, action TEXT, target TEXT, detail TEXT, ip TEXT, created_at DATETIME DEFAULT CURRENT_TIMESTAMP)");
-    db.run("CREATE TABLE IF NOT EXISTS video_chapters (id INTEGER PRIMARY KEY AUTOINCREMENT, video_id TEXT, title TEXT, start_sec REAL, end_sec REAL DEFAULT 0, kind TEXT DEFAULT 'chapter')");
-    db.run("CREATE TABLE IF NOT EXISTS video_heatmap (video_id TEXT, bucket INTEGER, hits INTEGER DEFAULT 0, PRIMARY KEY(video_id, bucket))");
-    db.run("CREATE TABLE IF NOT EXISTS share_links (token TEXT PRIMARY KEY, video_id TEXT, created_by INTEGER, expires_at DATETIME, max_views INTEGER DEFAULT 0, views_used INTEGER DEFAULT 0, note TEXT DEFAULT '', created_at DATETIME DEFAULT CURRENT_TIMESTAMP)");
-    db.run("CREATE TABLE IF NOT EXISTS user_profiles (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, name TEXT, avatar_color TEXT DEFAULT '#0ea5e9', is_kids INTEGER DEFAULT 0, max_rating TEXT DEFAULT 'all', pin_hash TEXT DEFAULT '', created_at DATETIME DEFAULT CURRENT_TIMESTAMP)");
-    db.run("CREATE TABLE IF NOT EXISTS profile_video_progress (user_id INTEGER, profile_id INTEGER, video_id TEXT, position REAL DEFAULT 0, updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(user_id, profile_id, video_id))");
-    db.run("CREATE TABLE IF NOT EXISTS profile_watchlist (user_id INTEGER, profile_id INTEGER, video_id TEXT, added_at DATETIME DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(user_id, profile_id, video_id))");
-    db.run("CREATE TABLE IF NOT EXISTS subtitle_cues (id INTEGER PRIMARY KEY AUTOINCREMENT, video_id TEXT, start_sec INTEGER, text TEXT)");
-    db.run("CREATE TABLE IF NOT EXISTS live_chat_bans (stream_id TEXT, user_id INTEGER, banned_until DATETIME, PRIMARY KEY(stream_id, user_id))");
+    if (!db.isMySQL) {
+        db.run("CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT UNIQUE, password TEXT, description TEXT, icon TEXT, background TEXT, display_name TEXT, role TEXT DEFAULT 'uploader', stream_key TEXT)");
+        db.run("CREATE TABLE IF NOT EXISTS videos (id TEXT PRIMARY KEY, title TEXT, visibility TEXT, allowed_users TEXT, uploader_id INTEGER, status TEXT, description TEXT, password TEXT, views INTEGER DEFAULT 0, thumbnail TEXT DEFAULT 'thumbnail.jpg', show_on_home INTEGER DEFAULT 0, scheduled_at DATETIME, category TEXT DEFAULT 'movie', tags TEXT DEFAULT '', rating TEXT DEFAULT 'G', duration REAL DEFAULT 0, is_featured INTEGER DEFAULT 0, created_at DATETIME DEFAULT CURRENT_TIMESTAMP)");
+        db.run("CREATE TABLE IF NOT EXISTS comments (id INTEGER PRIMARY KEY AUTOINCREMENT, video_id TEXT, user_id INTEGER, username TEXT, content TEXT, created_at DATETIME DEFAULT CURRENT_TIMESTAMP)");
+        db.run("CREATE TABLE IF NOT EXISTS encoding_status (video_id TEXT, quality TEXT, status TEXT, progress INTEGER, PRIMARY KEY(video_id, quality))");
+        db.run("CREATE TABLE IF NOT EXISTS video_likes (video_id TEXT, user_id INTEGER, type TEXT, PRIMARY KEY(video_id, user_id))");
+        db.run("CREATE TABLE IF NOT EXISTS subscriptions (subscriber_id INTEGER, channel_id INTEGER, PRIMARY KEY(subscriber_id, channel_id))");
+        db.run("CREATE TABLE IF NOT EXISTS playlists (id TEXT PRIMARY KEY, title TEXT, visibility TEXT, user_id INTEGER, created_at DATETIME DEFAULT CURRENT_TIMESTAMP, thumbnail TEXT, description TEXT DEFAULT '')");
+        db.run("CREATE TABLE IF NOT EXISTS playlist_videos (playlist_id TEXT, video_id TEXT, added_at DATETIME DEFAULT CURRENT_TIMESTAMP, position INTEGER DEFAULT 0, season_number INTEGER DEFAULT 1, PRIMARY KEY(playlist_id, video_id))");
+        db.run("CREATE TABLE IF NOT EXISTS playlist_seasons (playlist_id TEXT, season_number INTEGER, title TEXT, thumbnail TEXT, description TEXT DEFAULT '', PRIMARY KEY(playlist_id, season_number))");
+        db.run("CREATE TABLE IF NOT EXISTS video_progress (user_id INTEGER, video_id TEXT, position REAL DEFAULT 0, updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(user_id, video_id))");
+        db.run("CREATE TABLE IF NOT EXISTS watchlist (user_id INTEGER, video_id TEXT, added_at DATETIME DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(user_id, video_id))");
+        db.run("CREATE TABLE IF NOT EXISTS live_streams (id TEXT PRIMARY KEY, title TEXT, description TEXT, uploader_id INTEGER, stream_key TEXT UNIQUE, is_live INTEGER DEFAULT 0, started_at DATETIME, viewer_count INTEGER DEFAULT 0, visibility TEXT DEFAULT 'public', thumbnail TEXT, category TEXT DEFAULT 'live', scheduled_at DATETIME, save_archive INTEGER DEFAULT 0, created_at DATETIME DEFAULT CURRENT_TIMESTAMP)");
+        db.run("CREATE TABLE IF NOT EXISTS live_chat (id INTEGER PRIMARY KEY AUTOINCREMENT, stream_id TEXT, user_id INTEGER, username TEXT, display_name TEXT, message TEXT, created_at DATETIME DEFAULT CURRENT_TIMESTAMP)");
+        db.run("CREATE TABLE IF NOT EXISTS daily_views (date TEXT, video_id TEXT, views INTEGER DEFAULT 0, PRIMARY KEY(date, video_id))");
+        db.run("CREATE TABLE IF NOT EXISTS transcode_settings (name TEXT PRIMARY KEY, height INTEGER, bitrate TEXT, crf INTEGER DEFAULT 23, preset TEXT DEFAULT 'fast', maxrate TEXT, bufsize TEXT, enabled INTEGER DEFAULT 1)");
+        db.run("CREATE TABLE IF NOT EXISTS categories (id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT UNIQUE, name TEXT, sort_order INTEGER DEFAULT 0)");
+        db.run("CREATE TABLE IF NOT EXISTS system_settings (`key` TEXT PRIMARY KEY, value TEXT)");
+        db.run("CREATE TABLE IF NOT EXISTS admin_audit_logs (id INTEGER PRIMARY KEY AUTOINCREMENT, actor_id INTEGER, actor_username TEXT, action TEXT, target TEXT, detail TEXT, ip TEXT, created_at DATETIME DEFAULT CURRENT_TIMESTAMP)");
+        db.run("CREATE TABLE IF NOT EXISTS video_chapters (id INTEGER PRIMARY KEY AUTOINCREMENT, video_id TEXT, title TEXT, start_sec REAL, end_sec REAL DEFAULT 0, kind TEXT DEFAULT 'chapter')");
+        db.run("CREATE TABLE IF NOT EXISTS video_heatmap (video_id TEXT, bucket INTEGER, hits INTEGER DEFAULT 0, PRIMARY KEY(video_id, bucket))");
+        db.run("CREATE TABLE IF NOT EXISTS share_links (token TEXT PRIMARY KEY, video_id TEXT, created_by INTEGER, expires_at DATETIME, max_views INTEGER DEFAULT 0, views_used INTEGER DEFAULT 0, note TEXT DEFAULT '', created_at DATETIME DEFAULT CURRENT_TIMESTAMP)");
+        db.run("CREATE TABLE IF NOT EXISTS user_profiles (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, name TEXT, avatar_color TEXT DEFAULT '#0ea5e9', is_kids INTEGER DEFAULT 0, max_rating TEXT DEFAULT 'all', pin_hash TEXT DEFAULT '', created_at DATETIME DEFAULT CURRENT_TIMESTAMP)");
+        db.run("CREATE TABLE IF NOT EXISTS profile_video_progress (user_id INTEGER, profile_id INTEGER, video_id TEXT, position REAL DEFAULT 0, updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(user_id, profile_id, video_id))");
+        db.run("CREATE TABLE IF NOT EXISTS device_video_progress (user_id INTEGER, profile_id INTEGER, device_id TEXT, video_id TEXT, position REAL DEFAULT 0, updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(user_id, profile_id, device_id, video_id))");
+        db.run("CREATE TABLE IF NOT EXISTS profile_watchlist (user_id INTEGER, profile_id INTEGER, video_id TEXT, added_at DATETIME DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(user_id, profile_id, video_id))");
+        db.run("CREATE TABLE IF NOT EXISTS subtitle_cues (id INTEGER PRIMARY KEY AUTOINCREMENT, video_id TEXT, start_sec INTEGER, text TEXT)");
+        db.run("CREATE TABLE IF NOT EXISTS live_chat_bans (stream_id TEXT, user_id INTEGER, banned_until DATETIME, PRIMARY KEY(stream_id, user_id))");
+        db.run("CREATE TABLE IF NOT EXISTS user_devices (id TEXT PRIMARY KEY, user_id INTEGER NOT NULL, name TEXT NOT NULL, device_type TEXT DEFAULT 'android_tv', platform TEXT DEFAULT 'android', app_version TEXT DEFAULT '', capabilities TEXT, last_ip TEXT DEFAULT '', last_seen_at DATETIME DEFAULT CURRENT_TIMESTAMP, created_at DATETIME DEFAULT CURRENT_TIMESTAMP)");
+        db.run("CREATE TABLE IF NOT EXISTS tv_auth_codes (device_code TEXT PRIMARY KEY, user_code TEXT UNIQUE NOT NULL, device_id TEXT DEFAULT '', device_name TEXT DEFAULT 'Android TV', device_type TEXT DEFAULT 'android_tv', status TEXT DEFAULT 'pending', approved_user_id INTEGER, approved_profile_id INTEGER DEFAULT 0, issued_token TEXT, client_ip TEXT DEFAULT '', expires_at INTEGER NOT NULL, created_at DATETIME DEFAULT CURRENT_TIMESTAMP)");
+        db.run("CREATE TABLE IF NOT EXISTS comment_likes (comment_id INTEGER NOT NULL, user_id INTEGER NOT NULL, created_at DATETIME DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(comment_id, user_id))");
+        db.run("CREATE TABLE IF NOT EXISTS user_notifications (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, actor_id INTEGER DEFAULT 0, type TEXT DEFAULT 'video', video_id TEXT DEFAULT '', title TEXT DEFAULT '', body TEXT DEFAULT '', url TEXT DEFAULT '', is_read INTEGER DEFAULT 0, created_at DATETIME DEFAULT CURRENT_TIMESTAMP)");
 
-    // 既存テーブルへのカラム追加対応 (エラーは無視)
-    db.run("ALTER TABLE users ADD COLUMN token_version INTEGER DEFAULT 1", () => {});
-    db.run("ALTER TABLE users ADD COLUMN totp_secret TEXT DEFAULT ''", () => {});
-    db.run("ALTER TABLE users ADD COLUMN totp_enabled INTEGER DEFAULT 0", () => {});
-    db.run("ALTER TABLE users ADD COLUMN subtitle_settings TEXT DEFAULT ''", () => {});
-    db.run("ALTER TABLE users ADD COLUMN player_settings TEXT DEFAULT ''", () => {});
-    db.run("ALTER TABLE playlists ADD COLUMN auto_sync_interval_hours INTEGER DEFAULT 0", () => {});
-    db.run("ALTER TABLE playlists ADD COLUMN last_synced_at DATETIME", () => {});
-    db.run("ALTER TABLE playlists ADD COLUMN metadata_json TEXT DEFAULT ''", () => {});
-    db.run("ALTER TABLE live_streams ADD COLUMN save_archive INTEGER DEFAULT 1", () => {});
-    db.run("ALTER TABLE live_streams ADD COLUMN slow_mode_sec INTEGER DEFAULT 0", () => {});
-    db.run("ALTER TABLE live_streams ADD COLUMN pinned_message TEXT DEFAULT ''", () => {});
-    db.run("ALTER TABLE live_streams ADD COLUMN ng_words TEXT DEFAULT ''", () => {});
-    db.run("ALTER TABLE videos ADD COLUMN archive_stream_id TEXT DEFAULT ''", () => {});
-    db.run("ALTER TABLE videos ADD COLUMN archive_started_at DATETIME", () => {});
-    db.run("ALTER TABLE live_streams ADD COLUMN password TEXT", () => {});
-    db.run("ALTER TABLE comments ADD COLUMN user_id INTEGER", () => {});
-    db.run("ALTER TABLE videos ADD COLUMN orig_width INTEGER DEFAULT 0", () => {});
-    db.run("ALTER TABLE videos ADD COLUMN orig_height INTEGER DEFAULT 0", () => {});
-    db.run("ALTER TABLE videos ADD COLUMN transcode_mode TEXT DEFAULT 'pre'", () => {});
-    db.run("ALTER TABLE videos ADD COLUMN last_viewed_at DATETIME", () => {});
-    db.run("ALTER TABLE videos ADD COLUMN storage_location TEXT DEFAULT 'local'", () => {});
-    db.run("ALTER TABLE videos ADD COLUMN remote_size INTEGER DEFAULT 0", () => {});
-    db.run("ALTER TABLE transcode_settings ADD COLUMN enabled INTEGER DEFAULT 1", () => {});
-    db.run("ALTER TABLE encoding_status ADD COLUMN error_msg TEXT", () => {});
-    db.run("ALTER TABLE playlists ADD COLUMN description TEXT DEFAULT ''", () => {});
-    db.run("ALTER TABLE playlist_videos ADD COLUMN season_number INTEGER DEFAULT 1", () => {});
-    db.run("ALTER TABLE videos ADD COLUMN source_url TEXT DEFAULT ''", () => {});
-    db.run("ALTER TABLE playlists ADD COLUMN source_url TEXT DEFAULT ''", () => {});
-    db.run("ALTER TABLE videos ADD COLUMN has_sprite INTEGER DEFAULT 0", () => {});
+        // 既存テーブルへのカラム追加対応 (エラーは無視)
+        db.run("ALTER TABLE users ADD COLUMN history_paused INTEGER DEFAULT 0", () => {});
+        db.run("ALTER TABLE users ADD COLUMN channel_visibility TEXT DEFAULT 'public'", () => {});
+        db.run("ALTER TABLE users ADD COLUMN channel_privacy_json TEXT DEFAULT ''", () => {});
+        db.run("ALTER TABLE users ADD COLUMN google_sub TEXT DEFAULT ''", () => {});
+        db.run("ALTER TABLE users ADD COLUMN google_email TEXT DEFAULT ''", () => {});
+        db.run("CREATE TABLE IF NOT EXISTS user_passkeys (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, credential_id TEXT UNIQUE NOT NULL, public_key TEXT NOT NULL, algorithm INTEGER DEFAULT -7, counter INTEGER DEFAULT 0, kind TEXT DEFAULT 'webauthn', device_name TEXT DEFAULT '', transports TEXT DEFAULT '', created_at DATETIME DEFAULT CURRENT_TIMESTAMP, last_used_at DATETIME NULL)", () => {});
+        db.run("CREATE INDEX IF NOT EXISTS idx_user_passkeys_user ON user_passkeys(user_id)", () => {});
+        db.run("ALTER TABLE comments ADD COLUMN parent_id INTEGER DEFAULT 0", () => {});
+        db.run("ALTER TABLE comments ADD COLUMN is_pinned INTEGER DEFAULT 0", () => {});
+        db.run("ALTER TABLE comments ADD COLUMN is_hearted INTEGER DEFAULT 0", () => {});
+        db.run("ALTER TABLE comments ADD COLUMN likes_count INTEGER DEFAULT 0", () => {});
+        db.run("ALTER TABLE users ADD COLUMN token_version INTEGER DEFAULT 1", () => {});
+        db.run("ALTER TABLE users ADD COLUMN totp_secret TEXT DEFAULT ''", () => {});
+        db.run("ALTER TABLE users ADD COLUMN totp_enabled INTEGER DEFAULT 0", () => {});
+        db.run("ALTER TABLE users ADD COLUMN subtitle_settings TEXT DEFAULT ''", () => {});
+        db.run("ALTER TABLE users ADD COLUMN player_settings TEXT DEFAULT ''", () => {});
+        db.run("ALTER TABLE playlists ADD COLUMN auto_sync_interval_hours INTEGER DEFAULT 0", () => {});
+        db.run("ALTER TABLE playlists ADD COLUMN last_synced_at DATETIME", () => {});
+        db.run("ALTER TABLE playlists ADD COLUMN metadata_json TEXT DEFAULT ''", () => {});
+        db.run("ALTER TABLE live_streams ADD COLUMN save_archive INTEGER DEFAULT 1", () => {});
+        db.run("ALTER TABLE live_streams ADD COLUMN slow_mode_sec INTEGER DEFAULT 0", () => {});
+        db.run("ALTER TABLE live_streams ADD COLUMN pinned_message TEXT DEFAULT ''", () => {});
+        db.run("ALTER TABLE live_streams ADD COLUMN ng_words TEXT DEFAULT ''", () => {});
+        db.run("ALTER TABLE videos ADD COLUMN archive_stream_id TEXT DEFAULT ''", () => {});
+        db.run("ALTER TABLE videos ADD COLUMN archive_started_at DATETIME", () => {});
+        db.run("ALTER TABLE live_streams ADD COLUMN password TEXT", () => {});
+        db.run("ALTER TABLE comments ADD COLUMN user_id INTEGER", () => {});
+        db.run("ALTER TABLE videos ADD COLUMN orig_width INTEGER DEFAULT 0", () => {});
+        db.run("ALTER TABLE videos ADD COLUMN orig_height INTEGER DEFAULT 0", () => {});
+        db.run("ALTER TABLE videos ADD COLUMN transcode_mode TEXT DEFAULT 'pre'", () => {});
+        db.run("ALTER TABLE videos ADD COLUMN last_viewed_at DATETIME", () => {});
+        db.run("ALTER TABLE videos ADD COLUMN storage_location TEXT DEFAULT 'local'", () => {});
+        db.run("ALTER TABLE videos ADD COLUMN remote_size INTEGER DEFAULT 0", () => {});
+        db.run("ALTER TABLE transcode_settings ADD COLUMN enabled INTEGER DEFAULT 1", () => {});
+        db.run("ALTER TABLE encoding_status ADD COLUMN error_msg TEXT", () => {});
+        db.run("ALTER TABLE playlists ADD COLUMN description TEXT DEFAULT ''", () => {});
+        db.run("ALTER TABLE playlist_videos ADD COLUMN season_number INTEGER DEFAULT 1", () => {});
+        db.run("ALTER TABLE videos ADD COLUMN source_url TEXT DEFAULT ''", () => {});
+        db.run("ALTER TABLE playlists ADD COLUMN source_url TEXT DEFAULT ''", () => {});
+        db.run("ALTER TABLE videos ADD COLUMN has_sprite INTEGER DEFAULT 0", () => {});
+        db.run("ALTER TABLE videos ADD COLUMN ai_generated INTEGER DEFAULT 0", () => {});
 
-    // パフォーマンス最適化用セカンダリインデックス
-    db.run("CREATE INDEX IF NOT EXISTS idx_videos_status_vis_created ON videos(status, visibility, created_at DESC)");
-    db.run("CREATE INDEX IF NOT EXISTS idx_videos_uploader ON videos(uploader_id, created_at DESC)");
-    db.run("CREATE INDEX IF NOT EXISTS idx_videos_source_url ON videos(source_url)");
-    db.run("CREATE INDEX IF NOT EXISTS idx_videos_category ON videos(category)");
-    db.run("CREATE INDEX IF NOT EXISTS idx_playlist_videos_pl_season_pos ON playlist_videos(playlist_id, season_number, position)");
-    db.run("CREATE INDEX IF NOT EXISTS idx_playlist_videos_vid ON playlist_videos(video_id)");
-    db.run("CREATE INDEX IF NOT EXISTS idx_video_progress_user_updated ON video_progress(user_id, updated_at DESC)");
-    db.run("CREATE INDEX IF NOT EXISTS idx_prof_progress_user_prof_updated ON profile_video_progress(user_id, profile_id, updated_at DESC)");
-    db.run("CREATE INDEX IF NOT EXISTS idx_prof_watchlist_user_prof_added ON profile_watchlist(user_id, profile_id, added_at DESC)");
-    db.run("CREATE INDEX IF NOT EXISTS idx_comments_video ON comments(video_id, id DESC)");
-    db.run("CREATE INDEX IF NOT EXISTS idx_daily_views_vid_date ON daily_views(video_id, date)");
-    db.run("CREATE INDEX IF NOT EXISTS idx_encoding_status_vid ON encoding_status(video_id)");
-    db.run("CREATE INDEX IF NOT EXISTS idx_audit_logs_created ON admin_audit_logs(created_at DESC)");
-    db.run("CREATE INDEX IF NOT EXISTS idx_video_chapters_vid ON video_chapters(video_id, start_sec)");
-    db.run("CREATE INDEX IF NOT EXISTS idx_subtitle_cues_vid ON subtitle_cues(video_id)");
-    db.run("CREATE INDEX IF NOT EXISTS idx_share_links_vid ON share_links(video_id)");
-    db.run("CREATE VIRTUAL TABLE IF NOT EXISTS subtitle_cues_fts USING fts5(video_id UNINDEXED, start_sec UNINDEXED, text)", () => {});
+        // パフォーマンス最適化用セカンダリインデックス
+        db.run("CREATE INDEX IF NOT EXISTS idx_videos_status_vis_created ON videos(status, visibility, created_at DESC)");
+        db.run("CREATE INDEX IF NOT EXISTS idx_videos_uploader ON videos(uploader_id, created_at DESC)");
+        db.run("CREATE INDEX IF NOT EXISTS idx_videos_source_url ON videos(source_url)");
+        db.run("CREATE INDEX IF NOT EXISTS idx_videos_category ON videos(category)");
+        db.run("CREATE INDEX IF NOT EXISTS idx_playlist_videos_pl_season_pos ON playlist_videos(playlist_id, season_number, position)");
+        db.run("CREATE INDEX IF NOT EXISTS idx_playlist_videos_vid ON playlist_videos(video_id)");
+        db.run("CREATE INDEX IF NOT EXISTS idx_video_progress_user_updated ON video_progress(user_id, updated_at DESC)");
+        db.run("CREATE INDEX IF NOT EXISTS idx_prof_progress_user_prof_updated ON profile_video_progress(user_id, profile_id, updated_at DESC)");
+        db.run("CREATE INDEX IF NOT EXISTS idx_dev_progress_user_prof_dev ON device_video_progress(user_id, profile_id, device_id, updated_at DESC)");
+        db.run("CREATE INDEX IF NOT EXISTS idx_prof_watchlist_user_prof_added ON profile_watchlist(user_id, profile_id, added_at DESC)");
+        db.run("CREATE INDEX IF NOT EXISTS idx_comments_video ON comments(video_id, id DESC)");
+        db.run("CREATE INDEX IF NOT EXISTS idx_daily_views_vid_date ON daily_views(video_id, date)");
+        db.run("CREATE INDEX IF NOT EXISTS idx_encoding_status_vid ON encoding_status(video_id)");
+        db.run("CREATE INDEX IF NOT EXISTS idx_audit_logs_created ON admin_audit_logs(created_at DESC)");
+        db.run("CREATE INDEX IF NOT EXISTS idx_video_chapters_vid ON video_chapters(video_id, start_sec)");
+        db.run("CREATE INDEX IF NOT EXISTS idx_subtitle_cues_vid ON subtitle_cues(video_id)");
+        db.run("CREATE INDEX IF NOT EXISTS idx_share_links_vid ON share_links(video_id)");
+        db.run("CREATE VIRTUAL TABLE IF NOT EXISTS subtitle_cues_fts USING fts5(video_id UNINDEXED, start_sec UNINDEXED, text)", () => {});
 
-    // SQLite FTS5 全文検索インデックス初期化 (未対応環境では自動でLIKEフォールバック)
-    db.run("CREATE VIRTUAL TABLE IF NOT EXISTS videos_fts USING fts5(video_id UNINDEXED, title, tags, description)", (ftsErr) => {
-        if (ftsErr) {
-            console.warn('[FTS5 Unavailable]:', ftsErr.message);
-            fts5Available = false;
-        } else {
-            fts5Available = true;
-            setTimeout(() => rebuildVideosFts(), 1500);
-        }
-    });
+        // 旧フォーマットの scheduled_at ('T'区切り) をスペース区切りに正規化
+        db.run("UPDATE videos SET scheduled_at = REPLACE(scheduled_at, 'T', ' ') WHERE scheduled_at LIKE '%T%'", () => {});
+        db.run("UPDATE live_streams SET scheduled_at = REPLACE(scheduled_at, 'T', ' ') WHERE scheduled_at LIKE '%T%'", () => {});
 
-    // 起動時の初期化: 前回の未切断ライブ状態をリセット & デフォルトアーカイブ保存を有効化
+        // SQLite FTS5 全文検索インデックス初期化 (未対応環境では自動でLIKEフォールバック)
+        db.run("CREATE VIRTUAL TABLE IF NOT EXISTS videos_fts USING fts5(video_id UNINDEXED, title, tags, description)", (ftsErr) => {
+            if (ftsErr) {
+                console.warn('[FTS5 Unavailable]:', ftsErr.message);
+                fts5Available = false;
+            } else {
+                fts5Available = true;
+                setTimeout(() => rebuildVideosFts(), 1500);
+            }
+        });
+    }
+
+    // 起動時の初期化: 前回の未切断ライブ状態をリセット & デフォルトアーカイブ保存を有効化 & 公開動画のホーム表示フラグを同期
     db.run("UPDATE live_streams SET is_live = 0");
     db.run("UPDATE live_streams SET save_archive = 1 WHERE save_archive = 0 OR save_archive IS NULL");
+    db.run("UPDATE videos SET show_on_home = 1 WHERE visibility = 'public' AND (show_on_home IS NULL OR show_on_home = 0)");
 
     // 既存動画の解像度 (幅・高さ) を2並列で自動検出して補完 (起動時スパイク防止)
     setTimeout(() => {
@@ -437,6 +776,8 @@ db.serialize(() => {
         keep_original: '1',
         generate_seek_sprites: '1',
         default_register_role: 'uploader',
+        google_oauth_client_id: '',
+        google_oauth_allow_register: '1',
         webhook_url: '',
         webhook_notify_events: 'batch_done,error,live_start',
         remote_storage_enabled: '0',
@@ -456,11 +797,11 @@ db.serialize(() => {
         hls_codec: 'h264'
     };
     Object.entries(defaultSysSettings).forEach(([k, v]) => {
-        db.run("INSERT OR IGNORE INTO system_settings (key, value) VALUES (?, ?)", [k, v]);
+        db.run("INSERT OR IGNORE INTO system_settings (`key`, value) VALUES (?, ?)", [k, v]);
     });
 
     // デフォルトカテゴリ初期投入 (初回のみ。以降削除しても再起動時に勝手に追加しない)
-    db.get("SELECT value FROM system_settings WHERE key = 'categories_initialized'", (err, initRow) => {
+    db.get("SELECT value FROM system_settings WHERE `key` = 'categories_initialized'", (err, initRow) => {
         if (!initRow) {
             db.get("SELECT COUNT(*) as count FROM categories", (err2, row) => {
                 if (!row || row.count === 0) {
@@ -476,7 +817,7 @@ db.serialize(() => {
                         db.run("INSERT OR IGNORE INTO categories (slug, name, sort_order) VALUES (?, ?, ?)", [slug, name, sort]);
                     });
                 }
-                db.run("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('categories_initialized', '1')");
+                db.run("INSERT OR REPLACE INTO system_settings (`key`, value) VALUES ('categories_initialized', '1')");
             });
         }
     });
@@ -528,19 +869,35 @@ function recordAuditLog(req, action, target = '', detail = '') {
     } catch (e) {}
 }
 
-// SSRF 対策: プライベートIP・ループバック・メタデータIPへの外部リクエストを拒否
+// SSRF 対策: プライベートIP・ループバック・メタデータIP・IPv6予約帯への外部リクエストを拒否
 function isPrivateOrReservedIp(ip) {
     if (!ip) return true;
-    const clean = String(ip).replace(/^::ffff:/i, '');
-    if (clean === '::1' || clean === '::' || /^fe80:/i.test(clean) || /^fc/i.test(clean) || /^fd/i.test(clean)) return true;
+    const raw = String(ip).trim().toLowerCase();
+    // IPv4-mapped IPv6 (dotted ::ffff:127.0.0.1 or hex ::ffff:7f00:1)
+    let clean = raw.replace(/^::ffff:/i, '');
+    if (/^[0-9a-f]{1,4}:[0-9a-f]{1,4}$/.test(clean) && raw.startsWith('::ffff:')) {
+        const [hi, lo] = clean.split(':').map(h => parseInt(h, 16));
+        clean = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+    }
+    if (clean === '::1' || clean === '::' || clean === '0:0:0:0:0:0:0:1' || clean === '0:0:0:0:0:0:0:0') return true;
+    if (/^(fe[89ab][0-9a-f]:|fc[0-9a-f]{2}:|fd[0-9a-f]{2}:|ff[0-9a-f]{2}:|100::|64:ff9b:|2001:db8:|2001:0:|2002:)/i.test(clean)) return true;
+    if (clean.includes(':')) {
+        // IPv4-compatible IPv6 (::127.0.0.1)
+        const v4tail = clean.match(/::(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/);
+        if (v4tail) clean = v4tail[1];
+        else return false;
+    }
     const parts = clean.split('.').map(n => parseInt(n, 10));
-    if (parts.length !== 4 || parts.some(n => isNaN(n) || n < 0 || n > 255)) return false;
-    const [a, b] = parts;
+    if (parts.length !== 4 || parts.some(n => isNaN(n) || n < 0 || n > 255)) return true;
+    const [a, b, c] = parts;
     if (a === 0 || a === 10 || a === 127) return true;
     if (a === 169 && b === 254) return true;
     if (a === 172 && b >= 16 && b <= 31) return true;
     if (a === 192 && b === 168) return true;
+    if (a === 192 && b === 0 && (c === 0 || c === 2)) return true;
+    if (a === 198 && (b === 18 || b === 19)) return true;
     if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT / Tailscale
+    if (a >= 224) return true; // Multicast & Reserved
     return false;
 }
 
@@ -554,14 +911,21 @@ async function validateSafeExternalUrl(rawUrl, { allowPrivate = false } = {}) {
     if (u.protocol !== 'http:' && u.protocol !== 'https:') {
         return { ok: false, error: 'http:// または https:// のみ許可されています' };
     }
-    const host = (u.hostname || '').toLowerCase();
+    const host = (u.hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
     if (!host) return { ok: false, error: 'ホスト名が不正です' };
     if (!allowPrivate) {
-        if (host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')) {
+        if (host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal') || host.endsWith('.localhost')) {
             return { ok: false, error: 'ローカルネットワーク向けURLはセキュリティ上許可されていません' };
+        }
+        if (/^(\d+\.){3}\d+$/.test(host) || host.includes(':')) {
+            if (isPrivateOrReservedIp(host)) {
+                return { ok: false, error: '内部IPアドレスへのアクセスはブロックされました (SSRF対策)' };
+            }
+            return { ok: true, url: u.href };
         }
         try {
             const addrs = await dns.promises.lookup(host, { all: true });
+            if (!addrs || addrs.length === 0) return { ok: false, error: 'ホスト名を解決できませんでした' };
             for (const item of addrs) {
                 if (isPrivateOrReservedIp(item.address)) {
                     return { ok: false, error: '内部IPアドレスへのアクセスはブロックされました (SSRF対策)' };
@@ -572,6 +936,28 @@ async function validateSafeExternalUrl(rawUrl, { allowPrivate = false } = {}) {
         }
     }
     return { ok: true, url: u.href };
+}
+
+// 3xxリダイレクト先も毎ホップ SSRF 検証する安全な外部 fetch ヘルパー
+async function safeFetchExternal(startUrl, fetchOpts = {}, maxRedirects = 5) {
+    let currentUrl = String(startUrl || '').trim();
+    for (let hop = 0; hop <= maxRedirects; hop++) {
+        const chk = await validateSafeExternalUrl(currentUrl);
+        if (!chk.ok) throw new Error(chk.error || '許可されていないURLです');
+        const resp = await fetch(currentUrl, { ...fetchOpts, redirect: 'manual' });
+        if (resp.status >= 300 && resp.status < 400) {
+            const loc = resp.headers.get('location');
+            if (!loc) return { resp, finalUrl: currentUrl };
+            currentUrl = new URL(loc, currentUrl).href;
+            continue;
+        }
+        return { resp, finalUrl: currentUrl };
+    }
+    throw new Error('リダイレクト回数が上限を超えました');
+}
+
+function sanitizeHeaderValue(val) {
+    return String(val || '').replace(/[\r\n\0]+/g, '').trim().slice(0, 1024);
 }
 
 // RFC 6238 TOTP (Google Authenticator 等) 純Node実装
@@ -605,14 +991,114 @@ function computeTotpAt(secret, counter) {
     const code = ((hmac[offset] & 0x7f) << 24) | ((hmac[offset + 1] & 0xff) << 16) | ((hmac[offset + 2] & 0xff) << 8) | (hmac[offset + 3] & 0xff);
     return String(code % 1000000).padStart(6, '0');
 }
-function verifyTotpCode(secret, tokenStr) {
+const revokedJtiMap = new Map(); // jti -> expiresAtMs
+const pendingTotpSetupMap = new Map(); // userId -> { secret, expiresAt }
+const usedTotpStepMap = new Map(); // `${userId}:${step}` -> expiresAtMs
+const accountAuthFailMap = new Map(); // username/key -> { count, resetAt }
+
+// 永続トークン失効テーブル (再起動後もログアウト済みJWTを確実に無効維持) & 既存平文2FAシークレット自動暗号化
+const loadRevokedTokens = () => {
+    const now = Date.now();
+    db.run("DELETE FROM revoked_tokens WHERE expires_at <= ?", [now], () => {});
+    db.all("SELECT jti, expires_at FROM revoked_tokens WHERE expires_at > ?", [now], (err, rows) => {
+        if (!err && Array.isArray(rows)) {
+            rows.forEach(r => revokedJtiMap.set(r.jti, Number(r.expires_at)));
+        }
+    });
+};
+if (db.isMySQL) {
+    loadRevokedTokens();
+} else {
+    db.run("CREATE TABLE IF NOT EXISTS revoked_tokens (jti TEXT PRIMARY KEY, expires_at INTEGER)", loadRevokedTokens);
+}
+setTimeout(() => {
+    // 既存の平文 totp_secret を AES-256-GCM へ透過マイグレーション
+    db.all("SELECT id, totp_secret FROM users WHERE totp_secret IS NOT NULL AND TRIM(totp_secret) != '' AND totp_secret NOT LIKE 'enc:v1:%'", [], (err, rows) => {
+        if (!err && Array.isArray(rows)) {
+            rows.forEach(r => {
+                const enc = encryptSecret(r.totp_secret);
+                if (enc) db.run("UPDATE users SET totp_secret = ? WHERE id = ?", [enc, r.id], () => {});
+            });
+        }
+    });
+}, 2000);
+
+function revokeJwtJti(jti, expMs) {
+    if (!jti) return;
+    if (revokedJtiMap.size > 50000) {
+        const oldest = revokedJtiMap.keys().next().value;
+        if (oldest) revokedJtiMap.delete(oldest);
+    }
+    revokedJtiMap.set(jti, expMs);
+    db.run("INSERT OR REPLACE INTO revoked_tokens (jti, expires_at) VALUES (?, ?)", [jti, expMs], () => {});
+}
+
+function verifyTotpCode(secret, tokenStr, userId = null) {
     const code = String(tokenStr || '').replace(/\s+/g, '');
     if (!/^\d{6}$/.test(code) || !secret) return false;
     const step = Math.floor(Date.now() / 30000);
     for (let w = -1; w <= 1; w++) {
-        if (computeTotpAt(secret, step + w) === code) return true;
+        const candStep = step + w;
+        const expected = computeTotpAt(secret, candStep);
+        if (expected.length === code.length && crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(code))) {
+            if (userId !== null) {
+                const replayKey = `${userId}:${candStep}`;
+                const usedExp = usedTotpStepMap.get(replayKey);
+                if (usedExp && usedExp > Date.now()) return false; // 同一30秒窓のリプレイ拒否
+                usedTotpStepMap.set(replayKey, Date.now() + 90 * 1000);
+            }
+            return true;
+        }
     }
     return false;
+}
+
+function checkAccountFailLimit(key, maxAttempts = 10, windowMs = 15 * 60 * 1000) {
+    const now = Date.now();
+    const rec = accountAuthFailMap.get(key);
+    if (rec && now < rec.resetAt && rec.count >= maxAttempts) return false;
+    return true;
+}
+
+function recordAccountFail(key, windowMs = 15 * 60 * 1000) {
+    const now = Date.now();
+    const prev = accountAuthFailMap.get(key);
+    const rec = (prev && now < prev.resetAt) ? prev : { count: 0, resetAt: now + windowMs };
+    rec.count++;
+    accountAuthFailMap.set(key, rec);
+}
+
+function clearAccountFail(key) {
+    accountAuthFailMap.delete(key);
+}
+
+function signProfileCookieValue(userId, tokenVersion, profileId) {
+    const payload = `${Number(userId)}:${Number(tokenVersion || 1)}:${Number(profileId)}`;
+    const mac = crypto.createHmac('sha256', SECRET_KEY).update('prof:' + payload).digest('base64url').slice(0, 22);
+    return `${payload}.${mac}`;
+}
+
+function verifyProfileCookieValue(raw, userId, tokenVersion) {
+    if (!raw || typeof raw !== 'string') return 0;
+    const dot = raw.lastIndexOf('.');
+    if (dot <= 0) return 0;
+    const payload = raw.slice(0, dot);
+    const mac = raw.slice(dot + 1);
+    const parts = payload.split(':');
+    if (parts.length !== 3) return 0;
+    const [u, tv, pid] = parts.map(Number);
+    if (u !== Number(userId) || tv !== Number(tokenVersion || 1) || !(pid > 0)) return 0;
+    const expected = crypto.createHmac('sha256', SECRET_KEY).update('prof:' + payload).digest('base64url').slice(0, 22);
+    if (mac.length !== expected.length) return 0;
+    if (!crypto.timingSafeEqual(Buffer.from(mac), Buffer.from(expected))) return 0;
+    return pid;
+}
+
+function clearProfileCookie(req, res) {
+    const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
+    const parts = ['sc_profile_id=', 'HttpOnly', 'Path=/video', 'SameSite=Lax', 'Max-Age=0'];
+    if (isHttps) parts.push('Secure');
+    res.append('Set-Cookie', parts.join('; '));
 }
 
 // Cookie ヘルパー & 短期署名ストリームトークン (有効期限 2時間・特定動画限定)
@@ -653,7 +1139,7 @@ function clearAuthCookie(req, res) {
 
 function signUserJwt(user) {
     return jwt.sign(
-        { id: user.id, username: user.username, tv: Number(user.token_version || 1) },
+        { id: user.id, username: user.username, tv: Number(user.token_version || 1), jti: crypto.randomBytes(12).toString('hex') },
         SECRET_KEY,
         { expiresIn: '30d' }
     );
@@ -694,7 +1180,7 @@ function invalidateUserAuthCache(userId = null) {
 }
 
 function checkAuthRateLimit(req, res, next) {
-    const ip = req.ip || req.headers['x-forwarded-for'] || 'unknown';
+    const ip = String(req.ip || (req.socket && req.socket.remoteAddress) || 'unknown').replace(/^::ffff:/i, '');
     const now = Date.now();
     let rec = authRateLimitMap.get(ip);
     if (!rec || now > rec.resetAt) {
@@ -727,6 +1213,19 @@ setInterval(() => {
     for (const [uid, entry] of userAuthCache.entries()) {
         if (now > entry.expiresAt) userAuthCache.delete(uid);
     }
+    for (const [jti, exp] of revokedJtiMap.entries()) {
+        if (now > exp) revokedJtiMap.delete(jti);
+    }
+    db.run("DELETE FROM revoked_tokens WHERE expires_at <= ?", [now], () => {});
+    for (const [k, exp] of usedTotpStepMap.entries()) {
+        if (now > exp) usedTotpStepMap.delete(k);
+    }
+    for (const [uid, ent] of pendingTotpSetupMap.entries()) {
+        if (now > ent.expiresAt) pendingTotpSetupMap.delete(uid);
+    }
+    for (const [k, rec] of accountAuthFailMap.entries()) {
+        if (now > rec.resetAt) accountAuthFailMap.delete(k);
+    }
 }, 30 * 60 * 1000);
 
 const userProfileCache = new Map(); // userId -> { profiles, expiresAt }
@@ -739,10 +1238,25 @@ function invalidateUserProfileCache(userId) {
 function attachActiveProfile(req, cookies, cb) {
     if (!req.user) return cb();
     const uid = Number(req.user.id);
-    const reqPid = parseInt(req.headers['x-profile-id'] || cookies.sc_profile_id || '', 10) || 0;
+    const tv = Number(req.user.token_version || 1);
+    // 署名済み HttpOnly Cookie を最優先。署名済みCookieがある場合はクライアント任意ヘッダーでのキッズ回避を防止
+    const signedPid = verifyProfileCookieValue(cookies.sc_profile_id || '', uid, tv);
+    const headerPid = signedPid ? 0 : (parseInt(req.headers['x-profile-id'] || '', 10) || 0);
 
     const finalize = (profiles) => {
-        const picked = (reqPid > 0 && profiles.find(p => Number(p.id) === reqPid)) || profiles[0];
+        let picked = null;
+        if (signedPid > 0) {
+            picked = profiles.find(p => Number(p.id) === signedPid) || null;
+        }
+        if (!picked && headerPid > 0) {
+            // 署名Cookie未設定時でも、PIN保護プロフィールへのヘッダー切替は絶対に許可しない
+            const cand = profiles.find(p => Number(p.id) === headerPid);
+            if (cand && !cand.pin_hash) picked = cand;
+        }
+        if (!picked) {
+            // デフォルト選択: PINなしプロフィールがあればそれを優先、なければ先頭
+            picked = profiles.find(p => !p.pin_hash) || profiles[0];
+        }
         if (picked) {
             req.activeProfile = {
                 id: Number(picked.id),
@@ -782,35 +1296,60 @@ function attachActiveProfile(req, cookies, cb) {
     });
 }
 
+function extractJwtTokenFromReq(req, cookies = null) {
+    const cMap = cookies || parseCookies(req);
+    const authHdr = req && req.headers ? req.headers['authorization'] : '';
+    let bearer = '';
+    if (authHdr && authHdr.startsWith('Bearer ')) {
+        const raw = authHdr.slice(7).trim();
+        if (raw && raw !== 'cookie-session' && raw !== 'cookie' && raw !== 'null' && raw !== 'undefined') {
+            bearer = raw;
+        }
+    }
+    return bearer || cMap.sc_auth || '';
+}
+
+function verifyUserJwtAsync(token) {
+    return new Promise((resolve) => {
+        if (!token) return resolve(null);
+        jwt.verify(token, SECRET_KEY, (err, decoded) => {
+            if (err || !decoded || !decoded.id) return resolve(null);
+            if (typeof decoded.tv !== 'number') return resolve(null);
+            if (decoded.jti && revokedJtiMap.has(decoded.jti)) return resolve(null);
+            const uid = Number(decoded.id);
+            const cached = userAuthCache.get(uid);
+            if (cached && cached.expiresAt > Date.now()) {
+                const user = cached.user;
+                if (Number(decoded.tv) === Number(user.token_version || 1)) {
+                    return resolve({ user, decoded });
+                }
+                return resolve(null);
+            }
+            db.get("SELECT * FROM users WHERE id = ?", [uid], (err2, user) => {
+                if (!err2 && user) {
+                    userAuthCache.set(uid, { user, expiresAt: Date.now() + USER_AUTH_CACHE_TTL });
+                    if (Number(decoded.tv) === Number(user.token_version || 1)) {
+                        return resolve({ user, decoded });
+                    }
+                }
+                resolve(null);
+            });
+        });
+    });
+}
+
 const checkAuth = (req, res, next) => {
     const cookies = parseCookies(req);
-    const token = req.headers['authorization']?.split(' ')[1] || cookies.sc_auth || req.query.token;
-    if (token) {
-        jwt.verify(token, SECRET_KEY, (err, decoded) => {
-            if (!err && decoded && decoded.id) {
-                const uid = Number(decoded.id);
-                const cached = userAuthCache.get(uid);
-                if (cached && cached.expiresAt > Date.now()) {
-                    const user = cached.user;
-                    if (decoded.tv === undefined || Number(decoded.tv) === Number(user.token_version || 1)) {
-                        req.user = user;
-                        return attachActiveProfile(req, cookies, next);
-                    }
-                    return next();
-                }
-                db.get("SELECT * FROM users WHERE id = ?", [uid], (err2, user) => {
-                    if (user) {
-                        userAuthCache.set(uid, { user, expiresAt: Date.now() + USER_AUTH_CACHE_TTL });
-                        if (decoded.tv === undefined || Number(decoded.tv) === Number(user.token_version || 1)) {
-                            req.user = user;
-                            return attachActiveProfile(req, cookies, next);
-                        }
-                    }
-                    next();
-                });
-            } else next();
-        });
-    } else next();
+    const token = extractJwtTokenFromReq(req, cookies);
+    if (!token) return next();
+    verifyUserJwtAsync(token).then((verified) => {
+        if (verified && verified.user) {
+            req.user = verified.user;
+            req.authDecoded = verified.decoded;
+            return attachActiveProfile(req, cookies, next);
+        }
+        next();
+    }).catch(() => next());
 };
 
 const requireAuth = (req, res, next) => {
@@ -834,13 +1373,21 @@ router.use(checkAuth);
 
 function generateId(length = 11) {
     const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-';
+    const bytes = crypto.randomBytes(length);
     let id = '';
-    for (let i = 0; i < length; i++) id += chars.charAt(Math.floor(Math.random() * chars.length));
+    for (let i = 0; i < length; i++) id += chars.charAt(bytes[i] % chars.length);
     return id;
 }
 
 function generateStreamKey() {
-    return 'live_' + Array.from({length: 24}, () => 'abcdefghijklmnopqrstuvwxyz0123456789'[Math.floor(Math.random() * 36)]).join('');
+    return 'live_' + crypto.randomBytes(18).toString('hex');
+}
+
+function redactStreamKey(key) {
+    const s = String(key || '');
+    if (!s) return '(empty)';
+    if (s.length <= 8) return '****';
+    return s.slice(0, 5) + '****' + s.slice(-4);
 }
 
 function timeToSec(timeStr) {
@@ -1010,7 +1557,7 @@ const nms = new NodeMediaServer({
     },
     http: {
         port: 8000,
-        allow_origin: '*',
+        allow_origin: 'http://127.0.0.1:3000',
         mediaroot: nmsOutputDir
     },
     auth: {
@@ -1035,7 +1582,20 @@ nms.on('doneConnect', (session) => {
 
 nms.on('prePublish', (session, streamPathArg) => {
     const info = extractStreamInfo(session, streamPathArg);
-    logLive('PRE_PUBLISH', `配信事前検知: Key="${info.streamKey}", Path="${info.streamPath}", IP="${info.ip}", Session=${info.sessionId}`);
+    const key = info.streamKey;
+    logLive('PRE_PUBLISH', `配信事前検知: Key="${redactStreamKey(key)}", IP="${info.ip}", Session=${info.sessionId}`);
+    if (!/^[a-zA-Z0-9_-]{8,80}$/.test(key)) {
+        logLive('AUTH_DENY', `不正形式のストリームキーを拒否: IP="${info.ip}"`);
+        try { if (session && typeof session.reject === 'function') session.reject(); } catch (e) {}
+        return;
+    }
+    db.get("SELECT id FROM users WHERE stream_key = ? UNION SELECT uploader_id as id FROM live_streams WHERE stream_key = ? LIMIT 1", [key, key], (err, row) => {
+        if (!row) {
+            logLive('AUTH_DENY', `未登録ストリームキーによるRTMP配信を拒否: Key="${redactStreamKey(key)}", IP="${info.ip}"`);
+            try { if (session && typeof session.reject === 'function') session.reject(); } catch (e) {}
+            try { if (session && session.socket && typeof session.socket.destroy === 'function') session.socket.destroy(); } catch (e) {}
+        }
+    });
 });
 
 const streamGraceTimers = new Map(); // streamKey -> { timer, info }
@@ -1043,8 +1603,9 @@ const streamGraceTimers = new Map(); // streamKey -> { timer, info }
 nms.on('postPublish', (session, streamPathArg) => {
     const info = extractStreamInfo(session, streamPathArg);
     const streamKey = info.streamKey;
-    if (!streamKey) {
-        logLive('ERROR', `ストリームキーが取得できませんでした (Path: "${info.streamPath}")`);
+    if (!streamKey || !/^[a-zA-Z0-9_-]{8,80}$/.test(streamKey)) {
+        logLive('ERROR', `不正なストリームキーを拒否しました (IP: "${info.ip}")`);
+        try { if (session && typeof session.reject === 'function') session.reject(); } catch (e) {}
         return;
     }
 
@@ -1052,36 +1613,48 @@ nms.on('postPublish', (session, streamPathArg) => {
     if (streamGraceTimers.has(streamKey)) {
         clearTimeout(streamGraceTimers.get(streamKey).timer);
         streamGraceTimers.delete(streamKey);
-        logLive('RTMP', `[OBS再接続成功] ストリームキー "${streamKey}" が猶予期間内に再接続しました。セッションを継続します。`);
+        logLive('RTMP', `[OBS再接続成功] ストリームキー "${redactStreamKey(streamKey)}" が猶予期間内に再接続しました。セッションを継続します。`);
         activeLiveStreams.add(streamKey);
         db.run("UPDATE live_streams SET is_live = 1 WHERE stream_key = ?", [streamKey]);
         if (!liveFfmpegProcesses.has(streamKey)) {
             db.get("SELECT u.id, u.username, u.display_name, l.id as live_id, l.title, l.save_archive FROM users u LEFT JOIN live_streams l ON l.stream_key = u.stream_key WHERE u.stream_key = ?", [streamKey], (err, userRow) => {
-                startLiveHlsTranscode(streamKey, userRow);
+                if (userRow) startLiveHlsTranscode(streamKey, userRow);
             });
         }
         return;
     }
 
-    logLive('RTMP', `[配信開始] OBSからのライブ配信を受信しました: streamKey="${streamKey}", IP="${info.ip}", Session=${info.sessionId}`);
-    activeLiveStreams.add(streamKey);
-
-    // DBの状態を配信中に更新
-    db.run("UPDATE live_streams SET is_live = 1, started_at = CURRENT_TIMESTAMP WHERE stream_key = ?", [streamKey], function(dbErr) {
-        if (dbErr) {
-            logLive('DB_ERROR', `live_streams 更新エラー: ${dbErr.message}`);
-        } else {
-            logLive('DB', `live_streams is_live=1 に更新完了 (Key: "${streamKey}")`);
-        }
-    });
-
-    // ユーザー照合確認ログ
+    // 登録ユーザー照合（未登録キーのFFmpeg起動を厳格に拒否）
     db.get("SELECT u.id, u.username, u.display_name, l.id as live_id, l.title, l.save_archive FROM users u LEFT JOIN live_streams l ON l.stream_key = u.stream_key WHERE u.stream_key = ?", [streamKey], (err, userRow) => {
-        if (userRow) {
-            logLive('AUTH', `認証一致: 配信者="${userRow.display_name || userRow.username}" (ユーザーID: ${userRow.id}), 番組名="${userRow.title || '無題'}", アーカイブ保存=${userRow.save_archive ? 'ON' : 'OFF'}`);
-            sendWebhookNotification('live_start', `ライブ配信開始: ${userRow.title || 'ライブ配信'}`, `配信者: ${userRow.display_name || userRow.username}`, 0xef4444);
-        } else {
-            logLive('WARN', `未登録キー検知: ストリームキー "${streamKey}" は登録ユーザー一覧にありません (プレビューは継続します)`);
+        if (!userRow) {
+            logLive('AUTH_DENY', `未登録ストリームキーによる配信開始をブロック: Key="${redactStreamKey(streamKey)}", IP="${info.ip}"`);
+            try { if (session && typeof session.reject === 'function') session.reject(); } catch (e) {}
+            try { if (session && session.socket && typeof session.socket.destroy === 'function') session.socket.destroy(); } catch (e) {}
+            return;
+        }
+
+        logLive('RTMP', `[配信開始] OBSからのライブ配信を受信しました: streamKey="${redactStreamKey(streamKey)}", IP="${info.ip}", Session=${info.sessionId}`);
+        activeLiveStreams.add(streamKey);
+
+        db.run("UPDATE live_streams SET is_live = 1, started_at = CURRENT_TIMESTAMP WHERE stream_key = ?", [streamKey], function(dbErr) {
+            if (dbErr) {
+                logLive('DB_ERROR', `live_streams 更新エラー: ${dbErr.message}`);
+            } else {
+                logLive('DB', `live_streams is_live=1 に更新完了 (Key: "${redactStreamKey(streamKey)}")`);
+            }
+        });
+
+        logLive('AUTH', `認証一致: 配信者="${userRow.display_name || userRow.username}" (ユーザーID: ${userRow.id}), 番組名="${userRow.title || '無題'}", アーカイブ保存=${userRow.save_archive ? 'ON' : 'OFF'}`);
+        sendWebhookNotification('live_start', `ライブ配信開始: ${userRow.title || 'ライブ配信'}`, `配信者: ${userRow.display_name || userRow.username}`, 0xef4444);
+        if (typeof notifySubscribersOfChannel === 'function' && userRow.visibility !== 'private') {
+            notifySubscribersOfChannel({
+                channelId: userRow.id,
+                type: 'live',
+                videoId: userRow.live_id || userRow.id || '',
+                title: `${userRow.display_name || userRow.username} がライブ配信を開始しました`,
+                body: userRow.title || 'ライブ配信',
+                url: `/video/watch.html?live=1&id=${encodeURIComponent(userRow.live_id || '')}`
+            });
         }
 
         // FFmpeg によるリアルタイム HLS 生成を開始
@@ -1288,8 +1861,8 @@ function finalizeStreamEnd(streamKey, info = {}) {
     }, 2000);
 }
 
-// ライブ配信ログ取得 API
-router.get('/api/live/logs', (req, res) => {
+// ライブ配信ログ取得 API (管理者専用)
+router.get('/api/live/logs', requireAdmin, (req, res) => {
     if (req.query.raw === '1' || req.query.raw === 'true') {
         res.type('text/plain; charset=utf-8');
         if (fs.existsSync(liveLogFilePath)) {
@@ -1297,19 +1870,19 @@ router.get('/api/live/logs', (req, res) => {
         }
         return res.send(liveLogsBuffer.join('\n'));
     }
-    const limit = parseInt(req.query.limit) || 200;
+    const limit = Math.max(1, Math.min(1000, parseInt(req.query.limit, 10) || 200));
     const logs = liveLogsBuffer.slice(-limit);
     res.json({
         success: true,
         count: logs.length,
         total: liveLogsBuffer.length,
-        activeStreams: Array.from(activeLiveStreams),
+        activeStreams: Array.from(activeLiveStreams).map(redactStreamKey),
         logs
     });
 });
 
-// ライブ配信ログ消去 API
-router.post('/api/live/logs/clear', requireAuth, (req, res) => {
+// ライブ配信ログ消去 API (管理者専用)
+router.post('/api/live/logs/clear', requireAdmin, (req, res) => {
     liveLogsBuffer.length = 0;
     try {
         fs.writeFileSync(liveLogFilePath, `[${formatLiveDate()}] [SYSTEM] ログがクリアされました\n`, 'utf8');
@@ -1318,23 +1891,32 @@ router.post('/api/live/logs/clear', requireAuth, (req, res) => {
     res.json({ success: true, message: 'ログをクリアしました' });
 });
 
-router.get('/api/live/receiver/status', (req, res) => {
-    res.json({ running: true, port: 1935, activeStreams: Array.from(activeLiveStreams) });
+router.get('/api/live/receiver/status', requireAdmin, (req, res) => {
+    res.json({ running: true, port: 1935, activeCount: activeLiveStreams.size });
 });
 
 router.get('/api/live/stream-status/:key', (req, res) => {
-    const key = req.params.key;
-    const isLive = activeLiveStreams.has(key);
-    db.get("SELECT is_live, started_at, title FROM live_streams WHERE stream_key = ?", [key], (err, row) => {
-        const actuallyLive = isLive || (row && row.is_live === 1);
-        res.json({
+    const key = String(req.params.key || '').trim();
+    const isAdmin = Boolean(req.user && req.user.role === 'admin');
+    db.get("SELECT id, uploader_id, stream_key, is_live, started_at, title, visibility FROM live_streams WHERE id = ? OR stream_key = ?", [key, key], (err, row) => {
+        if (!row) return res.json({ isLive: false, activeInNms: false });
+        const isOwner = Boolean(req.user && Number(req.user.id) === Number(row.uploader_id));
+        if (row.visibility === 'private' && !isOwner && !isAdmin) {
+            return res.status(403).json({ error: 'アクセス権限がありません' });
+        }
+        const isLive = activeLiveStreams.has(row.stream_key);
+        const actuallyLive = isLive || row.is_live === 1;
+        const payload = {
             isLive: actuallyLive,
             activeInNms: isLive,
-            startedAt: row?.started_at,
-            title: row?.title,
-            activeStreams: Array.from(activeLiveStreams),
-            recentLog: liveLogsBuffer.slice(-1)[0] || null
-        });
+            startedAt: row.started_at,
+            title: row.title
+        };
+        if (isAdmin) {
+            payload.activeCount = activeLiveStreams.size;
+            payload.recentLog = liveLogsBuffer.slice(-1)[0] || null;
+        }
+        res.json(payload);
     });
 });
 
@@ -1365,16 +1947,24 @@ router.post('/api/live/receiver/stop', requireAuth, (req, res) => {
 // ユーザー認証 API
 // ==========================================
 router.post('/api/register', checkAuthRateLimit, async (req, res) => {
+    if (pluginManager) {
+        const tsCheck = await pluginManager.verifyTurnstileIfEnabled(req, 'register');
+        if (!tsCheck.ok) return res.status(403).json({ error: tsCheck.error });
+    }
     const cleanUsername = String(req.body.username || '').trim();
     const password = String(req.body.password || '');
-    const cleanDisplayName = String(req.body.display_name || '').trim() || cleanUsername;
-    const cleanDesc = String(req.body.description || '').trim();
+    const cleanDisplayName = String(req.body.display_name || '').trim().slice(0, 64) || cleanUsername;
+    const cleanDesc = String(req.body.description || '').trim().slice(0, 1000);
     if (!cleanUsername || !password) return res.status(400).json({ error: 'ユーザー名とパスワードを入力してください' });
-    if (cleanUsername.length < 2 || cleanUsername.length > 32) return res.status(400).json({ error: 'ユーザー名は2〜32文字で入力してください' });
-    if (password.length < 8) return res.status(400).json({ error: 'セキュリティ強化のため、パスワードは8文字以上で入力してください' });
+    if (!/^[a-zA-Z0-9._-]{2,32}$/.test(cleanUsername)) return res.status(400).json({ error: 'ユーザー名は2〜32文字の半角英数字・._- のみ使用できます' });
+    if (password.length < 8 || password.length > 72) return res.status(400).json({ error: 'パスワードは8〜72文字で入力してください' });
+    if (WEAK_COMMON_PASSWORDS.has(password.toLowerCase()) || password.toLowerCase() === cleanUsername.toLowerCase()) {
+        return res.status(400).json({ error: '推測されやすいパスワードは使用できません。別のパスワードを設定してください' });
+    }
     const hashed = await bcrypt.hash(password, 10);
     const defaultRole = (sysSettings && sysSettings.default_register_role === 'viewer') ? 'viewer' : 'uploader';
-    const role = (cleanUsername === 'tatsuya') ? 'admin' : defaultRole;
+    const existingAdmin = await new Promise(r => db.get("SELECT id FROM users WHERE role = 'admin' LIMIT 1", [], (e, row) => r(row || null)));
+    const role = !existingAdmin ? 'admin' : defaultRole;
     const streamKey = generateStreamKey();
     db.run(
         "INSERT INTO users (username, password, display_name, description, role, stream_key, token_version) VALUES (?, ?, ?, ?, ?, ?, 1)",
@@ -1386,7 +1976,8 @@ router.post('/api/register', checkAuthRateLimit, async (req, res) => {
             recordAuditLog(req, 'user_register', cleanUsername, `role=${role}`);
             res.json({
                 message: '登録成功',
-                token,
+                token: 'cookie-session',
+                authenticated: true,
                 userId: this.lastID,
                 username: cleanUsername,
                 display_name: cleanDisplayName,
@@ -1397,22 +1988,54 @@ router.post('/api/register', checkAuthRateLimit, async (req, res) => {
     );
 });
 
-router.post('/api/login', checkAuthRateLimit, (req, res) => {
+router.post('/api/login', checkAuthRateLimit, async (req, res) => {
+    if (pluginManager) {
+        const tsCheck = await pluginManager.verifyTurnstileIfEnabled(req, 'login');
+        if (!tsCheck.ok) return res.status(403).json({ error: tsCheck.error });
+    }
     const { username, password, totp } = req.body || {};
-    db.get("SELECT * FROM users WHERE username = ?", [username], async (err, user) => {
-        if (!user || !(await bcrypt.compare(String(password || ''), user.password))) {
-            recordAuditLog(req, 'login_failed', String(username || ''), 'invalid_credentials');
+    const uname = String(username || '').trim();
+    const rawPass = String(password || '');
+    if (rawPass.length > 72) {
+        return res.status(401).json({ error: 'ユーザー名またはパスワードが正しくありません' });
+    }
+    const clientIp = sanitizeClientIp(req);
+    const acctKey = `login:${uname.toLowerCase()}`;
+    if (!checkAccountFailLimit(acctKey, 12, 15 * 60 * 1000)) {
+        recordAuditLog(req, 'login_account_locked', uname, '');
+        if (securityShield) securityShield.addThreatPoints(clientIp, 2, 'login_lockout', req);
+        return res.status(429).json({ error: 'ログイン試行回数が上限に達しました。15分後に再度お試しください。' });
+    }
+    db.get("SELECT * FROM users WHERE username = ?", [uname], async (err, user) => {
+        // タイミング攻撃によるユーザー名列挙を防ぐため、ユーザー不在時もダミー比較を実行
+        const hashToCheck = (user && user.password) ? user.password : DUMMY_BCRYPT_HASH;
+        const passMatched = await bcrypt.compare(rawPass, hashToCheck);
+        if (!user || !passMatched) {
+            recordAccountFail(acctKey, 15 * 60 * 1000);
+            recordAuditLog(req, 'login_failed', uname, 'invalid_credentials');
+            if (securityShield) securityShield.addThreatPoints(clientIp, 1, 'login_failed', req);
             return res.status(401).json({ error: 'ユーザー名またはパスワードが正しくありません' });
         }
-        if (user.totp_enabled === 1 && user.totp_secret) {
+        const plainTotpSecret = user.totp_secret ? decryptSecret(user.totp_secret) : '';
+        if (user.totp_enabled === 1 && plainTotpSecret) {
+            const totpKey = `totp:${user.id}`;
+            if (!checkAccountFailLimit(totpKey, 5, 15 * 60 * 1000)) {
+                recordAuditLog(req, 'login_2fa_locked', user.username, '');
+                if (securityShield) securityShield.addThreatPoints(clientIp, 3, 'totp_lockout', req);
+                return res.status(429).json({ error: '二段階認証の試行回数が上限に達しました。15分後に再度お試しください。', requireTotp: true });
+            }
             if (!totp) {
                 return res.status(200).json({ requireTotp: true, message: '二段階認証コード (6桁) を入力してください' });
             }
-            if (!verifyTotpCode(user.totp_secret, totp)) {
+            if (!verifyTotpCode(plainTotpSecret, totp, user.id)) {
+                recordAccountFail(totpKey, 15 * 60 * 1000);
                 recordAuditLog(req, 'login_2fa_failed', user.username, 'invalid_totp');
+                if (securityShield) securityShield.addThreatPoints(clientIp, 2, 'totp_failed', req);
                 return res.status(401).json({ error: '二段階認証コードが正しくありません', requireTotp: true });
             }
+            clearAccountFail(totpKey);
         }
+        clearAccountFail(acctKey);
         if (!user.stream_key) {
             const key = generateStreamKey();
             db.run("UPDATE users SET stream_key = ? WHERE id = ?", [key, user.id]);
@@ -1421,12 +2044,43 @@ router.post('/api/login', checkAuthRateLimit, (req, res) => {
         const token = signUserJwt(user);
         setAuthCookie(req, res, token);
         recordAuditLog({ ...req, user }, 'login_success', user.username, user.totp_enabled ? '2fa=on' : '2fa=off');
-        res.json({ token, username: user.username, userId: user.id, display_name: user.display_name, role: user.role, icon: user.icon, totp_enabled: Boolean(user.totp_enabled) });
+        const bridgeCode = String((req.body && req.body.nativeBridgeCode) || '').trim();
+        const bridgeCompleted = (bridgeCode && authProviderHooks && authProviderHooks.fulfillNativeBridge)
+            ? authProviderHooks.fulfillNativeBridge(bridgeCode, user, token)
+            : false;
+        const isNativeApp = String(req.headers['x-sc-client'] || '') === 'native_app';
+        res.json({
+            token: 'cookie-session',
+            ...(isNativeApp ? { accessToken: token } : {}),
+            authenticated: true,
+            bridgeCompleted,
+            username: user.username,
+            userId: user.id,
+            display_name: user.display_name,
+            role: user.role,
+            icon: user.icon,
+            totp_enabled: Boolean(user.totp_enabled)
+        });
     });
 });
 
+// 旧 localStorage JWT を HttpOnly Cookie へ透過移行するためのエンドポイント
+router.post('/api/auth/session-sync', requireAuth, (req, res) => {
+    const cookies = parseCookies(req);
+    if (!cookies.sc_auth) {
+        const freshToken = signUserJwt(req.user);
+        setAuthCookie(req, res, freshToken);
+    }
+    res.json({ authenticated: true, token: 'cookie-session', userId: req.user.id, username: req.user.username, role: req.user.role });
+});
+
 router.post('/api/logout', (req, res) => {
+    if (req.authDecoded && req.authDecoded.jti) {
+        const expMs = req.authDecoded.exp ? (req.authDecoded.exp * 1000) : (Date.now() + 30 * 24 * 3600 * 1000);
+        revokeJwtJti(req.authDecoded.jti, expMs);
+    }
     clearAuthCookie(req, res);
+    clearProfileCookie(req, res);
     res.json({ message: 'ログアウトしました' });
 });
 
@@ -1443,10 +2097,14 @@ router.get('/api/users/me', requireAuth, (req, res) => {
     });
 });
 
-router.post('/api/users/me/password', requireAuth, async (req, res) => {
+router.post('/api/users/me/password', checkAuthRateLimit, requireAuth, async (req, res) => {
     const { currentPassword, newPassword } = req.body || {};
     if (!currentPassword || !newPassword) return res.status(400).json({ error: '現在と新しいパスワードを入力してください' });
-    if (String(newPassword).length < 8) return res.status(400).json({ error: '新しいパスワードは8文字以上で入力してください' });
+    const nextPassStr = String(newPassword);
+    if (nextPassStr.length < 8 || nextPassStr.length > 72) return res.status(400).json({ error: '新しいパスワードは8〜72文字で入力してください' });
+    if (WEAK_COMMON_PASSWORDS.has(nextPassStr.toLowerCase()) || nextPassStr.toLowerCase() === String(req.user.username || '').toLowerCase()) {
+        return res.status(400).json({ error: '推測されやすいパスワードは使用できません' });
+    }
     const ok = await bcrypt.compare(String(currentPassword), req.user.password);
     if (!ok) return res.status(400).json({ error: '現在のパスワードが正しくありません' });
     const hashed = await bcrypt.hash(String(newPassword), 10);
@@ -1457,7 +2115,7 @@ router.post('/api/users/me/password', requireAuth, async (req, res) => {
         const token = signUserJwt({ id: req.user.id, username: req.user.username, token_version: nextTv });
         setAuthCookie(req, res, token);
         recordAuditLog(req, 'password_changed', req.user.username, `tv=${nextTv}`);
-        res.json({ message: 'パスワードを変更し、他端末のセッションを無効化しました', token });
+        res.json({ message: 'パスワードを変更し、他端末のセッションを無効化しました', token: 'cookie-session', authenticated: true });
     });
 });
 
@@ -1466,41 +2124,52 @@ router.post('/api/users/me/logout-all', requireAuth, (req, res) => {
     db.run("UPDATE users SET token_version = ? WHERE id = ?", [nextTv, req.user.id], () => {
         invalidateUserAuthCache(req.user.id);
         clearAuthCookie(req, res);
+        clearProfileCookie(req, res);
         recordAuditLog(req, 'logout_all_sessions', req.user.username, `tv=${nextTv}`);
         res.json({ message: 'すべての端末のログインセッションを無効化しました。再ログインしてください。' });
     });
 });
 
-router.post('/api/users/me/2fa/setup', requireAuth, (req, res) => {
+router.post('/api/users/me/2fa/setup', checkAuthRateLimit, requireAuth, (req, res) => {
+    // すでに2FAが有効な場合は無認証での再初期化（実質無効化）を禁止
+    if (req.user.totp_enabled === 1) {
+        return res.status(400).json({ error: '二段階認証はすでに有効です。再設定する場合は先に現在のパスワードで無効化してください。' });
+    }
     const secret = generateBase32Secret(20);
     const issuer = 'StreamCast';
     const label = encodeURIComponent(`${issuer}:${req.user.username}`);
     const otpauthUri = `otpauth://totp/${label}?secret=${secret}&issuer=${encodeURIComponent(issuer)}&digits=6&period=30`;
-    db.run("UPDATE users SET totp_secret = ?, totp_enabled = 0 WHERE id = ?", [secret, req.user.id], () => {
-        invalidateUserAuthCache(req.user.id);
-        res.json({ secret, otpauthUri });
-    });
+    // 検証完了まで DB 上の totp_enabled を触らず一時保持 (10分間有効)
+    pendingTotpSetupMap.set(Number(req.user.id), { secret, expiresAt: Date.now() + 10 * 60 * 1000 });
+    res.json({ secret, otpauthUri });
 });
 
-router.post('/api/users/me/2fa/enable', requireAuth, (req, res) => {
+router.post('/api/users/me/2fa/enable', checkAuthRateLimit, requireAuth, (req, res) => {
     const code = String((req.body && req.body.code) || '').trim();
-    db.get("SELECT totp_secret FROM users WHERE id = ?", [req.user.id], (err, row) => {
-        if (!row || !row.totp_secret) return res.status(400).json({ error: '先に2FAセットアップを実行してください' });
-        if (!verifyTotpCode(row.totp_secret, code)) return res.status(400).json({ error: '認証コードが一致しません。時刻ズレや入力内容を確認してください。' });
-        db.run("UPDATE users SET totp_enabled = 1 WHERE id = ?", [req.user.id], () => {
-            invalidateUserAuthCache(req.user.id);
-            recordAuditLog(req, '2fa_enabled', req.user.username, '');
-            res.json({ message: '二段階認証 (TOTP) を有効化しました', totp_enabled: true });
-        });
+    const pending = pendingTotpSetupMap.get(Number(req.user.id));
+    if (!pending || Date.now() > pending.expiresAt) {
+        pendingTotpSetupMap.delete(Number(req.user.id));
+        return res.status(400).json({ error: '先に2FAセットアップを実行してください（有効期限切れの場合は再実行してください）' });
+    }
+    if (!verifyTotpCode(pending.secret, code, req.user.id)) {
+        return res.status(400).json({ error: '認証コードが一致しません。時刻ズレや入力内容を確認してください。' });
+    }
+    const encTotpSecret = encryptSecret(pending.secret);
+    db.run("UPDATE users SET totp_secret = ?, totp_enabled = 1 WHERE id = ?", [encTotpSecret, req.user.id], () => {
+        pendingTotpSetupMap.delete(Number(req.user.id));
+        invalidateUserAuthCache(req.user.id);
+        recordAuditLog(req, '2fa_enabled', req.user.username, '');
+        res.json({ message: '二段階認証 (TOTP) を有効化しました', totp_enabled: true });
     });
 });
 
-router.post('/api/users/me/2fa/disable', requireAuth, async (req, res) => {
+router.post('/api/users/me/2fa/disable', checkAuthRateLimit, requireAuth, async (req, res) => {
     const { password } = req.body || {};
     if (!password || !(await bcrypt.compare(String(password), req.user.password))) {
         return res.status(400).json({ error: '現在のパスワードが正しくありません' });
     }
     db.run("UPDATE users SET totp_enabled = 0, totp_secret = '' WHERE id = ?", [req.user.id], () => {
+        pendingTotpSetupMap.delete(Number(req.user.id));
         invalidateUserAuthCache(req.user.id);
         recordAuditLog(req, '2fa_disabled', req.user.username, '');
         res.json({ message: '二段階認証を無効化しました', totp_enabled: false });
@@ -1514,23 +2183,146 @@ router.get('/api/admin/audit-logs', requireAdmin, (req, res) => {
     });
 });
 
+function resolveChannelPrivacy(userRow) {
+    const allowedVis = new Set(['public', 'videos_only', 'unlisted', 'private', 'custom']);
+    const rawVis = String((userRow && userRow.channel_visibility) || 'public').trim().toLowerCase();
+    const visibility = allowedVis.has(rawVis) ? rawVis : 'public';
+    let custom = {};
+    try {
+        if (userRow && userRow.channel_privacy_json) {
+            const parsed = JSON.parse(String(userRow.channel_privacy_json));
+            if (parsed && typeof parsed === 'object') custom = parsed;
+        }
+    } catch (e) {}
+
+    if (visibility === 'private') {
+        return {
+            visibility: 'private',
+            show_videos: false,
+            show_lives: false,
+            show_playlists: false,
+            show_about: false,
+            show_subscribers: false,
+            searchable: false
+        };
+    }
+    if (visibility === 'videos_only') {
+        return {
+            visibility: 'videos_only',
+            show_videos: true,
+            show_lives: false,
+            show_playlists: false,
+            show_about: false,
+            show_subscribers: false,
+            searchable: true
+        };
+    }
+    if (visibility === 'unlisted') {
+        return {
+            visibility: 'unlisted',
+            show_videos: custom.show_videos !== false,
+            show_lives: custom.show_lives !== false,
+            show_playlists: custom.show_playlists !== false,
+            show_about: custom.show_about !== false,
+            show_subscribers: custom.show_subscribers !== false,
+            searchable: false
+        };
+    }
+    if (visibility === 'custom') {
+        return {
+            visibility: 'custom',
+            show_videos: custom.show_videos !== false,
+            show_lives: custom.show_lives !== false,
+            show_playlists: custom.show_playlists !== false,
+            show_about: custom.show_about !== false,
+            show_subscribers: custom.show_subscribers !== false,
+            searchable: custom.searchable !== false
+        };
+    }
+    return {
+        visibility: 'public',
+        show_videos: true,
+        show_lives: true,
+        show_playlists: true,
+        show_about: true,
+        show_subscribers: true,
+        searchable: true
+    };
+}
+
+function sanitizeChannelPrivacyInput(body) {
+    const allowedVis = new Set(['public', 'videos_only', 'unlisted', 'private', 'custom']);
+    const rawVis = String((body && body.channel_visibility) || 'public').trim().toLowerCase();
+    const visibility = allowedVis.has(rawVis) ? rawVis : 'public';
+    const rawFlags = (body && body.channel_privacy && typeof body.channel_privacy === 'object') ? body.channel_privacy : {};
+    const flags = {
+        show_videos: rawFlags.show_videos !== false,
+        show_lives: rawFlags.show_lives !== false,
+        show_playlists: rawFlags.show_playlists !== false,
+        show_about: rawFlags.show_about !== false,
+        show_subscribers: rawFlags.show_subscribers !== false,
+        searchable: visibility === 'unlisted' || visibility === 'private' ? false : (rawFlags.searchable !== false)
+    };
+    const resolved = resolveChannelPrivacy({
+        channel_visibility: visibility,
+        channel_privacy_json: JSON.stringify(flags)
+    });
+    return {
+        visibility: resolved.visibility,
+        jsonStr: JSON.stringify({
+            show_videos: resolved.show_videos,
+            show_lives: resolved.show_lives,
+            show_playlists: resolved.show_playlists,
+            show_about: resolved.show_about,
+            show_subscribers: resolved.show_subscribers,
+            searchable: resolved.searchable
+        }),
+        resolved
+    };
+}
+
 router.put('/api/users/me', requireAuth, (req, res) => {
-    const { display_name, description } = req.body;
-    if (!display_name || display_name.trim() === '') return res.status(400).json({ error: '表示名が無効です' });
-    db.run("UPDATE users SET display_name = ?, description = ? WHERE id = ?", [display_name.trim(), description || '', req.user.id], function(err) {
+    const { display_name, description } = req.body || {};
+    const cleanName = stripHtmlAndCss(display_name, 64).trim();
+    if (!cleanName) return res.status(400).json({ error: '表示名が無効です' });
+    const cleanDesc = stripHtmlAndCss(description || '', 1000);
+    db.run("UPDATE users SET display_name = ?, description = ? WHERE id = ?", [cleanName, cleanDesc, req.user.id], function(err) {
         if (err) return res.status(500).json({ error: '更新エラー' });
-        res.json({ message: '更新しました', display_name: display_name.trim() });
+        invalidateUserAuthCache(req.user.id);
+        res.json({ message: '更新しました', display_name: cleanName });
     });
 });
 
-const ALLOWED_IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif']);
+router.put('/api/users/me/channel-privacy', requireAuth, (req, res) => {
+    const targetUserId = (req.user.role === 'admin' && req.body && req.body.target_user_id)
+        ? parseInt(req.body.target_user_id, 10) || req.user.id
+        : req.user.id;
+    const { visibility, jsonStr, resolved } = sanitizeChannelPrivacyInput(req.body || {});
+    db.run(
+        "UPDATE users SET channel_visibility = ?, channel_privacy_json = ? WHERE id = ?",
+        [visibility, jsonStr, targetUserId],
+        function (err) {
+            if (err) {
+                console.error('[Channel Privacy Update Error]:', err.message);
+                return res.status(500).json({ error: 'チャンネル公開設定の保存に失敗しました' });
+            }
+            invalidateUserAuthCache(targetUserId);
+            res.json({
+                message: 'チャンネルの公開設定を保存しました',
+                channel_visibility: visibility,
+                channel_privacy: resolved
+            });
+        }
+    );
+});
+
 const safeImageFileFilter = (req, file, cb) => {
     const ext = path.extname(String(file.originalname || '')).toLowerCase();
     const mime = String(file.mimetype || '').toLowerCase();
     if (ext === '.svg' || mime.includes('svg') || mime.includes('html') || mime.includes('javascript')) {
         return cb(new Error('許可されていないファイル形式です'));
     }
-    if (!ALLOWED_IMAGE_EXTS.has(ext) && !mime.startsWith('image/')) {
+    if (!ALLOWED_IMAGE_EXTS.has(ext) || !mime.startsWith('image/')) {
         return cb(new Error('画像ファイル (JPG/PNG/WebP/GIF) を選択してください'));
     }
     cb(null, true);
@@ -1538,46 +2330,69 @@ const safeImageFileFilter = (req, file, cb) => {
 const imgUpload = multer({ dest: 'uploads/temp/', limits: { fileSize: 15 * 1024 * 1024 }, fileFilter: safeImageFileFilter });
 router.post('/api/users/me/images', requireAuth, imgUpload.single('image'), (req, res) => {
     const { type } = req.body;
-    if (!['icon', 'background'].includes(type)) return res.status(400).json({ error: 'Invalid type' });
+    if (!['icon', 'background'].includes(type)) {
+        unlinkQuietly(req.file && req.file.path);
+        return res.status(400).json({ error: 'Invalid type' });
+    }
     if (!req.file) return res.status(400).json({ error: '画像ファイルがありません' });
-    
-    const userDir = safeJoin(__dirname, 'uploads', 'users', req.user.id.toString());
+    if (!hasValidImageMagicBytes(req.file.path)) {
+        unlinkQuietly(req.file.path);
+        return res.status(400).json({ error: '有効な画像ファイルではありません (JPG/PNG/WebP/GIFのみ対応)' });
+    }
+
+    const userDir = resolveInside(path.join(__dirname, 'uploads', 'users'), String(req.user.id));
+    if (!userDir) {
+        unlinkQuietly(req.file.path);
+        return res.status(400).json({ error: 'Invalid user directory' });
+    }
     fs.mkdirSync(userDir, { recursive: true });
     const filename = `${type}_${Date.now()}.jpg`;
-    fs.renameSync(req.file.path, safeJoin(userDir, filename));
-    
+    fs.renameSync(req.file.path, path.join(userDir, filename));
+
     db.run(`UPDATE users SET ${type} = ? WHERE id = ?`, [filename, req.user.id], () => {
+        invalidateUserAuthCache(req.user.id);
         res.json({ message: 'Updated', filename, url: `/video/uploads/users/${req.user.id}/${filename}` });
     });
 });
 
-// ユーザー画像配信ヘルパー (ID有無・uploads有無あらゆるURL形式に対応)
+// ユーザー画像配信ヘルパー (厳格なパス境界検証 & 画像拡張子限定)
 function serveUserImage(req, res, id, file) {
-    if (!file || file.includes('..')) return res.status(400).send('Bad Request');
+    if (!isSafeFilename(file)) return res.status(400).send('Bad Request');
+    const ext = path.extname(file).toLowerCase();
+    if (!ALLOWED_IMAGE_EXTS.has(ext)) return res.status(403).send('Forbidden');
+    const usersBase = path.resolve(__dirname, 'uploads', 'users');
 
-    // 1. 指定IDディレクトリ内を検索
-    if (id) {
-        const p = safeJoin(__dirname, 'uploads', 'users', id.toString(), file);
-        if (fs.existsSync(p)) return res.sendFile(p);
+    // 1. 指定IDディレクトリ内を検索 (数字IDのみ許可)
+    if (id !== null && id !== undefined && id !== '') {
+        if (!/^\d{1,12}$/.test(String(id))) return res.status(400).send('Bad Request');
+        const p = resolveInside(usersBase, String(id), file);
+        if (p && fs.existsSync(p) && fs.statSync(p).isFile()) {
+            res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+            return res.sendFile(p, { dotfiles: 'deny' });
+        }
     }
 
     // 2. uploads/users 直下を検索
-    const directPath = safeJoin(__dirname, 'uploads', 'users', file);
-    if (fs.existsSync(directPath)) return res.sendFile(directPath);
+    const directPath = resolveInside(usersBase, file);
+    if (directPath && fs.existsSync(directPath) && fs.statSync(directPath).isFile()) {
+        res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+        return res.sendFile(directPath, { dotfiles: 'deny' });
+    }
 
     // 3. 全ユーザーディレクトリを横断検索 (ID省略URL対応)
     try {
-        const usersBase = safeJoin(__dirname, 'uploads', 'users');
         if (fs.existsSync(usersBase)) {
             const dirs = fs.readdirSync(usersBase);
             for (const d of dirs) {
-                const subPath = safeJoin(usersBase, d, file);
-                if (fs.existsSync(subPath) && fs.statSync(subPath).isFile()) {
-                    return res.sendFile(subPath);
+                if (!/^\d{1,12}$/.test(d)) continue;
+                const subPath = resolveInside(usersBase, d, file);
+                if (subPath && fs.existsSync(subPath) && fs.statSync(subPath).isFile()) {
+                    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+                    return res.sendFile(subPath, { dotfiles: 'deny' });
                 }
             }
         }
-    } catch(e) {}
+    } catch (e) {}
 
     res.status(404).send('User image not found');
 }
@@ -1588,24 +2403,20 @@ router.get('/uploads/users/:id/:file', (req, res) => serveUserImage(req, res, re
 router.get('/uploads/users/:file', (req, res) => serveUserImage(req, res, null, req.params.file));
 
 // ライブ配信サムネイル配信
-router.get('/uploads/live/:file', (req, res) => {
-    const file = req.params.file;
-    if (!file || file.includes('..')) return res.status(400).send('Bad Request');
-    const p = safeJoin(__dirname, 'uploads', 'live', file);
-    if (fs.existsSync(p)) return res.sendFile(p);
+function serveLiveThumbFile(req, res) {
+    const file = String(req.params.file || '');
+    if (!isSafeFilename(file) || !ALLOWED_IMAGE_EXTS.has(path.extname(file).toLowerCase())) {
+        return res.status(400).send('Bad Request');
+    }
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    const p = resolveInside(path.join(__dirname, 'uploads', 'live'), file);
+    if (p && fs.existsSync(p) && fs.statSync(p).isFile()) return res.sendFile(p, { dotfiles: 'deny' });
     const def = safeJoin(__dirname, 'default_thumb.jpg');
     if (fs.existsSync(def)) return res.sendFile(def);
     res.status(404).send('Not found');
-});
-router.get('/live/thumb/:file', (req, res) => {
-    const file = req.params.file;
-    if (!file || file.includes('..')) return res.status(400).send('Bad Request');
-    const p = safeJoin(__dirname, 'uploads', 'live', file);
-    if (fs.existsSync(p)) return res.sendFile(p);
-    const def = safeJoin(__dirname, 'default_thumb.jpg');
-    if (fs.existsSync(def)) return res.sendFile(def);
-    res.status(404).send('Not found');
-});
+}
+router.get('/uploads/live/:file', serveLiveThumbFile);
+router.get('/live/thumb/:file', serveLiveThumbFile);
 
 // ==========================================
 // ウォッチリスト & 視聴履歴 API (プロフィール別に完全分離)
@@ -1721,48 +2532,69 @@ router.get('/api/live/my-stream', requireAuth, (req, res) => {
 function formatStreamInfo(req, res, stream) {
     const host = req.get('host') ? req.get('host').split(':')[0] : 'localhost';
     const protocol = req.headers['x-forwarded-proto'] || req.protocol;
-    const rtmpUrl = `rtmp://${host}:1935/live`;
-    const rtmpIpUrl = 'rtmp://100.114.103.54:1935/live';
-    const hlsPlayUrl = `${protocol}://${req.get('host')}/video/stream/live/${stream.stream_key}/index.m3u8`;
+    const rtmpHost = process.env.RTMP_PUBLIC_HOST || host;
+    const rtmpUrl = `rtmp://${rtmpHost}:1935/live`;
+    const rtmpIpUrl = process.env.RTMP_IP_URL || rtmpUrl;
+    const hlsPlayUrl = `${protocol}://${req.get('host')}/video/stream/live/${encodeURIComponent(stream.id)}/index.m3u8`;
     const isActuallyLive = activeLiveStreams.has(stream.stream_key) || stream.is_live === 1;
 
+    const safeStream = { ...stream };
+    safeStream.has_password = Boolean(stream.password && String(stream.password).trim() !== '');
+    delete safeStream.password;
+
     res.json({
-        ...stream,
+        ...safeStream,
         is_live: isActuallyLive ? 1 : 0,
         rtmpUrl,
         rtmpIpUrl,
         streamKey: stream.stream_key,
         hlsPlayUrl,
-        watchUrl: `/video/watch.html?id=${stream.id}&live=1`,
-        thumbnailUrl: stream.thumbnail ? `/video/uploads/live/${stream.thumbnail}` : null
+        watchUrl: `/video/watch.html?id=${encodeURIComponent(stream.id)}&live=1`,
+        thumbnailUrl: stream.thumbnail ? `/video/uploads/live/${encodeURIComponent(stream.thumbnail)}` : null
     });
 }
 
 router.post('/api/live/stream-key/reset', requireAuth, (req, res) => {
     const newKey = generateStreamKey();
     db.run("UPDATE users SET stream_key = ? WHERE id = ?", [newKey, req.user.id], () => {
+        invalidateUserAuthCache(req.user.id);
         db.run("UPDATE live_streams SET stream_key = ? WHERE uploader_id = ?", [newKey, req.user.id], () => {
+            recordAuditLog(req, 'live_stream_key_reset', req.user.username, '');
             res.json({ message: 'ストリームキーを再生成しました', streamKey: newKey });
         });
     });
 });
 
-router.put('/api/live/my-stream', requireAuth, (req, res) => {
-    const { title, description, visibility, category, scheduled_at, save_archive, password } = req.body;
-    const schedAt = scheduled_at && scheduled_at.trim() !== '' ? scheduled_at.trim().replace('T', ' ') : null;
+router.put('/api/live/my-stream', requireAuth, async (req, res) => {
+    const { title, description, visibility, category, scheduled_at, save_archive, password } = req.body || {};
+    const schedAt = db.normalizeDateTimeValue(scheduled_at);
     const saveArch = save_archive === 1 || save_archive === '1' || save_archive === true ? 1 : 0;
-    const pwd = typeof password === 'string' ? password.trim() : null;
+    const cleanVis = ['public', 'unlisted', 'private', 'password'].includes(visibility) ? visibility : 'public';
+    const cleanCat = String(category || 'live').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32) || 'live';
 
-    db.run(
-        "UPDATE live_streams SET title = ?, description = ?, visibility = ?, category = ?, scheduled_at = ?, save_archive = ?, password = ? WHERE uploader_id = ?",
-        [title, description, visibility || 'public', category || 'live', schedAt, saveArch, pwd, req.user.id],
-        err => res.json({ message: '配信設定を更新しました' })
-    );
+    if (typeof password === 'string') {
+        const hashedPwd = password.trim() ? await hashVideoPassword(password.trim()) : null;
+        db.run(
+            "UPDATE live_streams SET title = ?, description = ?, visibility = ?, category = ?, scheduled_at = ?, save_archive = ?, password = ? WHERE uploader_id = ?",
+            [String(title || '').trim(), String(description || ''), cleanVis, cleanCat, schedAt, saveArch, hashedPwd, req.user.id],
+            () => res.json({ message: '配信設定を更新しました' })
+        );
+    } else {
+        db.run(
+            "UPDATE live_streams SET title = ?, description = ?, visibility = ?, category = ?, scheduled_at = ?, save_archive = ? WHERE uploader_id = ?",
+            [String(title || '').trim(), String(description || ''), cleanVis, cleanCat, schedAt, saveArch, req.user.id],
+            () => res.json({ message: '配信設定を更新しました' })
+        );
+    }
 });
 
 // ライブ配信サムネイル更新 API
 router.post('/api/live/my-stream/thumbnail', requireAuth, imgUpload.single('thumbnail'), (req, res) => {
     if (!req.file) return res.status(400).json({ error: '画像ファイルが選択されていません' });
+    if (!hasValidImageMagicBytes(req.file.path)) {
+        unlinkQuietly(req.file.path);
+        return res.status(400).json({ error: '有効な画像ファイルではありません (JPG/PNG/WebP/GIFのみ対応)' });
+    }
     const liveDir = safeJoin(__dirname, 'uploads', 'live');
     if (!fs.existsSync(liveDir)) fs.mkdirSync(liveDir, { recursive: true });
 
@@ -1805,15 +2637,58 @@ router.delete('/api/live/my-stream/thumbnail', requireAuth, (req, res) => {
     });
 });
 
+const SAFE_LIVE_COLUMNS = `ls.id, ls.title, ls.description, ls.uploader_id, ls.is_live, ls.viewer_count, ls.visibility, ls.thumbnail, ls.category, ls.scheduled_at, ls.started_at, ls.save_archive, ls.slow_mode_sec, ls.pinned_message, ls.created_at, (ls.password IS NOT NULL AND TRIM(ls.password) != '') as has_password`;
+const liveChatSlowMap = new Map(); // `${streamId}:${userId}` -> lastSentMs
+
+async function verifyLiveStreamAccess(req, stream) {
+    if (!stream) return { ok: false, status: 404, error: 'ライブ配信が見つかりません' };
+    const isOwner = Boolean(req.user && Number(req.user.id) === Number(stream.uploader_id));
+    const isAdmin = Boolean(req.user && req.user.role === 'admin');
+    if (isOwner || isAdmin) return { ok: true, isOwner, isAdmin };
+    if (stream.visibility === 'private') {
+        return { ok: false, status: 403, error: 'このライブ配信は非公開です' };
+    }
+    const hasPassword = Boolean(stream.password && String(stream.password).trim() !== '');
+    if (hasPassword) {
+        const reqPwd = String(req.headers['x-password'] || req.query.pwd || req.query.password || '');
+        const passKey = `live_${req.ip || 'ip'}_${stream.id}`;
+        const pRec = videoPassRateLimitMap.get(passKey);
+        if (pRec && Date.now() < pRec.resetAt && pRec.count >= 15) {
+            return { ok: false, status: 429, locked: true, hasPassword: true, error: 'パスワード試行回数が上限に達しました。しばらく待ってからお試しください。' };
+        }
+        const passOk = reqPwd ? await verifyVideoPassword(reqPwd, stream.password) : false;
+        if (!passOk) {
+            if (reqPwd) {
+                const cur = pRec && Date.now() < pRec.resetAt ? pRec : { count: 0, resetAt: Date.now() + 15 * 60 * 1000 };
+                cur.count++;
+                videoPassRateLimitMap.set(passKey, cur);
+            }
+            return { ok: false, status: 200, locked: true, hasPassword: true, error: 'パスワード認証が必要です' };
+        }
+    }
+    return { ok: true, isOwner: false, isAdmin: false };
+}
+
 router.get('/api/live/active', (req, res) => {
+    const isAdmin = Boolean(req.user && req.user.role === 'admin');
+    const uid = req.user ? Number(req.user.id) : -1;
     const query = `
-        SELECT ls.*, u.display_name as uploader_name, u.username as uploader_username, u.icon as uploader_icon
+        SELECT ${SAFE_LIVE_COLUMNS}, u.display_name as uploader_name, u.username as uploader_username, u.icon as uploader_icon
         FROM live_streams ls
         LEFT JOIN users u ON ls.uploader_id = u.id
         WHERE ls.is_live = 1
+          AND (ls.visibility IN ('public', 'password') OR ls.visibility IS NULL OR ? = 1 OR ls.uploader_id = ?)
         ORDER BY ls.viewer_count DESC
     `;
-    db.all(query, [], (err, rows) => res.json(rows || []));
+    db.all(query, [isAdmin ? 1 : 0, uid], (err, rows) => {
+        const host = req.get('host');
+        const protocol = req.headers['x-forwarded-proto'] || req.protocol;
+        res.json((rows || []).map(r => ({
+            ...r,
+            has_password: Boolean(r.has_password),
+            hlsPlayUrl: `${protocol}://${host}/video/stream/live/${encodeURIComponent(r.id)}/index.m3u8`
+        })));
+    });
 });
 
 // ライブ配信一覧・配信予定・予約公開動画・ライブアーカイブ一括取得
@@ -1842,11 +2717,10 @@ router.get('/api/live/overview', async (req, res) => {
                  LEFT JOIN users u ON ls.uploader_id = u.id
                  WHERE ls.is_live != 1
                    AND ls.scheduled_at IS NOT NULL
-                   AND TRIM(ls.scheduled_at) != ''
-                   AND datetime(replace(ls.scheduled_at, 'T', ' ')) > datetime('now', 'localtime')
+                   AND ls.scheduled_at > ?
                    AND ${visFilter('ls')}
-                 ORDER BY datetime(replace(ls.scheduled_at, 'T', ' ')) ASC`,
-                [], (e, rows) => r(rows || [])
+                 ORDER BY ls.scheduled_at ASC`,
+                [db.formatLocalDateTime()], (e, rows) => r(rows || [])
             )),
             new Promise(r => db.all(
                 `SELECT v.id, v.title, v.description, v.thumbnail, v.category, v.rating, v.duration, v.scheduled_at, v.visibility, v.created_at,
@@ -1855,12 +2729,11 @@ router.get('/api/live/overview', async (req, res) => {
                  LEFT JOIN users u ON v.uploader_id = u.id
                  WHERE v.status != 'error'
                    AND v.scheduled_at IS NOT NULL
-                   AND TRIM(v.scheduled_at) != ''
-                   AND datetime(replace(v.scheduled_at, 'T', ' ')) > datetime('now', 'localtime')
+                   AND v.scheduled_at > ?
                    AND ${visFilter('v')}
-                 ORDER BY datetime(replace(v.scheduled_at, 'T', ' ')) ASC
+                 ORDER BY v.scheduled_at ASC
                  LIMIT 24`,
-                [], (e, rows) => r(rows || [])
+                [db.formatLocalDateTime()], (e, rows) => r(rows || [])
             )),
             new Promise(r => db.all(
                 `SELECT v.id, v.title, v.thumbnail, v.category, v.duration, v.views, v.created_at,
@@ -1870,10 +2743,10 @@ router.get('/api/live/overview', async (req, res) => {
                  WHERE v.id LIKE 'arch_%'
                    AND v.status = 'ready'
                    AND v.visibility = 'public'
-                   AND (v.scheduled_at IS NULL OR TRIM(v.scheduled_at) = '' OR datetime(replace(v.scheduled_at, 'T', ' ')) <= datetime('now', 'localtime'))
+                   AND (v.scheduled_at IS NULL OR v.scheduled_at <= ?)
                  ORDER BY v.created_at DESC
                  LIMIT 16`,
-                [], (e, rows) => r(rows || [])
+                [db.formatLocalDateTime()], (e, rows) => r(rows || [])
             ))
         ]);
 
@@ -1894,68 +2767,129 @@ router.get('/api/live/:id', (req, res) => {
         SELECT ls.*, u.display_name as uploader_name, u.username as uploader_username, u.icon as uploader_icon
         FROM live_streams ls
         LEFT JOIN users u ON ls.uploader_id = u.id
-        WHERE ls.id = ? OR ls.stream_key = ?
+        WHERE ls.id = ?
     `;
-    db.get(query, [req.params.id, req.params.id], (err, stream) => {
+    db.get(query, [req.params.id], async (err, stream) => {
         if (!stream) return res.status(404).json({ error: 'ライブ配信が見つかりません' });
         const host = req.get('host');
         const protocol = req.headers['x-forwarded-proto'] || req.protocol;
         const isActuallyLive = activeLiveStreams.has(stream.stream_key) || stream.is_live === 1;
+        const hasPassword = !!(stream.password && String(stream.password).trim() !== '');
 
-        // パスワード保護チェック
-        const reqPwd = req.query.pwd || req.query.password || req.headers['x-password'];
-        const isOwner = req.user && req.user.id === stream.uploader_id;
-        const isAdmin = req.user && req.user.role === 'admin';
-        const hasPassword = !!(stream.password && stream.password.trim() !== '');
-
-        if (hasPassword && !isOwner && !isAdmin && reqPwd !== stream.password) {
-            return res.json({
-                id: stream.id,
-                title: stream.title,
-                is_live: isActuallyLive ? 1 : 0,
-                has_password: true,
-                locked: true,
-                uploader_name: stream.uploader_name,
-                uploader_icon: stream.uploader_icon,
-                category: stream.category
-            });
+        const access = await verifyLiveStreamAccess(req, stream);
+        if (!access.ok) {
+            if (access.locked) {
+                return res.status(access.status === 429 ? 429 : 200).json({
+                    id: stream.id,
+                    title: stream.title,
+                    is_live: isActuallyLive ? 1 : 0,
+                    has_password: true,
+                    locked: true,
+                    error: access.status === 429 ? access.error : undefined,
+                    uploader_name: stream.uploader_name,
+                    uploader_icon: stream.uploader_icon,
+                    category: stream.category
+                });
+            }
+            return res.status(access.status || 403).json({ error: access.error || 'アクセス権限がありません' });
         }
 
-        stream.is_live = isActuallyLive ? 1 : 0;
-        stream.has_password = hasPassword;
-        stream.locked = false;
-        stream.hlsPlayUrl = `${protocol}://${host}/video/stream/live/${stream.stream_key}/index.m3u8`;
-        res.json(stream);
+        // ライブ配信視聴用 StreamGuard クッキー発行 (非公開・パスワード保護配信のHLSアクセス用)
+        const stSession = createStreamSession(req, res, 'live_' + stream.id, req.user ? req.user.id : 0);
+
+        // stream_key と password を絶対に視聴者へ返却しない
+        const safeOut = {
+            id: stream.id,
+            title: stream.title,
+            description: stream.description,
+            uploader_id: stream.uploader_id,
+            uploader_name: stream.uploader_name,
+            uploader_username: stream.uploader_username,
+            uploader_icon: stream.uploader_icon,
+            visibility: stream.visibility,
+            thumbnail: stream.thumbnail,
+            category: stream.category,
+            scheduled_at: stream.scheduled_at,
+            started_at: stream.started_at,
+            viewer_count: stream.viewer_count,
+            save_archive: stream.save_archive,
+            slow_mode_sec: stream.slow_mode_sec,
+            pinned_message: stream.pinned_message,
+            created_at: stream.created_at,
+            is_live: isActuallyLive ? 1 : 0,
+            has_password: hasPassword,
+            locked: false,
+            stream_sid: stSession.stream_sid,
+            stream_nonce: stSession.stream_nonce,
+            hlsPlayUrl: `${protocol}://${host}/video/stream/live/${encodeURIComponent(stream.id)}/index.m3u8`
+        };
+        res.json(safeOut);
     });
 });
 
 router.get('/api/live/:id/chat', (req, res) => {
-    db.all("SELECT lc.*, u.icon as user_icon FROM live_chat lc LEFT JOIN users u ON lc.user_id = u.id WHERE lc.stream_id = ? ORDER BY lc.id DESC LIMIT 50", [req.params.id], (err, rows) => res.json((rows || []).reverse()));
+    db.get("SELECT id, uploader_id, visibility, password FROM live_streams WHERE id = ?", [req.params.id], async (err, stream) => {
+        if (!stream) return res.status(404).json([]);
+        const access = await verifyLiveStreamAccess(req, stream);
+        if (!access.ok) return res.status(403).json({ error: access.error || 'アクセス権限がありません' });
+        db.all("SELECT lc.id, lc.stream_id, lc.user_id, lc.username, lc.display_name, lc.message, lc.created_at, u.icon as user_icon FROM live_chat lc LEFT JOIN users u ON lc.user_id = u.id WHERE lc.stream_id = ? ORDER BY lc.id DESC LIMIT 50", [stream.id], (err2, rows) => res.json((rows || []).reverse()));
+    });
 });
 
 router.post('/api/live/:id/chat', requireAuth, (req, res) => {
-    const { message } = req.body;
-    if (!message || message.trim() === '') return res.status(400).json({ error: 'メッセージを入力してください' });
-    db.run(
-        "INSERT INTO live_chat (stream_id, user_id, username, display_name, message) VALUES (?, ?, ?, ?, ?)",
-        [req.params.id, req.user.id, req.user.username, req.user.display_name, message.trim()],
-        function() {
-            const chatObj = {
-                id: this.lastID,
-                stream_id: req.params.id,
-                user_id: req.user.id,
-                username: req.user.username,
-                display_name: req.user.display_name,
-                user_icon: req.user.icon || null,
-                message: message.trim(),
-                created_at: new Date().toISOString()
-            };
-            if (typeof broadcastToRoom === 'function') {
-                broadcastToRoom(req.params.id, { type: 'chat', chat: chatObj });
+    const rawMsg = String((req.body && req.body.message) || '').trim();
+    if (!rawMsg) return res.status(400).json({ error: 'メッセージを入力してください' });
+    const message = rawMsg.slice(0, 500);
+    db.get("SELECT id, uploader_id, visibility, password, slow_mode_sec, ng_words FROM live_streams WHERE id = ?", [req.params.id], async (err, stream) => {
+        if (!stream) return res.status(404).json({ error: 'ライブ配信が見つかりません' });
+        const access = await verifyLiveStreamAccess(req, stream);
+        if (!access.ok) return res.status(403).json({ error: access.error || 'アクセス権限がありません' });
+
+        const isMod = Number(stream.uploader_id) === Number(req.user.id) || req.user.role === 'admin';
+        if (!isMod) {
+            const banRow = await new Promise(r => db.get("SELECT banned_until FROM live_chat_bans WHERE stream_id = ? AND user_id = ?", [stream.id, req.user.id], (e, row) => r(row)));
+            if (banRow && new Date(banRow.banned_until).getTime() > Date.now()) {
+                return res.status(403).json({ error: '現在タイムアウト中のためチャットできません' });
             }
-            res.json(chatObj);
+            if (stream.ng_words) {
+                const ngList = String(stream.ng_words).split(/[\n,、]+/).map(s => s.trim().toLowerCase()).filter(Boolean);
+                if (ngList.some(w => message.toLowerCase().includes(w))) {
+                    return res.status(400).json({ error: '禁止ワードが含まれているため送信できませんでした' });
+                }
+            }
+            if (stream.slow_mode_sec > 0) {
+                const slowKey = `${stream.id}:${req.user.id}`;
+                const lastMs = liveChatSlowMap.get(slowKey) || 0;
+                const nowMs = Date.now();
+                if ((nowMs - lastMs) < stream.slow_mode_sec * 1000) {
+                    const waitSec = Math.ceil((stream.slow_mode_sec * 1000 - (nowMs - lastMs)) / 1000);
+                    return res.status(429).json({ error: `スローモード中です（あと${waitSec}秒お待ちください）` });
+                }
+                liveChatSlowMap.set(slowKey, nowMs);
+            }
         }
-    );
+
+        db.run(
+            "INSERT INTO live_chat (stream_id, user_id, username, display_name, message) VALUES (?, ?, ?, ?, ?)",
+            [stream.id, req.user.id, req.user.username, req.user.display_name, message],
+            function() {
+                const chatObj = {
+                    id: this.lastID,
+                    stream_id: stream.id,
+                    user_id: req.user.id,
+                    username: req.user.username,
+                    display_name: req.user.display_name,
+                    user_icon: req.user.icon || null,
+                    message,
+                    created_at: new Date().toISOString()
+                };
+                if (typeof broadcastToRoom === 'function') {
+                    broadcastToRoom(stream.id, { type: 'chat', chat: chatObj });
+                }
+                res.json(chatObj);
+            }
+        );
+    });
 });
 
 // ==========================================
@@ -1968,7 +2902,7 @@ router.get('/api/admin/dashboard', requireAdmin, async (req, res) => {
         await new Promise(r => db.get("SELECT COUNT(*) as total_users FROM users", (err, row) => { stats.totalUsers = row?.total_users || 0; r(); }));
         await new Promise(r => db.get("SELECT COUNT(*) as total_playlists FROM playlists", (err, row) => { stats.totalPlaylists = row?.total_playlists || 0; r(); }));
         await new Promise(r => db.get("SELECT COUNT(*) as active_lives FROM live_streams WHERE is_live = 1", (err, row) => { stats.activeLives = row?.active_lives || 0; r(); }));
-        await new Promise(r => db.get("SELECT COUNT(*) as scheduled_videos FROM videos WHERE scheduled_at > datetime('now', 'localtime')", (err, row) => { stats.scheduledVideos = row?.scheduled_videos || 0; r(); }));
+        await new Promise(r => db.get("SELECT COUNT(*) as scheduled_videos FROM videos WHERE scheduled_at IS NOT NULL AND scheduled_at > ?", [db.formatLocalDateTime()], (err, row) => { stats.scheduledVideos = row?.scheduled_videos || 0; r(); }));
         
         await new Promise(r => db.all("SELECT status, COUNT(*) as count FROM encoding_status GROUP BY status", (err, rows) => {
             stats.encodingCounts = {};
@@ -2011,7 +2945,7 @@ router.get('/api/admin/videos', requireAdmin, (req, res) => {
         const [statuses, plLinks] = await Promise.all([
             new Promise(r => db.all("SELECT * FROM encoding_status", [], (e, s) => r(s || []))),
             new Promise(r => db.all(`
-                SELECT pv.video_id, pv.playlist_id, COALESCE(pv.season_number, 1) as season_number, pv.position, p.title as playlist_title
+                SELECT pv.video_id, pv.playlist_id, COALESCE(pv.season_number, 1) as season_number, pv.position, p.title as playlist_title, p.thumbnail as playlist_thumbnail
                 FROM playlist_videos pv
                 JOIN playlists p ON p.id = pv.playlist_id
                 ORDER BY pv.season_number ASC, pv.position ASC
@@ -2028,6 +2962,7 @@ router.get('/api/admin/videos', requireAdmin, (req, res) => {
             plMap[link.video_id].push({
                 id: link.playlist_id,
                 title: link.playlist_title,
+                thumbnail: link.playlist_thumbnail || '',
                 season_number: link.season_number,
                 position: link.position
             });
@@ -2092,10 +3027,17 @@ router.get('/api/admin/users', requireAdmin, (req, res) => {
     db.all("SELECT id, username, display_name, role, stream_key, (SELECT COUNT(*) FROM videos WHERE uploader_id = users.id) as video_count FROM users ORDER BY id DESC", [], (err, rows) => res.json(rows || []));
 });
 router.put('/api/admin/users/:id/role', requireAdmin, (req, res) => {
-    db.run("UPDATE users SET role = ?, token_version = COALESCE(token_version, 1) + 1 WHERE id = ?", [req.body.role, req.params.id], () => {
+    const nextRole = String((req.body && req.body.role) || '').trim();
+    if (!['admin', 'uploader', 'viewer'].includes(nextRole)) {
+        return res.status(400).json({ error: '無効なロールです (admin / uploader / viewer)' });
+    }
+    if (String(req.params.id) === String(req.user.id) && nextRole !== 'admin') {
+        return res.status(400).json({ error: '自身の管理者権限は解除できません' });
+    }
+    db.run("UPDATE users SET role = ?, token_version = COALESCE(token_version, 1) + 1 WHERE id = ?", [nextRole, req.params.id], () => {
         invalidateUserAuthCache(req.params.id);
-        recordAuditLog(req, 'user_role_changed', String(req.params.id), `role=${req.body.role}`);
-        res.json({message: '更新しました'});
+        recordAuditLog(req, 'user_role_changed', String(req.params.id), `role=${nextRole}`);
+        res.json({ message: '更新しました' });
     });
 });
 router.delete('/api/admin/users/:id', requireAdmin, (req, res) => {
@@ -2165,20 +3107,39 @@ router.post('/api/admin/system/clear-temp', requireAdmin, (req, res) => {
     const tempDir = safeJoin(__dirname, 'uploads', 'temp');
     let clearedCount = 0;
     try {
-        const { execSync } = require('child_process');
-        try { execSync('kill -9 723378 || true'); } catch(e) {}
         if (fs.existsSync(tempDir)) {
             fs.readdirSync(tempDir).forEach(f => {
-                try { fs.unlinkSync(safeJoin(tempDir, f)); clearedCount++; } catch(e) {}
+                const fp = resolveInside(tempDir, f);
+                if (!fp) return;
+                try {
+                    const st = fs.statSync(fp);
+                    if (st.isFile()) { fs.unlinkSync(fp); clearedCount++; }
+                } catch (e) {}
             });
         }
+        recordAuditLog(req, 'system_clear_temp', 'uploads/temp', `cleared=${clearedCount}`);
         res.json({ message: `${clearedCount} 個の一時ファイルをクリーンアップしました` });
     } catch (e) {
-        res.status(500).json({ error: e.message });
+        res.status(500).json({ error: '一時ファイルのクリーンアップに失敗しました' });
     }
 });
 
-router.post('/api/admin/system/restart', requireAdmin, (req, res) => {
+router.post('/api/admin/system/restart', (req, res) => {
+    // 管理者ログイン または ローカルループバックからの正規 X-Restart-Token のみ許可
+    let authorized = Boolean(req.user && req.user.role === 'admin');
+    if (!authorized) {
+        const remoteIp = String((req.socket && req.socket.remoteAddress) || '').replace(/^::ffff:/i, '');
+        const isLoopback = remoteIp === '127.0.0.1' || remoteIp === '::1';
+        const expected = String(process.env.RESTART_TOKEN || '');
+        const provided = String(req.headers['x-restart-token'] || '');
+        if (isLoopback && expected && provided && expected.length === provided.length) {
+            try {
+                authorized = crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(provided));
+            } catch (e) {}
+        }
+    }
+    if (!authorized) return res.status(403).json({ error: '管理者権限が必要です' });
+    recordAuditLog(req, 'system_restart', 'server', req.user ? req.user.username : 'restart_token');
     res.json({ message: 'サーバープロセスを再起動します。PM2により数秒で再起動されます...' });
     setTimeout(() => {
         console.log('[SYSTEM] Admin triggered restart. Exiting...');
@@ -2287,6 +3248,8 @@ let sysSettings = {
     keep_original: 1,
     generate_seek_sprites: 1,
     default_register_role: 'uploader',
+    google_oauth_client_id: '',
+    google_oauth_allow_register: 1,
     webhook_url: '',
     webhook_notify_events: 'batch_done,error,live_start',
     remote_storage_enabled: 0,
@@ -2308,7 +3271,7 @@ let sysSettings = {
 
 const STRING_SYS_KEYS = new Set([
     'remote_storage_url', 'remote_storage_token', 'remote_storage_mode', 'remote_compute_policy',
-    'hw_accel', 'default_register_role', 'webhook_url', 'webhook_notify_events', 'hls_codec'
+    'hw_accel', 'default_register_role', 'google_oauth_client_id', 'webhook_url', 'webhook_notify_events', 'hls_codec'
 ]);
 
 const remoteLruCache = new RemoteLruCache(
@@ -2411,6 +3374,11 @@ async function sendWebhookNotification(eventType, title, bodyText, colorHex = 0x
     const enabledEvents = String(sysSettings.webhook_notify_events || '').split(',').map(s => s.trim()).filter(Boolean);
     if (eventType !== 'test' && enabledEvents.length > 0 && !enabledEvents.includes(eventType)) return false;
     try {
+        const ssrf = await validateSafeExternalUrl(url);
+        if (!ssrf.ok) {
+            console.warn('[Webhook SSRF Blocked]:', ssrf.error);
+            return false;
+        }
         const isDiscord = /discord(?:app)?\.com\/api\/webhooks\//i.test(url);
         const payload = isDiscord
             ? {
@@ -2429,17 +3397,290 @@ async function sendWebhookNotification(eventType, title, bodyText, colorHex = 0x
                 message: bodyText,
                 timestamp: new Date().toISOString()
             };
-        const resp = await fetch(url, {
+        const { resp } = await safeFetchExternal(url, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(payload)
-        });
+        }, 2);
         return resp.ok;
     } catch (e) {
         console.warn('[Webhook Warn]:', e.message);
         return false;
     }
 }
+
+securityShield = createSecurityShield({
+    db,
+    recordAuditLog,
+    sendWebhookNotification,
+    isVerifiedAdminRequest: (req) => {
+        try {
+            const tok = extractJwtTokenFromReq(req);
+            if (!tok) return false;
+            const decoded = jwt.verify(tok, SECRET_KEY);
+            if (!decoded || decoded.role !== 'admin') return false;
+            if (decoded.jti && revokedJtiMap.has(decoded.jti)) return false;
+            return true;
+        } catch (e) {
+            return false;
+        }
+    }
+});
+
+// 管理者向け セキュリティ監視・自動ブロック制御 API
+router.get('/api/admin/security/status', requireAdmin, (req, res) => {
+    const shieldStatus = securityShield ? securityShield.getStatus() : { metrics: {}, activeBanCount: 0, bans: [], topThreats: [], recentEvents: [] };
+    res.json({
+        ...shieldStatus,
+        streamGuard: getStreamGuardStats(),
+        revokedTokensCount: revokedJtiMap.size,
+        wsTotalConnections: typeof wss !== 'undefined' ? wss.clients.size : 0,
+        database: {
+            dialect: db.dialect,
+            version: db.serverVersion || db.dialect,
+            name: db.mysqlConfig ? db.mysqlConfig.database : 'database.sqlite'
+        }
+    });
+});
+
+router.post('/api/admin/security/ban', requireAdmin, (req, res) => {
+    const ip = String((req.body && req.body.ip) || '').trim();
+    if (!ip || ip.length > 64 || !/^[0-9a-fA-F:.]+$/.test(ip)) {
+        return res.status(400).json({ error: '有効なIPアドレスを入力してください' });
+    }
+    const mins = Math.max(0, Math.min(525600, parseInt((req.body && req.body.durationMinutes) || '60', 10) || 0));
+    const reason = String((req.body && req.body.reason) || '管理者による手動ブロック').trim().slice(0, 160);
+    const entry = securityShield.banIp(ip, { reason, durationMs: mins > 0 ? mins * 60 * 1000 : 0, manual: true, req });
+    if (!entry) return res.status(400).json({ error: 'ローカルループバックIPはブロックできません' });
+    res.json({ message: `${ip} をブロックリストへ追加しました`, ban: entry });
+});
+
+router.delete('/api/admin/security/bans/:ip', requireAdmin, (req, res) => {
+    const ip = String(req.params.ip || '').trim();
+    const removed = securityShield.unbanIp(ip, req);
+    res.json({ message: removed ? `${ip} のブロックを解除しました` : '対象のIPはブロックされていません', removed });
+});
+
+router.post('/api/admin/security/clear-bans', requireAdmin, (req, res) => {
+    const count = securityShield.clearAllBans(req);
+    res.json({ message: `${count}件のIPブロックをすべて解除しました`, count });
+});
+
+// 管理者向け データベース (MySQL / MariaDB) 自動セットアップ・移行・切り替え API
+const dbMigrationJob = {
+    running: false,
+    step: 'idle',
+    percent: 0,
+    message: '',
+    logs: [],
+    result: null,
+    error: null,
+    willRestart: false,
+    startedAt: null,
+    finishedAt: null
+};
+
+function pushDbMigLog(msg) {
+    const clean = String(msg || '').trim();
+    if (!clean) return;
+    const ts = new Date().toLocaleTimeString('ja-JP', { hour12: false });
+    dbMigrationJob.logs.push(`[${ts}] ${clean}`);
+    if (dbMigrationJob.logs.length > 60) dbMigrationJob.logs.splice(0, dbMigrationJob.logs.length - 60);
+}
+
+router.get('/api/admin/database/status', requireAdmin, (req, res) => {
+    const sqlitePath = path.join(__dirname, 'database.sqlite');
+    const sqliteExists = fs.existsSync(sqlitePath);
+    const sqliteSizeBytes = sqliteExists ? fs.statSync(sqlitePath).size : 0;
+    res.json({
+        activeDialect: db.dialect || 'sqlite',
+        serverVersion: db.serverVersion || '',
+        database: db.mysqlConfig ? db.mysqlConfig.database : 'database.sqlite',
+        mysql2Installed: isMysql2Installed(__dirname),
+        sqliteExists,
+        sqliteSizeBytes,
+        configured: {
+            client: String(process.env.DB_CLIENT || 'sqlite').toLowerCase(),
+            host: process.env.MYSQL_HOST || '127.0.0.1',
+            port: parseInt(process.env.MYSQL_PORT || '3306', 10) || 3306,
+            user: process.env.MYSQL_USER || '',
+            database: process.env.MYSQL_DATABASE || 'streamcast',
+            socketPath: process.env.MYSQL_SOCKET || '',
+            hasPassword: Boolean(process.env.MYSQL_PASSWORD)
+        },
+        job: {
+            running: dbMigrationJob.running,
+            step: dbMigrationJob.step,
+            percent: dbMigrationJob.percent,
+            message: dbMigrationJob.message,
+            logs: dbMigrationJob.logs.slice(-30),
+            result: dbMigrationJob.result,
+            error: dbMigrationJob.error,
+            willRestart: dbMigrationJob.willRestart,
+            startedAt: dbMigrationJob.startedAt,
+            finishedAt: dbMigrationJob.finishedAt
+        }
+    });
+});
+
+router.post('/api/admin/database/test', requireAdmin, async (req, res) => {
+    if (dbMigrationJob.running) {
+        return res.status(409).json({ error: '現在 MySQL 移行処理が進行中です。完了までお待ちください。' });
+    }
+    const body = req.body || {};
+    const effectivePassword = (body.useSavedPassword && !body.password && process.env.MYSQL_PASSWORD)
+        ? process.env.MYSQL_PASSWORD
+        : (body.password !== undefined ? body.password : '');
+    const valid = validateMysqlInput({ ...body, password: effectivePassword });
+    if (!valid.ok) return res.status(400).json({ error: valid.error });
+
+    try {
+        const info = await testMysqlConnection(__dirname, valid.config, {
+            autoInstallDriver: body.autoInstallDriver !== false,
+            createDatabase: body.createDatabase !== false
+        });
+        res.json({
+            ok: true,
+            ...info,
+            message: `MySQL接続成功 (${info.serverVersion} / DB: ${info.database}${info.databaseCreated ? '・新規作成済' : ''})`
+        });
+    } catch (err) {
+        const code = err && err.code ? ` [${err.code}]` : '';
+        res.status(400).json({ ok: false, error: `接続失敗${code}: ${(err && err.message) || '接続できませんでした'}` });
+    }
+});
+
+router.post('/api/admin/database/migrate', requireAdmin, (req, res) => {
+    if (dbMigrationJob.running) {
+        return res.status(409).json({ error: 'すでに MySQL 移行ジョブが実行中です' });
+    }
+    const body = req.body || {};
+    const effectivePassword = (body.useSavedPassword && !body.password && process.env.MYSQL_PASSWORD)
+        ? process.env.MYSQL_PASSWORD
+        : (body.password !== undefined ? body.password : '');
+    const valid = validateMysqlInput({ ...body, password: effectivePassword });
+    if (!valid.ok) return res.status(400).json({ error: valid.error });
+
+    const cfg = valid.config;
+    const migrateData = body.migrateData !== false;
+    const truncate = Boolean(body.truncate);
+    const autoSwitch = body.autoSwitch !== false;
+
+    dbMigrationJob.running = true;
+    dbMigrationJob.step = 'starting';
+    dbMigrationJob.percent = 3;
+    dbMigrationJob.message = 'MySQL 自動セットアップを開始しています...';
+    dbMigrationJob.logs = [];
+    dbMigrationJob.result = null;
+    dbMigrationJob.error = null;
+    dbMigrationJob.willRestart = false;
+    dbMigrationJob.startedAt = new Date().toISOString();
+    dbMigrationJob.finishedAt = null;
+    pushDbMigLog(`接続先: ${cfg.socketPath || `${cfg.host}:${cfg.port}`} / DB=${cfg.database} / User=${cfg.user}`);
+
+    res.status(202).json({
+        message: 'MySQL 自動セットアップ・移行をバックグラウンドで開始しました',
+        startedAt: dbMigrationJob.startedAt
+    });
+
+    (async () => {
+        try {
+            if (!db.isMySQL && migrateData) {
+                dbMigrationJob.step = 'checkpoint';
+                dbMigrationJob.percent = 5;
+                dbMigrationJob.message = 'SQLite WAL データを確定中...';
+                pushDbMigLog('SQLite WAL チェックポイント実行中...');
+                await new Promise(r => db.exec('PRAGMA wal_checkpoint(PASSIVE);', () => r()));
+            }
+
+            const migResult = await migrateSqliteToMysql({
+                rootDir: __dirname,
+                mysqlCfg: cfg,
+                truncate,
+                skipDataCopy: !migrateData,
+                onProgress: (ev) => {
+                    if (ev.step) dbMigrationJob.step = ev.step;
+                    if (typeof ev.percent === 'number') dbMigrationJob.percent = ev.percent;
+                    if (ev.message) {
+                        dbMigrationJob.message = ev.message;
+                        pushDbMigLog(ev.message);
+                    }
+                }
+            });
+
+            if (!migResult.ok) {
+                throw new Error('一部テーブルの移行件数が一致しませんでした。ログを確認してください。');
+            }
+
+            dbMigrationJob.step = 'save_env';
+            dbMigrationJob.percent = 96;
+            dbMigrationJob.message = '.env に MySQL 設定を保存中...';
+            pushDbMigLog('.env を安全に更新しています (mode 0600)...');
+
+            const envPatch = {
+                MYSQL_HOST: cfg.host,
+                MYSQL_PORT: String(cfg.port),
+                MYSQL_USER: cfg.user,
+                MYSQL_PASSWORD: cfg.password,
+                MYSQL_DATABASE: cfg.database,
+                MYSQL_CONNECTION_LIMIT: String(cfg.connectionLimit || 15),
+                DB_CLIENT: autoSwitch ? 'mysql' : String(process.env.DB_CLIENT || 'sqlite')
+            };
+            if (cfg.socketPath) envPatch.MYSQL_SOCKET = cfg.socketPath;
+            updateEnvFile(__dirname, envPatch);
+
+            recordAuditLog(
+                req,
+                'db_mysql_migrated',
+                cfg.database,
+                `rows=${migResult.totalTarget},recovered_sub=${migResult.recoveredSubtitleCues},switch=${autoSwitch}`
+            );
+
+            dbMigrationJob.result = migResult;
+            dbMigrationJob.step = 'done';
+            dbMigrationJob.percent = 100;
+            dbMigrationJob.willRestart = autoSwitch;
+            dbMigrationJob.message = autoSwitch
+                ? `移行完了 (計 ${migResult.totalTarget}件)。まもなく MySQL モードでサーバーを自動再起動します...`
+                : `移行完了 (計 ${migResult.totalTarget}件)。設定を保存しました。`;
+            pushDbMigLog(dbMigrationJob.message);
+            dbMigrationJob.finishedAt = new Date().toISOString();
+            dbMigrationJob.running = false;
+
+            if (autoSwitch) {
+                setTimeout(() => {
+                    console.log('[DB Migration] Switching to MySQL via PM2 restart...');
+                    db.gracefulClose(() => process.exit(0));
+                }, 2500);
+            }
+        } catch (err) {
+            const errMsg = (err && err.message) ? err.message : String(err);
+            dbMigrationJob.error = errMsg;
+            dbMigrationJob.step = 'error';
+            dbMigrationJob.message = `エラー: ${errMsg}`;
+            pushDbMigLog(`失敗: ${errMsg}`);
+            dbMigrationJob.finishedAt = new Date().toISOString();
+            dbMigrationJob.running = false;
+            console.error('[Admin MySQL Migration Error]:', errMsg);
+        }
+    })();
+});
+
+router.post('/api/admin/database/switch-sqlite', requireAdmin, (req, res) => {
+    if (dbMigrationJob.running) {
+        return res.status(409).json({ error: '現在移行処理が進行中です' });
+    }
+    const sqlitePath = path.join(__dirname, 'database.sqlite');
+    if (!fs.existsSync(sqlitePath)) {
+        return res.status(400).json({ error: 'database.sqlite が見つからないため切り戻しできません' });
+    }
+    updateEnvFile(__dirname, { DB_CLIENT: 'sqlite' });
+    recordAuditLog(req, 'db_switch_sqlite', 'database.sqlite', '');
+    res.json({ message: 'SQLite モードへ切り替えます。数秒後にサーバーが再起動します...' });
+    setTimeout(() => {
+        db.gracefulClose(() => process.exit(0));
+    }, 1000);
+});
 
 // グローバルダウンロードキュー (重複防止 + バックプレッシャー制御 + バッチ管理)
 const globalDownloadQueue = []; // [{ job, batchId, addedAt }]
@@ -2681,6 +3922,33 @@ function getLocalFreeDiskGb() {
     return 999;
 }
 
+// ABEMA 等のレート制限 (HTTP 429) 防止用スロットリング状態 & エラー分類ヘルパー
+let abemaCooldownUntilMs = 0;
+let lastAbemaDownloadStartAt = 0;
+
+function isAbemaTargetUrl(u) {
+    return /abema\.tv/i.test(String(u || ''));
+}
+
+function isRateLimit429Error(text) {
+    const s = String(text || '');
+    return /HTTP Error 429|Too Many Requests|429 Client Error|rate[- ]?limit(?:ed)?|レート制限/i.test(s);
+}
+
+function isPremiumOnlyDownloadError(text) {
+    const s = String(text || '');
+    if (!s || isRateLimit429Error(s)) return false;
+    return (
+        /abema\s*premium/i.test(s) ||
+        /(?:only )?available (?:for|to)[^.\n]*(?:premium|subscriber|member)/i.test(s) ||
+        /this (?:video|content|episode) is (?:for premium users only|only available|not available for free|available to[^.\n]*members)/i.test(s) ||
+        /this (?:video|content|episode) requires (?:payment|a? ?premium|subscription)/i.test(s) ||
+        /join this channel to get access/i.test(s) ||
+        /(?:members-only|premium[- ]only|premium content|paid content|paid video|subscription required|youtube premium)/i.test(s) ||
+        /プレミアム(?:会員)?限定|有料(?:会員)?限定|メンバー限定|購入が必要|レンタル専用/i.test(s)
+    );
+}
+
 function scheduleDownloadQueuePump(delayMs = 0) {
     if (dlPumpScheduled) return;
     dlPumpScheduled = true;
@@ -2697,8 +3965,33 @@ function pumpGlobalDownloadQueue() {
     const minFreeGb = Math.max(1, Number(sysSettings.min_free_disk_gb_for_dl || 5));
 
     while (activeDownloadWorkers.size < maxDl && globalDownloadQueue.length > 0) {
-        const nextIdx = globalDownloadQueue.findIndex(x => x && x.job && !x.paused);
-        if (nextIdx < 0) break;
+        // ABEMA は同一IPからの並列・連続アクセスで HTTP 429 を返しやすいため、同時に1本のみ・間隔を空けて実行する
+        let activeAbemaCount = 0;
+        for (const w of activeDownloadWorkers.values()) {
+            if (w && isAbemaTargetUrl(w.url)) activeAbemaCount++;
+        }
+        const nowMs = Date.now();
+        const abemaMinGapMs = 5000;
+        const abemaGapRemain = (lastAbemaDownloadStartAt > 0) ? Math.max(0, (lastAbemaDownloadStartAt + abemaMinGapMs) - nowMs) : 0;
+        const abemaCoolRemain = Math.max(0, abemaCooldownUntilMs - nowMs);
+        const abemaBlockedWaitMs = activeAbemaCount >= 1 ? 3000 : Math.max(abemaCoolRemain, abemaGapRemain);
+
+        const nextIdx = globalDownloadQueue.findIndex(x => {
+            if (!x || !x.job || x.paused) return false;
+            const u = x.job.trimmedUrl || x.job.rawTrimmedUrl || '';
+            if (isAbemaTargetUrl(u) && abemaBlockedWaitMs > 0) return false;
+            return true;
+        });
+        if (nextIdx < 0) {
+            if (abemaBlockedWaitMs > 0 && globalDownloadQueue.some(x => x && x.job && !x.paused && isAbemaTargetUrl(x.job.trimmedUrl || x.job.rawTrimmedUrl || ''))) {
+                const retryDelay = Math.max(1000, abemaBlockedWaitMs + Math.floor(Math.random() * 1200));
+                downloadBackpressureReason = abemaCoolRemain > 0
+                    ? `ABEMA レート制限回避のためクールダウン中 (残り約${Math.ceil(abemaCoolRemain / 1000)}秒)`
+                    : 'ABEMA 429防止のため1本ずつ間隔を空けて実行中';
+                scheduleDownloadQueuePump(retryDelay);
+            }
+            break;
+        }
 
         // バックプレッシャー判定: 変換キューが溜まりすぎ or 空き容量不足なら一時待機
         if (transcodeQueue.length >= maxQueuedTc) {
@@ -2720,11 +4013,16 @@ function pumpGlobalDownloadQueue() {
         const batch = batchId ? batchJobRegistry.get(batchId) : null;
         if (batch && batch.cancelled) continue;
 
+        const jobUrl = job.trimmedUrl || job.rawTrimmedUrl || '';
+        if (isAbemaTargetUrl(jobUrl)) {
+            lastAbemaDownloadStartAt = Date.now();
+        }
+
         activeDownloadWorkers.set(job.videoId, {
             batchId: batchId || null,
             videoId: job.videoId,
             title: job.defaultTitle || job.title || job.videoId,
-            url: job.trimmedUrl || job.rawTrimmedUrl || '',
+            url: jobUrl,
             priority: item.priority || 0,
             progress: 0,
             phase: '開始中',
@@ -2742,18 +4040,21 @@ function pumpGlobalDownloadQueue() {
             updatedAt: Date.now()
         });
 
-        startSingleWebDownloadTask(job)
+        startSingleWebDownloadTask({ ...job, _batchId: batchId || null })
             .then((res) => {
                 if (batch) {
-                    if (res && res.ok) batch.completed++;
+                    if (res && res.skipped) batch.skipped = (batch.skipped || 0) + 1;
+                    else if (res && res.ok) batch.completed++;
                     else batch.failed++;
-                    if ((batch.completed + batch.failed) >= batch.total && batch.status === 'running') {
+                    const doneCount = batch.completed + batch.failed + (batch.skipped || 0);
+                    if (doneCount >= batch.total && batch.status === 'running') {
                         batch.status = batch.failed > 0 ? 'completed_with_errors' : 'completed';
                         batch.finishedAt = Date.now();
+                        const skipPart = (batch.skipped || 0) > 0 ? ` / プレミアム限定スキップ: ${batch.skipped}本` : '';
                         sendWebhookNotification(
                             'batch_done',
                             `一括ダウンロード完了: ${batch.playlistTitle}`,
-                            `成功: ${batch.completed}本 / 失敗: ${batch.failed}本 (合計 ${batch.total}本)`,
+                            `成功: ${batch.completed}本${skipPart} / 失敗: ${batch.failed}本 (合計 ${batch.total}本)`,
                             batch.failed > 0 ? 0xf59e0b : 0x10b981
                         );
                     }
@@ -2764,7 +4065,7 @@ function pumpGlobalDownloadQueue() {
             })
             .finally(() => {
                 activeDownloadWorkers.delete(job.videoId);
-                scheduleDownloadQueuePump(300);
+                scheduleDownloadQueuePump(isAbemaTargetUrl(jobUrl) ? 2500 : 300);
             });
     }
     if (globalDownloadQueue.length === 0) downloadBackpressureReason = '';
@@ -2779,12 +4080,21 @@ function enqueueGlobalDownload(job, batchId = null, priority = 0) {
 }
 
 function loadSystemSettings(cb) {
-    db.all("SELECT key, value FROM system_settings", [], (err, rows) => {
+    db.all("SELECT `key`, value FROM system_settings", [], (err, rows) => {
         if (!err && rows) {
             rows.forEach(r => {
                 if (Object.prototype.hasOwnProperty.call(sysSettings, r.key)) {
                     if (STRING_SYS_KEYS.has(r.key)) {
-                        sysSettings[r.key] = String(r.value || '');
+                        const rawVal = String(r.value || '');
+                        if (r.key === 'remote_storage_token') {
+                            const plain = decryptSecret(rawVal);
+                            sysSettings[r.key] = plain;
+                            if (plain && !rawVal.startsWith('enc:v1:')) {
+                                db.run("UPDATE system_settings SET value = ? WHERE `key` = ?", [encryptSecret(plain), r.key], () => {});
+                            }
+                        } else {
+                            sysSettings[r.key] = rawVal;
+                        }
                     } else {
                         const parsed = parseInt(r.value, 10);
                         sysSettings[r.key] = isNaN(parsed) ? r.value : parsed;
@@ -2845,7 +4155,12 @@ router.get('/api/admin/server-stats', requireAdmin, (req, res) => {
         download_backpressure: downloadBackpressureReason || null,
         hw_encoders: detectedHwEncoders,
         effective_hw_accel: resolveEffectiveHwAccel(),
-        local_free_gb: Math.round(getLocalFreeDiskGb() * 10) / 10
+        local_free_gb: Math.round(getLocalFreeDiskGb() * 10) / 10,
+        database: {
+            dialect: db.dialect,
+            version: db.serverVersion || db.dialect,
+            name: db.mysqlConfig ? db.mysqlConfig.database : 'database.sqlite'
+        }
     });
 });
 
@@ -2856,7 +4171,7 @@ router.get('/api/admin/system-settings', requireAdmin, (req, res) => {
 router.put('/api/admin/system-settings', requireAdmin, (req, res) => {
     const body = req.body || {};
     const validKeys = Object.keys(sysSettings);
-    const stmt = db.prepare("INSERT OR REPLACE INTO system_settings (key, value) VALUES (?, ?)");
+    const stmt = db.prepare("INSERT OR REPLACE INTO system_settings (`key`, value) VALUES (?, ?)");
     db.serialize(() => {
         validKeys.forEach(k => {
             if (body[k] !== undefined) {
@@ -2869,7 +4184,8 @@ router.put('/api/admin/system-settings', requireAdmin, (req, res) => {
                     if (k === 'hls_codec' && !['h264', 'hevc'].includes(sVal)) sVal = 'h264';
                     if (k === 'default_register_role' && !['viewer', 'uploader'].includes(sVal)) sVal = 'uploader';
                     sysSettings[k] = sVal;
-                    stmt.run([k, sVal]);
+                    const dbVal = (k === 'remote_storage_token' && sVal) ? encryptSecret(sVal) : sVal;
+                    stmt.run([k, dbVal]);
                 } else {
                     let val = parseInt(body[k], 10);
                     if (isNaN(val)) val = 0;
@@ -2880,7 +4196,7 @@ router.put('/api/admin/system-settings', requireAdmin, (req, res) => {
                     if (k === 'ffmpeg_threads') val = Math.max(0, Math.min(64, val));
                     if (k === 'cpu_throttle_threshold') val = Math.max(20, Math.min(100, val));
                     if (k === 'hls_segment_time') val = Math.max(2, Math.min(10, val));
-                    if (k === 'ondemand_enabled' || k === 'keep_original' || k === 'remote_storage_enabled' || k === 'generate_seek_sprites' || k === 'loudnorm_enabled' || k === 'remote_compute_enabled' || k === 'remote_compute_transcode' || k === 'remote_compute_whisper' || k === 'remote_compute_ondemand') val = val ? 1 : 0;
+                    if (k === 'ondemand_enabled' || k === 'keep_original' || k === 'remote_storage_enabled' || k === 'generate_seek_sprites' || k === 'loudnorm_enabled' || k === 'remote_compute_enabled' || k === 'remote_compute_transcode' || k === 'remote_compute_whisper' || k === 'remote_compute_ondemand' || k === 'google_oauth_allow_register') val = val ? 1 : 0;
                     if (k === 'remote_compute_max_transcodes') val = Math.max(1, Math.min(8, val));
                     if (k === 'remote_compute_cpu_threshold') val = Math.max(10, Math.min(100, val));
                     if (k === 'remote_cache_max_gb') val = Math.max(0, Math.min(500, val));
@@ -3555,11 +4871,11 @@ router.post('/api/admin/videos/bulk', requireAdmin, async (req, res) => {
 
         if (action === 'visibility' && ['public', 'unlisted', 'private', 'specific'].includes(String(value))) {
             const vis = String(value);
-            const hideHome = (vis === 'private' || vis === 'specific');
+            const nextShowHome = vis === 'public' ? 1 : 0;
             for (const vid of ids) {
                 await new Promise(r => db.run(
-                    hideHome ? "UPDATE videos SET visibility = ?, show_on_home = 0 WHERE id = ?" : "UPDATE videos SET visibility = ? WHERE id = ?",
-                    [vis, vid],
+                    "UPDATE videos SET visibility = ?, show_on_home = ? WHERE id = ?",
+                    [vis, nextShowHome, vid],
                     () => { affected++; r(); }
                 ));
             }
@@ -3633,7 +4949,7 @@ async function runMaintenanceCleanup({ dryRun = false, includeTemp = true, rotat
         rotatedLogs: []
     };
 
-    const refTables = ['playlist_videos', 'encoding_status', 'video_progress', 'watchlist', 'profile_video_progress', 'profile_watchlist', 'comments', 'video_likes', 'daily_views'];
+    const refTables = ['playlist_videos', 'encoding_status', 'video_progress', 'watchlist', 'profile_video_progress', 'device_video_progress', 'profile_watchlist', 'comments', 'video_likes', 'daily_views'];
     for (const tbl of refTables) {
         const cntRow = await new Promise(r => db.get(`SELECT COUNT(*) as c FROM ${tbl} WHERE video_id NOT IN (SELECT id FROM videos)`, [], (e, row) => r(row)));
         const cnt = cntRow ? cntRow.c : 0;
@@ -3738,7 +5054,7 @@ router.post('/api/admin/maintenance/cleanup-orphans', requireAdmin, async (req, 
 // 初回起動時ワンショット修復: 重複プレイリスト pl_1797075350360 削除 + source_url 補完 + 孤立データ清掃
 setTimeout(async () => {
     try {
-        const flagRow = await new Promise(r => db.get("SELECT value FROM system_settings WHERE key = 'cleaned_dup_pl_1797075350360'", [], (e, row) => r(row)));
+        const flagRow = await new Promise(r => db.get("SELECT value FROM system_settings WHERE `key` = 'cleaned_dup_pl_1797075350360'", [], (e, row) => r(row)));
         if (flagRow && flagRow.value === '1') return;
 
         console.log('[Startup Maintenance] Running one-time duplicate playlist cleanup & source_url backfill...');
@@ -3803,7 +5119,7 @@ setTimeout(async () => {
         }
 
         const report = await runMaintenanceCleanup({ dryRun: false, includeTemp: true, rotateLogs: true });
-        await new Promise(r => db.run("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('cleaned_dup_pl_1797075350360', '1')", [], () => r()));
+        await new Promise(r => db.run("INSERT OR REPLACE INTO system_settings (`key`, value) VALUES ('cleaned_dup_pl_1797075350360', '1')", [], () => r()));
         console.log(`[Startup Maintenance Done] Removed dup playlist ${dupPl} (${dupVids.length} videos), cleanup report:`, JSON.stringify(report));
     } catch (e) {
         console.error('[Startup Maintenance Error]:', e.message);
@@ -4539,7 +5855,7 @@ async function processVideoOnRemoteNode(job, workerEntry) {
         generateAudio: needAudio,
         generatePoster: !hasPoster,
         generateSprite: sysSettings.generate_seek_sprites === 1,
-        seekIntervalSec: isLiveArchive ? 30 : 10,
+        seekIntervalSec: isLiveArchive ? 30 : (probedDuration > 0 && probedDuration <= 10 ? Math.max(0.5, Math.round((probedDuration / 6) * 10) / 10) : (probedDuration > 0 && probedDuration <= 30 ? 2 : (probedDuration > 0 && probedDuration <= 120 ? 5 : 10))),
         storeOutputInRom
     };
 
@@ -4639,7 +5955,8 @@ async function processVideoOnRemoteNode(job, workerEntry) {
         );
         let syncedCnt = 0;
         await runConcurrentPool(lightFiles, 4, async (f) => {
-            const dest = safeJoin(absOutputDir, f.relPath);
+            const dest = resolveInside(absOutputDir, String(f.relPath || ''));
+            if (!dest) return;
             await downloadRawPathFromRemote(`${prefix}/${f.relPath}`, dest).catch(() => {});
             syncedCnt++;
             const pct = lightFiles.length > 0 ? Math.round((syncedCnt / lightFiles.length) * 100) : 100;
@@ -4655,7 +5972,8 @@ async function processVideoOnRemoteNode(job, workerEntry) {
     } else {
         let fetchedCnt = 0;
         await runConcurrentPool(outFiles, 6, async (f) => {
-            const dest = safeJoin(absOutputDir, f.relPath);
+            const dest = resolveInside(absOutputDir, String(f.relPath || ''));
+            if (!dest) return;
             await downloadRawPathFromRemote(`${prefix}/${f.relPath}`, dest);
             fetchedCnt++;
             const pct = outFiles.length > 0 ? Math.round((fetchedCnt / outFiles.length) * 100) : 100;
@@ -4973,25 +6291,27 @@ setRemoteWhisperBridge({
         const cfg = getRemoteConfig();
         const manualOverride = Boolean(opts && opts.manualOverride);
         const nodeAvailable = Boolean(cfg.enabled && remoteComputeHealth.ok && remoteComputeHealth.capabilities.includes('compute-whisper'));
-        if (!nodeAvailable) return { ok: false, nodeAvailable: false };
-        if (!manualOverride && (sysSettings.remote_compute_enabled !== 1 || sysSettings.remote_compute_whisper !== 1)) {
-            return { ok: false, nodeAvailable: true };
+        if (nodeAvailable && (manualOverride || (sysSettings.remote_compute_enabled === 1 && sysSettings.remote_compute_whisper === 1))) {
+            const maxW = (remoteComputeHealth.compute && remoteComputeHealth.compute.maxConcurrentWhisper) || 1;
+            if (activeRemoteCount < maxW) {
+                const policy = sysSettings.remote_compute_policy || 'balanced';
+                const cuda = Boolean(remoteComputeHealth.compute && remoteComputeHealth.compute.whisper && remoteComputeHealth.compute.whisper.cuda);
+                const cpuHigh = currentCpuPercent >= (sysSettings.remote_compute_cpu_threshold || 60);
+                return {
+                    ok: true,
+                    nodeAvailable: true,
+                    nodeName: remoteComputeHealth.nodeName || '拡張ROM',
+                    cuda,
+                    preferRemote: manualOverride || policy === 'prefer_remote' || (policy === 'balanced' && (cuda || cpuHigh || activeRemoteCount === 0)),
+                    allowParallelLocal: policy === 'balanced' && !cpuHigh
+                };
+            }
         }
-        const maxW = (remoteComputeHealth.compute && remoteComputeHealth.compute.maxConcurrentWhisper) || 1;
-        if (activeRemoteCount >= maxW) return { ok: false, nodeAvailable: true };
-        const policy = sysSettings.remote_compute_policy || 'balanced';
-        const cuda = Boolean(remoteComputeHealth.compute && remoteComputeHealth.compute.whisper && remoteComputeHealth.compute.whisper.cuda);
-        const cpuHigh = currentCpuPercent >= (sysSettings.remote_compute_cpu_threshold || 60);
-        return {
-            ok: true,
-            nodeAvailable: true,
-            nodeName: remoteComputeHealth.nodeName || '拡張ROM',
-            cuda,
-            preferRemote: manualOverride || policy === 'prefer_remote' || (policy === 'balanced' && (cuda || cpuHigh || activeRemoteCount === 0)),
-            allowParallelLocal: policy === 'balanced' && !cpuHigh
-        };
+        return { ok: false, nodeAvailable };
     },
-    runRemoteWhisper: runRemoteWhisperForMain,
+    runRemoteWhisper: async (params) => {
+        return await runRemoteWhisperForMain(params);
+    },
     cancelRemoteWhisper: cancelRemoteComputeJob
 });
 
@@ -5257,7 +6577,8 @@ async function recallVideoToLocal(videoId) {
         const CONCURRENCY = 12;
         await runConcurrentPool(files, CONCURRENCY, async (f) => {
             tracker.currentFile = f.path;
-            const dest = safeJoin(localDir, ...f.path.split('/'));
+            const dest = resolveInside(localDir, ...String(f.path || '').split('/'));
+            if (!dest) return;
             downloadedTotal += await downloadFileFromRemote(videoId, f.path, dest, (delta) => updateTransferProgress(tracker, delta));
             tracker.filesDone++;
         });
@@ -5298,8 +6619,19 @@ async function recallVideoToLocal(videoId) {
 }
 
 router.get('/api/admin/remote-storage/health', requireAdmin, async (req, res) => {
-    const testUrl = req.query.url !== undefined ? String(req.query.url) : null;
+    const testUrl = req.query.url !== undefined ? String(req.query.url).trim() : null;
     const testToken = req.query.token !== undefined ? String(req.query.token) : null;
+    if (testUrl) {
+        try {
+            const u = new URL(testUrl);
+            const h = (u.hostname || '').toLowerCase();
+            if ((u.protocol !== 'https:' && u.protocol !== 'http:') || h === 'localhost' || h === '127.0.0.1' || h === '::1' || h.startsWith('169.254.')) {
+                return res.status(400).json({ ok: false, error: 'ループバック・メタデータURLはテスト対象に指定できません' });
+            }
+        } catch (e) {
+            return res.status(400).json({ ok: false, error: 'URL形式が不正です' });
+        }
+    }
     const result = await checkRemoteStorageHealth(testUrl, testToken, 5000);
     if (testUrl === null && testToken === null && result) {
         remoteComputeHealth.ts = Date.now();
@@ -5406,7 +6738,9 @@ router.get('/api/admin/remote-storage/kit/:filename', requireAdmin, (req, res) =
         let content = fs.readFileSync(fp, 'utf8');
         const activeToken = sysSettings.remote_storage_token || '';
         if (activeToken) {
-            content = content.replace('[string]$Token = ""', `[string]$Token = "${activeToken}"`);
+            // PowerShell 単一引用符エスケープ (変数展開 $ やバッククォート注入を完全防止)
+            const psEscapedToken = String(activeToken).replace(/'/g, "''");
+            content = content.replace('[string]$Token = ""', `[string]$Token = '${psEscapedToken}'`);
         }
         res.setHeader('Content-Disposition', 'attachment; filename="setup-and-start.ps1"');
         res.type('text/plain; charset=utf-8');
@@ -5497,26 +6831,39 @@ router.get('/api/admin/transcode-settings', requireAdmin, (req, res) => {
     db.all("SELECT * FROM transcode_settings ORDER BY height DESC", (err, rows) => res.json(rows || []));
 });
 
-router.put('/api/admin/transcode-settings', requireAdmin, (req, res) => {
-    const { settings } = req.body;
-    if (!Array.isArray(settings) || settings.length === 0) return res.status(400).json({error: 'Invalid format'});
-    
-    db.serialize(() => {
-        db.run("BEGIN TRANSACTION");
-        db.run("DELETE FROM transcode_settings");
-        const stmt = db.prepare("INSERT INTO transcode_settings (name, height, bitrate, crf, preset, maxrate, bufsize, enabled) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
-        settings.forEach(s => {
-            const h = parseInt(s.height, 10) || 720;
-            const name = String(s.name || `${h}p`).trim();
-            const isEnabled = (s.enabled === 0 || s.enabled === false || s.enabled === '0') ? 0 : 1;
-            stmt.run([name, h, s.bitrate || '2500k', parseInt(s.crf, 10) || 23, s.preset || 'fast', s.maxrate || s.bitrate || '3500k', s.bufsize || '5000k', isEnabled]);
+router.put('/api/admin/transcode-settings', requireAdmin, async (req, res) => {
+    const { settings } = req.body || {};
+    if (!Array.isArray(settings) || settings.length === 0 || settings.length > 20) return res.status(400).json({ error: 'Invalid format' });
+    const ALLOWED_PRESETS = new Set(['ultrafast', 'superfast', 'veryfast', 'faster', 'fast', 'medium', 'slow']);
+    const cleanRows = [];
+    for (const s of settings) {
+        const h = Math.max(144, Math.min(4320, parseInt(s.height, 10) || 720));
+        const name = String(s.name || `${h}p`).trim();
+        if (!/^[a-zA-Z0-9_-]{1,24}$/.test(name)) return res.status(400).json({ error: `無効な画質名です: ${name}` });
+        const br = /^\d{2,6}[kKmM]?$/.test(String(s.bitrate || '')) ? String(s.bitrate) : '2500k';
+        const mr = /^\d{2,6}[kKmM]?$/.test(String(s.maxrate || '')) ? String(s.maxrate) : br;
+        const bs = /^\d{2,6}[kKmM]?$/.test(String(s.bufsize || '')) ? String(s.bufsize) : '5000k';
+        const crf = Math.max(12, Math.min(40, parseInt(s.crf, 10) || 23));
+        const preset = ALLOWED_PRESETS.has(String(s.preset || '')) ? String(s.preset) : 'fast';
+        const isEnabled = (s.enabled === 0 || s.enabled === false || s.enabled === '0') ? 0 : 1;
+        cleanRows.push([name, h, br, crf, preset, mr, bs, isEnabled]);
+    }
+
+    try {
+        await db.runInTransaction(async (tx) => {
+            await tx.run("DELETE FROM transcode_settings");
+            for (const r of cleanRows) {
+                await tx.run(
+                    "INSERT INTO transcode_settings (name, height, bitrate, crf, preset, maxrate, bufsize, enabled) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    r
+                );
+            }
         });
-        stmt.finalize();
-        db.run("COMMIT", () => {
-            loadQualities();
-            res.json({message: 'トランスコード最適化設定を更新しました'});
-        });
-    });
+        loadQualities();
+        res.json({ message: 'トランスコード最適化設定を更新しました' });
+    } catch (err) {
+        res.status(500).json({ error: '設定の更新に失敗しました: ' + err.message });
+    }
 });
 
 // ==========================================
@@ -5527,10 +6874,27 @@ const DEFAULT_QUALITIES = [
     { name: '1440p', height: 1440, bitrate: '8000k', crf: 21, preset: 'fast', maxrate: '9500k', bufsize: '14000k', enabled: 1 },
     { name: '1080p', height: 1080, bitrate: '5000k', crf: 22, preset: 'fast', maxrate: '5500k', bufsize: '8000k', enabled: 1 },
     { name: '720p', height: 720, bitrate: '2500k', crf: 23, preset: 'fast', maxrate: '3000k', bufsize: '4500k', enabled: 1 },
-    { name: '480p', height: 480, bitrate: '1200k', crf: 24, preset: 'fast', maxrate: '1500k', bufsize: '2500k', enabled: 1 },
-    { name: '360p', height: 360, bitrate: '800k', crf: 25, preset: 'fast', maxrate: '1000k', bufsize: '1500k', enabled: 1 },
-    { name: '144p', height: 144, bitrate: '400k', crf: 28, preset: 'veryfast', maxrate: '500k', bufsize: '800k', enabled: 1 }
+    { name: '480p', height: 480, bitrate: '1100k', crf: 24, preset: 'fast', maxrate: '1400k', bufsize: '2200k', enabled: 1 },
+    { name: '360p', height: 360, bitrate: '650k', crf: 25, preset: 'fast', maxrate: '850k', bufsize: '1300k', enabled: 1 },
+    { name: '144p', height: 144, bitrate: '220k', crf: 29, preset: 'veryfast', maxrate: '280k', bufsize: '480k', enabled: 1 }
 ];
+
+function notifySubscribersOfChannel({ channelId, type = 'video', videoId = '', title = '', body = '', url = '' }) {
+    const cid = Number(channelId) || 0;
+    if (!cid || !title) return;
+    db.all('SELECT subscriber_id FROM subscriptions WHERE channel_id = ?', [cid], (err, rows) => {
+        if (err || !Array.isArray(rows) || rows.length === 0) return;
+        for (const r of rows) {
+            const subId = Number(r.subscriber_id) || 0;
+            if (!subId || subId === cid) continue;
+            db.run(
+                'INSERT INTO user_notifications (user_id, actor_id, type, video_id, title, body, url) VALUES (?, ?, ?, ?, ?, ?, ?)',
+                [subId, cid, String(type).slice(0, 32), String(videoId).slice(0, 64), String(title).slice(0, 300), String(body).slice(0, 500), String(url).slice(0, 500)],
+                () => {}
+            );
+        }
+    });
+}
 let ALL_QUALITIES = [...DEFAULT_QUALITIES];
 let QUALITIES = [...DEFAULT_QUALITIES];
 
@@ -5915,7 +7279,9 @@ function attachSegmentSourcePtsHeaders(res, videoId, qName, segIdx, filePath, is
         if (info.aPts !== null && Number.isFinite(info.aPts)) {
             res.setHeader('X-SC-Raw-APTS', info.aPts.toFixed(6));
         }
+        return { sourceStartSec, rawVPts: info.vPts, rawAPts: info.aPts };
     } catch (e) {}
+    return null;
 }
 
 async function getVideoStreamMetaForOndemand(videoId, inputPath, inputHeaders = []) {
@@ -5956,7 +7322,7 @@ async function getVideoStreamMetaForOndemand(videoId, inputPath, inputHeaders = 
     return entry;
 }
 
-function buildVirtualOndemandM3u8(duration, qName, queryString = '') {
+function buildVirtualOndemandM3u8(duration, qName, queryOrBuilder = '') {
     const segTime = Math.max(2, sysSettings.hls_segment_time || 4);
     const totalDur = Math.max(segTime, Number(duration) || segTime);
     const totalSegs = Math.max(1, Math.ceil(totalDur / segTime));
@@ -5970,8 +7336,10 @@ function buildVirtualOndemandM3u8(duration, qName, queryString = '') {
     ];
     for (let i = 0; i < totalSegs; i++) {
         const segDur = (i === totalSegs - 1) ? Math.max(0.4, totalDur - i * segTime) : segTime;
+        const segFile = `${qName}${i}.ts`;
+        const qPart = typeof queryOrBuilder === 'function' ? queryOrBuilder(segFile) : String(queryOrBuilder || '');
         lines.push(`#EXTINF:${segDur.toFixed(6)},`);
-        lines.push(`${qName}${i}.ts${queryString}`);
+        lines.push(`${segFile}${qPart}`);
     }
     lines.push('#EXT-X-ENDLIST');
     return lines.join('\n') + '\n';
@@ -6180,14 +7548,15 @@ async function runStorageOptimization({ purgeLowView = true, cleanupTemp = true 
         const days = sysSettings.ondemand_auto_purge_days || 30;
         const maxViews = sysSettings.ondemand_auto_purge_max_views || 5;
         if (days > 0) {
+            const cutoffLocal = db.formatLocalDateTime(new Date(Date.now() - days * 86400 * 1000));
             const candidates = await new Promise(resolve => {
                 db.all(
                     `SELECT id FROM videos
                      WHERE status = 'ready'
                        AND COALESCE(transcode_mode, 'pre') = 'pre'
                        AND views <= ?
-                       AND datetime(COALESCE(last_viewed_at, created_at)) <= datetime('now', ?, 'localtime')`,
-                    [maxViews, `-${days} days`],
+                       AND COALESCE(last_viewed_at, created_at) <= ?`,
+                    [maxViews, cutoffLocal],
                     (err, rows) => resolve(rows || [])
                 );
             });
@@ -6728,16 +8097,23 @@ async function processVideo(filePath, videoId, outputDir, keepOriginal = null, o
 
     const startSeekSpriteGeneration = (reportToWorker = false) => {
         if (hasSeekAlready) return Promise.resolve();
-        const seekInterval = isLiveArchive ? 'fps=1/30' : 'fps=1/10';
-        const seekIntervalSec = isLiveArchive ? 30 : 10;
+        const durSec = Number(probedDuration) > 0 ? Number(probedDuration) : 0;
+        const seekIntervalSec = isLiveArchive
+            ? 30
+            : (durSec > 0 && durSec <= 10
+                ? Math.max(0.5, Math.round((durSec / 6) * 10) / 10)
+                : (durSec > 0 && durSec <= 30 ? 2 : (durSec > 0 && durSec <= 120 ? 5 : 10)));
+        const seekFpsVal = Number((1 / seekIntervalSec).toFixed(4));
+        const seekInterval = `fps=${seekFpsVal}`;
+        const isShortClip = durSec > 0 && durSec <= 30;
         const seekScale = isVertical ? 'scale=144:-2' : 'scale=-2:144';
         const seekThreads = sysSettings.ffmpeg_threads > 0 ? ['-threads', String(sysSettings.ffmpeg_threads)] : ['-threads', '2'];
 
         if (sysSettings.generate_seek_sprites !== 1) {
             return new Promise((resolve) => {
-                const cmd = ffmpeg(workingInput)
-                    .inputOptions(['-skip_frame', 'nokey'])
-                    .outputOptions(['-vf', `${seekInterval},${seekScale}`, '-vsync', 'vfr', ...seekThreads])
+                const cmd = ffmpeg(workingInput);
+                if (!isShortClip) cmd.inputOptions(['-skip_frame', 'nokey']);
+                cmd.outputOptions(['-vf', `${seekInterval},${seekScale}`, '-vsync', 'vfr', ...seekThreads])
                     .output(`${absOutputDir}/thumb/seek/thumb_%d.jpg`)
                     .on('end', () => resolve())
                     .on('error', () => {
@@ -6753,28 +8129,34 @@ async function processVideo(filePath, videoId, outputDir, keepOriginal = null, o
         }
 
         const seekDir = safeJoin(absOutputDir, 'thumb', 'seek');
+        fs.mkdirSync(seekDir, { recursive: true });
         const spritePath = safeJoin(seekDir, 'sprite.jpg');
         const vttPath = safeJoin(seekDir, 'seek.vtt');
-        const cols = 10;
         const tileW = isVertical ? 90 : 160;
         const tileH = isVertical ? 160 : 90;
-        const estFrames = Math.max(1, Math.min(600, Math.ceil((probedDuration || 600) / seekIntervalSec)));
+        const estFrames = Math.max(1, Math.min(600, Math.ceil((durSec || 600) / seekIntervalSec)));
+        const cols = Math.min(10, estFrames);
         const rows = Math.max(1, Math.ceil(estFrames / cols));
 
-        const writeSeekVtt = () => {
+        const writeSeekVtt = (frameCountOverride = null, intervalOverride = null) => {
             try {
+                const fCount = Math.max(1, frameCountOverride || estFrames);
+                const iv = intervalOverride || seekIntervalSec;
+                const cCols = Math.min(10, fCount);
                 const fmtVttTime = (sec) => {
-                    const h = Math.floor(sec / 3600);
-                    const m = Math.floor((sec % 3600) / 60);
-                    const s = Math.floor(sec % 60);
-                    return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.000`;
+                    const totalMs = Math.max(0, Math.round(sec * 1000));
+                    const h = Math.floor(totalMs / 3600000);
+                    const m = Math.floor((totalMs % 3600000) / 60000);
+                    const s = Math.floor((totalMs % 60000) / 1000);
+                    const ms = totalMs % 1000;
+                    return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${String(ms).padStart(3, '0')}`;
                 };
                 const lines = ['WEBVTT', ''];
-                for (let i = 0; i < estFrames; i++) {
-                    const start = i * seekIntervalSec;
-                    const end = (i + 1) * seekIntervalSec;
-                    const x = (i % cols) * tileW;
-                    const y = Math.floor(i / cols) * tileH;
+                for (let i = 0; i < fCount; i++) {
+                    const start = i * iv;
+                    const end = (i === fCount - 1 && durSec > 0) ? Math.max(start + iv, durSec) : ((i + 1) * iv);
+                    const x = (i % cCols) * tileW;
+                    const y = Math.floor(i / cCols) * tileH;
                     lines.push(`${fmtVttTime(start)} --> ${fmtVttTime(end)}`);
                     lines.push(`sprite.jpg#xywh=${x},${y},${tileW},${tileH}`);
                     lines.push('');
@@ -6797,11 +8179,11 @@ async function processVideo(filePath, videoId, outputDir, keepOriginal = null, o
                 .on('progress', (p) => {
                     if (!reportToWorker) return;
                     const curS = p.timemark ? timeToSec(p.timemark) : 0;
-                    const pct = probedDuration > 0 && curS > 0 ? Math.min(99, Math.round((curS / probedDuration) * 100)) : 0;
+                    const pct = durSec > 0 && curS > 0 ? Math.min(99, Math.round((curS / durSec) * 100)) : 0;
                     patchTcWorker({ stage: 'sprite', currentQuality: null, stageProgress: pct, stageDetail: `シークバー画像を生成中${pct > 0 ? ` (${pct}%)` : '...'}` });
                 })
                 .on('end', () => {
-                    if (fs.existsSync(spritePath) && fs.statSync(spritePath).size > 500) {
+                    if (fs.existsSync(spritePath) && fs.statSync(spritePath).size > 200) {
                         writeSeekVtt();
                         return resolve(true);
                     }
@@ -6811,8 +8193,30 @@ async function processVideo(filePath, videoId, outputDir, keepOriginal = null, o
             cmd.run();
         });
 
-        // キーフレームのみ高速デコード (~30倍高速) -> 万一生成失敗時のみ通常デコードへフォールバック
-        return runSpriteCmd(true).then(ok => ok ? true : runSpriteCmd(false));
+        // 極端に短い動画(1秒未満等)で fps/tile が空出力になった場合の確実な1枚フォールバック
+        const runSingleFrameFallback = () => new Promise((resolve) => {
+            ffmpeg(workingInput)
+                .outputOptions([
+                    '-vf', `scale=${tileW}:${tileH}:force_original_aspect_ratio=decrease,pad=${tileW}:${tileH}:(ow-iw)/2:(oh-ih)/2`,
+                    '-frames:v', '1',
+                    '-q:v', '5',
+                    ...seekThreads
+                ])
+                .output(spritePath)
+                .on('end', () => {
+                    if (fs.existsSync(spritePath) && fs.statSync(spritePath).size > 200) {
+                        writeSeekVtt(1, Math.max(1, durSec || 10));
+                        return resolve(true);
+                    }
+                    resolve(false);
+                })
+                .on('error', () => resolve(false))
+                .run();
+        });
+
+        // 30秒以下の短尺はキーフレームスキップせず全フレームから正確に抽出、失敗時は1枚フォールバックで確実に生成
+        const firstPass = isShortClip ? runSpriteCmd(false) : runSpriteCmd(true).then(ok => ok ? true : runSpriteCmd(false));
+        return firstPass.then(ok => ok ? true : runSingleFrameFallback());
     };
 
     // オンデマンド初期化モード (RT変換): 音声とポスター完了で即座に視聴可能 (ready) にし、シーク画像は裏で高速生成
@@ -6993,7 +8397,23 @@ async function processVideo(filePath, videoId, outputDir, keepOriginal = null, o
                         unregisterVideoProcess(videoId, cmd);
                         db.run("UPDATE encoding_status SET status = 'ready', progress = 100, error_msg = NULL WHERE video_id = ? AND quality = ?", [videoId, q.name]);
                         if (isFirst) {
-                            db.run("UPDATE videos SET status = 'ready' WHERE id = ?", [videoId]);
+                            db.run("UPDATE videos SET status = 'ready' WHERE id = ?", [videoId], function () {
+                                db.get("SELECT title, visibility, uploader_id FROM videos WHERE id = ?", [videoId], (ve, vr) => {
+                                    if (vr && vr.visibility === 'public' && vr.uploader_id) {
+                                        db.get("SELECT display_name, username FROM users WHERE id = ?", [vr.uploader_id], (ue, ur) => {
+                                            const nm = (ur && (ur.display_name || ur.username)) || 'チャンネル';
+                                            notifySubscribersOfChannel({
+                                                channelId: vr.uploader_id,
+                                                type: 'video',
+                                                videoId,
+                                                title: `${nm} が新しい動画を公開しました`,
+                                                body: vr.title || '新着動画',
+                                                url: `/video/watch.html?id=${encodeURIComponent(videoId)}`
+                                            });
+                                        });
+                                    }
+                                });
+                            });
                             isFirst = false;
                         }
                         resolve();
@@ -7092,22 +8512,36 @@ const upload = multer({
     limits: { fileSize: 10 * 1024 * 1024 * 1024 },
     fileFilter: (req, file, cb) => {
         const ext = path.extname(String(file.originalname || '')).toLowerCase();
-        if (['.php', '.html', '.htm', '.svg', '.js', '.sh', '.exe'].includes(ext)) {
-            return cb(new Error('許可されていないファイル形式です'));
+        if (!ALLOWED_MEDIA_EXTS.has(ext)) {
+            return cb(new Error('許可されていないファイル形式です（動画・音声ファイルを選択してください）'));
         }
         cb(null, true);
     }
 });
+function shouldRunUploadAiAnalyze(req) {
+    if (!req || !req.user || req.user.role !== 'admin') return false;
+    if (!pluginManager || typeof pluginManager.isAutoAnalyzeReady !== 'function' || !pluginManager.isAutoAnalyzeReady()) return false;
+    const v = req.body && (req.body.ai_auto_analyze ?? req.body.aiAutoAnalyze);
+    return v === true || v === 1 || v === '1' || v === 'true';
+}
+
 router.post('/api/upload', requireUploader, upload.single('video'), async (req, res) => {
     const file = req.file;
     if (!file) return res.status(400).json({ error: 'ファイルがありません' });
+    if (isLikelyDangerousTextUpload(file.path)) {
+        unlinkQuietly(file.path);
+        return res.status(400).json({ error: '不正なファイル内容（プレイリスト・スクリプト・HTML等）が検出されたため拒否しました' });
+    }
 
     let { title, visibility, allowed_users, description, password, show_on_home, scheduled_at, category, tags, rating, transcode_mode } = req.body;
     if (!title || title.trim() === '') title = file ? file.originalname.replace(/\.[^/.]+$/, "") : '無題';
     const actualVis = visibility || 'public';
-    let showOnHome = (show_on_home === '0' || show_on_home === 0) ? 0 : 1;
-    if (actualVis === 'private' || actualVis === 'specific') showOnHome = 0;
-    const schedAt = scheduled_at && scheduled_at.trim() !== '' ? scheduled_at.trim() : null;
+    let showOnHome = (actualVis === 'public')
+        ? 1
+        : ((actualVis === 'private' || actualVis === 'specific' || actualVis === 'unlisted')
+            ? 0
+            : ((show_on_home === '1' || show_on_home === 1 || show_on_home === true) ? 1 : 0));
+    const schedAt = db.normalizeDateTimeValue(scheduled_at);
     const tagStr = Array.isArray(tags) ? tags.join(', ') : String(tags || '').trim();
     const allowedUsersStr = normalizeAllowedUsersInput(allowed_users);
     const hashedVidPass = password ? await hashVideoPassword(password) : '';
@@ -7123,10 +8557,18 @@ router.post('/api/upload', requireUploader, upload.single('video'), async (req, 
     const outputDir = safeJoin(__dirname, 'uploads', videoId);
     initVideoDirs(outputDir);
 
+    const aiAutoAnalyze = shouldRunUploadAiAnalyze(req);
     db.run(
-        "INSERT INTO videos (id, title, visibility, allowed_users, uploader_id, status, transcode_mode, description, password, show_on_home, scheduled_at, category, tags, rating, created_at) VALUES (?, ?, ?, ?, ?, 'processing', ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', 'localtime'))", 
-        [videoId, title, actualVis, allowedUsersStr, req.user.id, requestedMode, description || '', hashedVidPass, showOnHome, schedAt, category || 'movie', tagStr, rating || 'G'],
-        () => syncVideoFtsRow(videoId)
+        "INSERT INTO videos (id, title, visibility, allowed_users, uploader_id, status, transcode_mode, description, password, show_on_home, scheduled_at, category, tags, rating, created_at) VALUES (?, ?, ?, ?, ?, 'processing', ?, ?, ?, ?, ?, ?, ?, ?, ?)", 
+        [videoId, stripHtmlAndCss(title, 300).trim() || '無題', actualVis, allowedUsersStr, req.user.id, requestedMode, stripHtmlAndCss(description || '', 10000), hashedVidPass, showOnHome, schedAt, category || 'movie', stripHtmlAndCss(tagStr, 500).trim(), rating || 'G', db.formatLocalDateTime()],
+        () => {
+            syncVideoFtsRow(videoId);
+            if (aiAutoAnalyze) {
+                pluginManager.analyzeAndSaveVideo(videoId, { save: true }).catch(err => {
+                    console.warn(`[Upload AI Analyze Warn] ${videoId}:`, err && err.message);
+                });
+            }
+        }
     );
     
     res.json({ message: '処理キューに追加しました', videoId, transcode_mode: requestedMode });
@@ -7147,57 +8589,86 @@ const CHUNKS_ROOT = safeJoin(__dirname, 'uploads', 'temp', 'chunks');
 
 router.post('/api/upload/chunk/init', requireUploader, (req, res) => {
     const { filename, totalSize, totalChunks } = req.body || {};
-    const uploadId = 'up_' + Date.now() + '_' + generateId(6);
-    const dir = safeJoin(CHUNKS_ROOT, uploadId);
+    const safeOrigName = path.basename(String(filename || 'video.mp4'));
+    const ext = path.extname(safeOrigName).toLowerCase() || '.mp4';
+    if (!ALLOWED_MEDIA_EXTS.has(ext)) {
+        return res.status(400).json({ error: '許可されていないファイル形式です（動画・音声ファイルを選択してください）' });
+    }
+    const parsedChunks = Math.max(1, Math.min(2500, parseInt(totalChunks, 10) || 1));
+    const parsedSize = Math.max(0, Number(totalSize || 0));
+    if (parsedSize > 12 * 1024 * 1024 * 1024) {
+        return res.status(400).json({ error: 'ファイルサイズが上限 (12GB) を超えています' });
+    }
+    const uploadId = 'up_' + Date.now() + '_' + generateId(8);
+    const dir = resolveInside(CHUNKS_ROOT, uploadId);
+    if (!dir) return res.status(400).json({ error: 'Invalid uploadId' });
     fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(safeJoin(dir, 'meta.json'), JSON.stringify({
+    fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify({
         uploadId,
         userId: req.user.id,
-        filename: String(filename || 'video.mp4'),
-        totalSize: Number(totalSize || 0),
-        totalChunks: Number(totalChunks || 1),
+        filename: safeOrigName,
+        totalSize: parsedSize,
+        totalChunks: parsedChunks,
         createdAt: Date.now()
     }), 'utf8');
     res.json({ uploadId, chunkSize: 8 * 1024 * 1024 });
 });
 
+function readOwnedChunkMeta(uploadIdRaw, user) {
+    const uid = String(uploadIdRaw || '').trim();
+    if (!/^up_\d+_[a-zA-Z0-9_-]{4,24}$/.test(uid)) return { error: 400, msg: 'アップロードIDが不正です' };
+    const dir = resolveInside(CHUNKS_ROOT, uid);
+    if (!dir || !fs.existsSync(dir)) return { error: 404, msg: 'アップロードセッションが見つかりません' };
+    const metaPath = path.join(dir, 'meta.json');
+    if (!fs.existsSync(metaPath)) return { error: 404, msg: 'アップロードセッションが見つかりません' };
+    try {
+        const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+        if (Number(meta.userId) !== Number(user.id) && user.role !== 'admin') {
+            return { error: 403, msg: '他のユーザーのアップロードセッションにはアクセスできません' };
+        }
+        return { uid, dir, meta };
+    } catch (e) {
+        return { error: 500, msg: 'メタデータ読込エラー' };
+    }
+}
+
 router.get('/api/upload/chunk/:uploadId/status', requireUploader, (req, res) => {
-    const uid = path.basename(String(req.params.uploadId || ''));
-    const dir = safeJoin(CHUNKS_ROOT, uid);
-    if (!fs.existsSync(dir)) return res.status(404).json({ error: 'アップロードセッションが見つかりません' });
-    const received = fs.readdirSync(dir)
+    const info = readOwnedChunkMeta(req.params.uploadId, req.user);
+    if (info.error) return res.status(info.error).json({ error: info.msg });
+    const received = fs.readdirSync(info.dir)
         .filter(f => f.startsWith('part_'))
         .map(f => parseInt(f.slice(5), 10))
         .filter(n => !isNaN(n))
         .sort((a, b) => a - b);
-    res.json({ uploadId: uid, receivedChunks: received });
+    res.json({ uploadId: info.uid, receivedChunks: received });
 });
 
 router.post('/api/upload/chunk/:uploadId', requireUploader, chunkUploadMulter.single('chunk'), (req, res) => {
-    const uid = path.basename(String(req.params.uploadId || ''));
+    const info = readOwnedChunkMeta(req.params.uploadId, req.user);
+    if (info.error) return res.status(info.error).json({ error: info.msg });
     const idx = parseInt(req.body.chunkIndex, 10);
-    if (isNaN(idx) || idx < 0 || !req.file) return res.status(400).json({ error: 'チャンクが不正です' });
-    const dir = safeJoin(CHUNKS_ROOT, uid);
-    if (!fs.existsSync(dir)) return res.status(404).json({ error: 'アップロードセッションが見つかりません' });
-    fs.writeFileSync(safeJoin(dir, `part_${idx}`), req.file.buffer);
+    const maxIdx = Math.min(2500, Math.max(1, Number(info.meta.totalChunks || 1) + 5));
+    if (isNaN(idx) || idx < 0 || idx > maxIdx || !req.file) {
+        return res.status(400).json({ error: 'チャンクが不正です' });
+    }
+    fs.writeFileSync(path.join(info.dir, `part_${idx}`), req.file.buffer);
     res.json({ ok: true, chunkIndex: idx });
 });
 
 router.post('/api/upload/chunk/:uploadId/complete', requireUploader, async (req, res) => {
-    const uid = path.basename(String(req.params.uploadId || ''));
-    const dir = safeJoin(CHUNKS_ROOT, uid);
-    const metaPath = safeJoin(dir, 'meta.json');
-    if (!fs.existsSync(metaPath)) return res.status(404).json({ error: 'アップロードセッションが見つかりません' });
+    const info = readOwnedChunkMeta(req.params.uploadId, req.user);
+    if (info.error) return res.status(info.error).json({ error: info.msg });
+    const { dir, meta } = info;
     try {
-        const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
-        const totalChunks = Number(req.body.totalChunks || meta.totalChunks || 1);
+        const totalChunks = Math.max(1, Math.min(2500, Number(req.body.totalChunks || meta.totalChunks || 1)));
         for (let i = 0; i < totalChunks; i++) {
-            if (!fs.existsSync(safeJoin(dir, `part_${i}`))) {
+            if (!fs.existsSync(path.join(dir, `part_${i}`))) {
                 return res.status(400).json({ error: `チャンク #${i} が不足しています。再送してください。`, missingChunk: i });
             }
         }
         const videoId = generateId();
-        const ext = path.extname(meta.filename || '.mp4') || '.mp4';
+        const rawExt = path.extname(path.basename(meta.filename || '.mp4')).toLowerCase();
+        const ext = ALLOWED_MEDIA_EXTS.has(rawExt) ? rawExt : '.mp4';
         const mergedPath = safeJoin(__dirname, 'uploads', 'temp', `${videoId}${ext}`);
         await new Promise((resolve, reject) => {
             const ws = fs.createWriteStream(mergedPath);
@@ -7206,7 +8677,7 @@ router.post('/api/upload/chunk/:uploadId/complete', requireUploader, async (req,
             (async () => {
                 try {
                     for (let i = 0; i < totalChunks; i++) {
-                        const partBuf = fs.readFileSync(safeJoin(dir, `part_${i}`));
+                        const partBuf = fs.readFileSync(path.join(dir, `part_${i}`));
                         if (!ws.write(partBuf)) await new Promise(r => ws.once('drain', r));
                     }
                     ws.end();
@@ -7214,26 +8685,44 @@ router.post('/api/upload/chunk/:uploadId/complete', requireUploader, async (req,
             })();
         });
         try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) {}
+        if (isLikelyDangerousTextUpload(mergedPath)) {
+            unlinkQuietly(mergedPath);
+            return res.status(400).json({ error: '不正なファイル内容（プレイリスト・スクリプト・HTML等）が検出されたため拒否しました' });
+        }
 
         let { title, visibility, allowed_users, description, password, show_on_home, scheduled_at, category, tags, rating, transcode_mode } = req.body || {};
         if (!title || String(title).trim() === '') title = String(meta.filename || '無題').replace(/\.[^/.]+$/, '');
-        const actualVis = visibility || 'public';
-        let showOnHome = (show_on_home === '0' || show_on_home === 0) ? 0 : 1;
-        if (actualVis === 'private' || actualVis === 'specific') showOnHome = 0;
-        const schedAt = scheduled_at && String(scheduled_at).trim() !== '' ? String(scheduled_at).trim() : null;
+        const actualVis = ['public', 'unlisted', 'private', 'specific', 'password'].includes(visibility) ? visibility : 'public';
+        let showOnHome = (actualVis === 'public')
+            ? 1
+            : ((actualVis === 'private' || actualVis === 'specific' || actualVis === 'unlisted')
+                ? 0
+                : ((show_on_home === '1' || show_on_home === 1 || show_on_home === true) ? 1 : 0));
+        const schedAt = db.normalizeDateTimeValue(scheduled_at);
         const tagStr = Array.isArray(tags) ? tags.join(', ') : String(tags || '').trim();
         const allowedUsersStr = normalizeAllowedUsersInput(allowed_users);
+        const hashedVidPass = password ? await hashVideoPassword(password) : '';
+        const cleanRating = ['G', 'PG12', 'R15+', 'R18+'].includes(rating) ? rating : 'G';
         const requestedMode = (req.user && req.user.role === 'admin' && transcode_mode === 'ondemand')
             ? 'ondemand'
             : ((req.user && req.user.role === 'admin' && transcode_mode === 'pre')
                 ? 'pre'
                 : (sysSettings.ondemand_enabled === 1 ? 'ondemand' : 'pre'));
 
+        const aiAutoAnalyze = shouldRunUploadAiAnalyze(req);
         const outputDir = safeJoin(__dirname, 'uploads', videoId);
         initVideoDirs(outputDir);
         db.run(
-            "INSERT INTO videos (id, title, visibility, allowed_users, uploader_id, status, transcode_mode, description, password, show_on_home, scheduled_at, category, tags, rating, created_at) VALUES (?, ?, ?, ?, ?, 'processing', ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', 'localtime'))",
-            [videoId, title, actualVis, allowedUsersStr, req.user.id, requestedMode, description || '', password || '', showOnHome, schedAt, category || 'movie', tagStr, rating || 'G']
+            "INSERT INTO videos (id, title, visibility, allowed_users, uploader_id, status, transcode_mode, description, password, show_on_home, scheduled_at, category, tags, rating, created_at) VALUES (?, ?, ?, ?, ?, 'processing', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [videoId, title, actualVis, allowedUsersStr, req.user.id, requestedMode, description || '', hashedVidPass, showOnHome, schedAt, category || 'movie', tagStr, cleanRating, db.formatLocalDateTime()],
+            () => {
+                syncVideoFtsRow(videoId);
+                if (aiAutoAnalyze) {
+                    pluginManager.analyzeAndSaveVideo(videoId, { save: true }).catch(err => {
+                        console.warn(`[Chunk Upload AI Analyze Warn] ${videoId}:`, err && err.message);
+                    });
+                }
+            }
         );
         res.json({ message: 'チャンク結合完了・処理キューに追加しました', videoId, transcode_mode: requestedMode });
         enqueueTranscode({
@@ -7244,7 +8733,8 @@ router.post('/api/upload/chunk/:uploadId/complete', requireUploader, async (req,
             ondemandInit: requestedMode === 'ondemand'
         });
     } catch (e) {
-        res.status(500).json({ error: 'チャンク結合エラー: ' + e.message });
+        console.error('[Chunk Complete Error]:', e);
+        res.status(500).json({ error: 'チャンク結合エラーが発生しました' });
     }
 });
 
@@ -7271,7 +8761,7 @@ function initLogSystem() {
     try {
         getLogDirs().forEach(d => {
             if (!fs.existsSync(d)) {
-                try { fs.mkdirSync(d, { recursive: true, mode: 0o777 }); } catch(e) {}
+                try { fs.mkdirSync(d, { recursive: true, mode: 0o750 }); } catch(e) {}
             }
         });
         // 過去の直近YouTubeダウンロードエラーがあれば自動同期
@@ -7308,7 +8798,7 @@ function logYtDownload(msg, videoId = null) {
     if (!isProgressNoise) console.log(line.trim());
     const d = safeJoin(__dirname, 'logs');
     try {
-        if (!fs.existsSync(d)) fs.mkdirSync(d, { recursive: true, mode: 0o777 });
+        if (!fs.existsSync(d)) fs.mkdirSync(d, { recursive: true, mode: 0o750 });
         if (!isProgressNoise) appendRotatedLog(safeJoin(d, 'yt_download.log'), line);
         if (videoId) {
             appendRotatedLog(safeJoin(d, `yt_${videoId}.log`), line, 1024 * 1024);
@@ -7329,7 +8819,7 @@ function logYtError(errorTitle, details, videoId = null) {
     console.error(banner);
     const d = safeJoin(__dirname, 'logs');
     try {
-        if (!fs.existsSync(d)) fs.mkdirSync(d, { recursive: true, mode: 0o777 });
+        if (!fs.existsSync(d)) fs.mkdirSync(d, { recursive: true, mode: 0o750 });
         appendRotatedLog(safeJoin(d, 'youtube_error.log'), banner);
         if (videoId) {
             appendRotatedLog(safeJoin(d, `error_${videoId}.log`), banner, 512 * 1024);
@@ -7337,24 +8827,23 @@ function logYtError(errorTitle, details, videoId = null) {
     } catch (e) {}
 }
 
-// リモート画像 (サムネイル等) をダウンロードして保存するヘルパー
+// リモート画像 (サムネイル等) をダウンロードして保存するヘルパー (SSRF & リダイレクト検証付き)
 async function downloadImage(imgUrl, destPath) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 18000);
     try {
-        const resp = await fetch(imgUrl, {
+        const { resp } = await safeFetchExternal(imgUrl, {
             method: 'GET',
             headers: {
                 'User-Agent': SNIFFER_UA,
                 'Accept': 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
                 'Referer': imgUrl.includes('abema') ? 'https://abema.tv/' : ''
             },
-            redirect: 'follow',
             signal: controller.signal
-        });
+        }, 4);
         if (!resp.ok) throw new Error(`Status ${resp.status}`);
         const buf = Buffer.from(await resp.arrayBuffer());
-        if (buf.length < 100) throw new Error('Empty image buffer');
+        if (buf.length < 100 || buf.length > 20 * 1024 * 1024) throw new Error('Invalid image buffer size');
         fs.writeFileSync(destPath, buf);
     } finally {
         clearTimeout(timer);
@@ -7367,8 +8856,13 @@ function getCookieDomains(filePath) {
     try {
         const lines = fs.readFileSync(filePath, 'utf8').split(/\r?\n/);
         for (const line of lines) {
-            const trimmed = line.trim();
-            if (!trimmed || trimmed.startsWith('#')) continue;
+            let trimmed = line.trim();
+            if (!trimmed) continue;
+            if (trimmed.startsWith('#HttpOnly_')) {
+                trimmed = trimmed.slice('#HttpOnly_'.length);
+            } else if (trimmed.startsWith('#')) {
+                continue;
+            }
             const cols = trimmed.split('\t');
             if (cols.length >= 1 && cols[0]) {
                 domains.add(cols[0].replace(/^\./, '').toLowerCase());
@@ -7390,8 +8884,9 @@ function cookieFileMatchesHost(filePath, targetHost) {
     }
     const doms = getCookieDomains(filePath);
     if (doms.size === 0) return true;
-    // ymusicapp 等の YouTube 埋め込みラッパーでは YouTube Cookie も許可
-    const checkHosts = host.includes('ymusicapp') ? [host, 'youtube.com', 'google.com'] : [host];
+    // youtu.be 短縮URL・youtube-nocookie・ymusicapp 等の YouTube 関連ドメインでは YouTube Cookie を許可
+    const isYtFamily = /(^|\.)(youtube\.com|youtu\.be|youtube-nocookie\.com|ymusicapp\.com)$/i.test(host);
+    const checkHosts = isYtFamily ? [host, 'youtube.com', 'google.com'] : [host];
     return checkHosts.some(h => Array.from(doms).some(d => h === d || h.endsWith('.' + d) || d.endsWith('.' + h)));
 }
 
@@ -7433,7 +8928,20 @@ function prepareCookieFile(videoId, targetUrl = '') {
                 allFiles.push(rootCookie);
             }
         }
-        allFiles.sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
+        allFiles.sort((a, b) => {
+            if (ytAuthManager) {
+                const rank = (fp) => {
+                    const h = ytAuthManager.analyzeCookieFile(fp).health;
+                    if (h === 'valid') return 0;
+                    if (h === 'expiring_soon') return 1;
+                    if (h === 'incomplete') return 2;
+                    return 3;
+                };
+                const diff = rank(a) - rank(b);
+                if (diff !== 0) return diff;
+            }
+            return fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs;
+        });
 
         let foundFile = null;
         if (targetHost) {
@@ -7449,13 +8957,33 @@ function prepareCookieFile(videoId, targetUrl = '') {
 
             // Netscape HTTP Cookie File 形式を 100% 保持するためそのまま複製コピー
             fs.copyFileSync(foundFile, tempCookie);
-            try { fs.chmodSync(tempCookie, 0o666); } catch(e) {}
+            try { fs.chmodSync(tempCookie, 0o600); } catch(e) {}
             return { original: foundFile, temp: tempCookie };
         }
     } catch(err) {
         console.error('prepareCookieFile error:', err);
     }
     return null;
+}
+
+// yt-dlp 実行中にローテーション更新された最新 Cookie (__Secure-1PSIDTS等) を安全に元ファイルへ書き戻す
+function syncRotatedCookieBack(cookieInfo, succeeded) {
+    if (!cookieInfo || !cookieInfo.temp) return;
+    try {
+        if (succeeded && cookieInfo.original && fs.existsSync(cookieInfo.temp) && fs.existsSync(cookieInfo.original)) {
+            const origStat = fs.statSync(cookieInfo.original);
+            const tempStat = fs.statSync(cookieInfo.temp);
+            // 異常な空ファイル・極端な縮小でなければ最新ローテーション値を反映
+            if (tempStat.size >= Math.max(200, Math.floor(origStat.size * 0.6))) {
+                fs.copyFileSync(cookieInfo.temp, cookieInfo.original);
+                try { fs.chmodSync(cookieInfo.original, 0o600); } catch (e) {}
+                if (ytAuthManager) ytAuthManager.clearCookieError(cookieInfo.original);
+            }
+        }
+    } catch (e) {}
+    try {
+        if (fs.existsSync(cookieInfo.temp)) fs.unlinkSync(cookieInfo.temp);
+    } catch (e) {}
 }
 
 // cookies/ ディレクトリの書き込み権限を確認し、root所有等で書き込めない場合は退避して再作成する
@@ -7519,33 +9047,37 @@ function normalizeCookieContent(rawContent) {
 }
 
 // 管理者用 サイト認証Cookie管理API (YouTube / ニコニコ / X / Instagram 等対応)
+let ytAuthManager = null;
+
 router.get('/api/admin/cookies', requireAdmin, (req, res) => {
     try {
         const cookieDir = ensureWritableCookieDir();
         const out = [];
+        const pushEntry = (fp, name, scope) => {
+            if (ytAuthManager) {
+                const info = ytAuthManager.analyzeCookieFile(fp);
+                info.name = name;
+                info.scope = scope;
+                out.push(info);
+                return;
+            }
+            const st = fs.statSync(fp);
+            out.push({
+                name,
+                scope,
+                size: st.size,
+                updatedAt: st.mtime,
+                domains: Array.from(getCookieDomains(fp)).slice(0, 12)
+            });
+        };
         if (fs.existsSync(cookieDir)) {
             fs.readdirSync(cookieDir).filter(f => f.endsWith('.txt')).forEach(f => {
-                const fp = safeJoin(cookieDir, f);
-                const st = fs.statSync(fp);
-                out.push({
-                    name: f,
-                    scope: 'dir',
-                    size: st.size,
-                    updatedAt: st.mtime,
-                    domains: Array.from(getCookieDomains(fp)).slice(0, 12)
-                });
+                pushEntry(safeJoin(cookieDir, f), f, 'dir');
             });
         }
         const rootCookie = safeJoin(__dirname, 'cookies.txt');
         if (fs.existsSync(rootCookie)) {
-            const st = fs.statSync(rootCookie);
-            out.push({
-                name: 'cookies.txt',
-                scope: 'root',
-                size: st.size,
-                updatedAt: st.mtime,
-                domains: Array.from(getCookieDomains(rootCookie)).slice(0, 12)
-            });
+            pushEntry(rootCookie, 'cookies.txt', 'root');
         }
         res.json({ files: out });
     } catch (err) {
@@ -7563,8 +9095,14 @@ router.post('/api/admin/cookies', requireAdmin, (req, res) => {
         }
         const cookieDir = ensureWritableCookieDir();
         const dest = safeJoin(cookieDir, safeName);
-        fs.writeFileSync(dest, normalized, 'utf8');
-        try { fs.chmodSync(dest, 0o666); } catch (e) {}
+        fs.writeFileSync(dest, normalized, { encoding: 'utf8', mode: 0o600 });
+        try { fs.chmodSync(dest, 0o600); } catch (e) {}
+        if (ytAuthManager) {
+            ytAuthManager.clearCookieError(safeName);
+            if (/youtube\.com|google\.com/i.test(normalized)) {
+                ytAuthManager.importCookiesToBrowserProfile(normalized).catch(() => {});
+            }
+        }
         res.json({ ok: true, message: `${safeName} を保存しました。`, name: safeName });
     } catch (err) {
         console.error('[Cookie Save Error]:', err);
@@ -7597,6 +9135,7 @@ router.delete('/api/admin/cookies/:name', requireAdmin, (req, res) => {
         if (!removed) {
             return res.status(404).json({ error: `${safeName} が見つかりませんでした` });
         }
+        if (ytAuthManager) ytAuthManager.clearCookieError(safeName);
         res.json({ ok: true, message: `${safeName} を削除しました。` });
     } catch (err) {
         console.error('[Cookie Delete Error]:', err);
@@ -7604,7 +9143,7 @@ router.delete('/api/admin/cookies/:name', requireAdmin, (req, res) => {
     }
 });
 
-router.get('/api/admin/yt-dlp-logs', (req, res) => {
+router.get('/api/admin/yt-dlp-logs', requireAdmin, (req, res) => {
     const errPath = safeJoin(__dirname, 'log', 'youtube_error.log');
     const logPath = safeJoin(__dirname, 'log', 'yt_download.log');
     let out = '';
@@ -7705,16 +9244,20 @@ function normalizeSpecialVideoUrl(rawUrl) {
     return null;
 }
 
-function fetchTextWithCurlFallback(targetUrl, referer = '', timeoutSec = 15) {
+async function fetchTextWithCurlFallback(targetUrl, referer = '', timeoutSec = 15) {
+    const ssrf = await validateSafeExternalUrl(targetUrl);
+    if (!ssrf.ok) return '';
     return new Promise((resolve) => {
         const args = [
-            '-sL', '-4',
+            '-s', '-4',
+            '--proto', '=http,https',
             '--max-time', String(timeoutSec),
             '-A', SNIFFER_UA,
             '-H', 'Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
             '-H', 'Accept-Language: ja,en-US;q=0.9,en;q=0.8'
         ];
-        if (referer) args.push('-e', referer);
+        const safeRef = sanitizeHeaderValue(referer);
+        if (safeRef) args.push('-e', safeRef);
         args.push(targetUrl);
         execFile('curl', args, { maxBuffer: 10 * 1024 * 1024 }, (err, stdout) => {
             if (err || !stdout) return resolve('');
@@ -7724,10 +9267,6 @@ function fetchTextWithCurlFallback(targetUrl, referer = '', timeoutSec = 15) {
 }
 
 async function fetchWebResource(targetUrl, referer = '', timeoutMs = 15000) {
-    const ssrfCheck = await validateSafeExternalUrl(targetUrl);
-    if (!ssrfCheck.ok) {
-        throw new Error(ssrfCheck.error || '許可されていないURLです');
-    }
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     let finalUrl = targetUrl;
@@ -7739,14 +9278,14 @@ async function fetchWebResource(targetUrl, referer = '', timeoutMs = 15000) {
             'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
             'Accept-Language': 'ja,en-US;q=0.9,en;q=0.8'
         };
-        if (referer) headers['Referer'] = referer;
-        const resp = await fetch(targetUrl, {
+        const safeRef = sanitizeHeaderValue(referer);
+        if (safeRef) headers['Referer'] = safeRef;
+        const { resp, finalUrl: resolvedUrl } = await safeFetchExternal(targetUrl, {
             method: 'GET',
             headers,
-            redirect: 'follow',
             signal: controller.signal
-        });
-        finalUrl = resp.url || targetUrl;
+        }, 5);
+        finalUrl = resolvedUrl || targetUrl;
         contentType = (resp.headers.get('content-type') || '').toLowerCase();
         if (contentType.includes('mpegurl') || contentType.includes('dash+xml') || contentType.startsWith('video/')) {
             return { finalUrl, contentType, text: '', isDirectMedia: true };
@@ -7847,31 +9386,58 @@ async function findAbemaCdnSeriesUrl(seriesId) {
 }
 
 async function runYtDlpSingleMetaJson(targetUrl) {
-    const cookieInfo = prepareCookieFile('meta_' + Date.now(), targetUrl);
-    const args = [
-        '--no-update',
-        '--cache-dir', getYtDlpCacheDir(),
-        '--no-check-certificates',
-        '--no-warnings',
-        '--skip-download',
-        '--no-playlist',
-        '--dump-single-json'
-    ];
-    if (cookieInfo && cookieInfo.temp) args.push('--cookies', cookieInfo.temp);
-    args.push(targetUrl);
-    return new Promise((resolve) => {
-        execFile('yt-dlp', args, { env: getYtDlpSpawnEnv(), maxBuffer: 10 * 1024 * 1024, timeout: 25000 }, (err, stdout) => {
-            if (cookieInfo && cookieInfo.temp && fs.existsSync(cookieInfo.temp)) {
-                try { fs.unlinkSync(cookieInfo.temp); } catch (e) {}
-            }
-            if (err || !stdout) return resolve(null);
+    const isYouTube = /youtube\.com|youtu\.be|ymusicapp\.com/i.test(String(targetUrl || ''));
+    if (isYouTube && ytAuthManager) {
+        await ytAuthManager.tryAutoRefreshBeforeDownload(targetUrl).catch(() => {});
+    }
+    const execMetaAttempt = (useCookie, clientOverride = '') => new Promise((resolve) => {
+        const cookieInfo = useCookie ? prepareCookieFile('meta_' + Date.now(), targetUrl) : null;
+        const authArgs = ytAuthManager
+            ? ytAuthManager.getYtDlpAuthArgs({ isYouTube, hasCookies: Boolean(cookieInfo), clientOverride })
+            : [];
+        const args = [
+            '--no-update',
+            '--cache-dir', getYtDlpCacheDir(),
+            '--no-warnings',
+            '--skip-download',
+            '--no-playlist',
+            '--js-runtimes', 'deno:/usr/local/bin/deno',
+            '--remote-components', 'ejs:github',
+            ...authArgs,
+            '--dump-single-json'
+        ];
+        if (cookieInfo && cookieInfo.temp) args.push('--cookies', cookieInfo.temp);
+        args.push(targetUrl);
+        execFile('yt-dlp', args, { env: getYtDlpSpawnEnv(), maxBuffer: 10 * 1024 * 1024, timeout: 25000 }, (err, stdout, stderr) => {
+            syncRotatedCookieBack(cookieInfo, Boolean(!err && stdout));
+            if (err || !stdout) return resolve({ ok: false, stderr: String(stderr || ''), cookieOriginal: cookieInfo ? cookieInfo.original : null });
             try {
-                resolve(JSON.parse(stdout));
+                return resolve({ ok: true, json: JSON.parse(stdout) });
             } catch (e) {
-                resolve(null);
+                return resolve({ ok: false, stderr: String(stderr || '') });
             }
         });
     });
+
+    // PO Token 稼働時はまず Cookie 非消費で試行し、Google セッション失効を防止
+    const skipFirst = Boolean(isYouTube && ytAuthManager && typeof ytAuthManager.shouldSkipCookieForPublicYouTube === 'function' && ytAuthManager.shouldSkipCookieForPublicYouTube());
+    const r1 = await execMetaAttempt(!skipFirst);
+    if (r1.ok) return r1.json;
+    if (skipFirst) {
+        const rWithCookie = await execMetaAttempt(true);
+        if (rWithCookie.ok) return rWithCookie.json;
+    }
+    if (isYouTube && ytAuthManager) {
+        const cls = ytAuthManager.classifyYtDlpError(r1.stderr);
+        if (cls.shouldTryAuthRecovery) {
+            if (r1.cookieOriginal) ytAuthManager.markCookieBotRejected(r1.cookieOriginal, r1.stderr);
+            for (const cli of ytAuthManager.getFallbackClientOrder()) {
+                const r2 = await execMetaAttempt(false, cli);
+                if (r2.ok) return r2.json;
+            }
+        }
+    }
+    return null;
 }
 
 function extractMetaFromHtml(html, baseUrl) {
@@ -8179,14 +9745,18 @@ async function extractStreamFromWebpage(targetUrl, depth = 0, visited = new Set(
     };
 }
 
-function downloadDirectStreamToMp4(streamUrl, outputMp4Path, referer = '', videoId = null) {
+async function downloadDirectStreamToMp4(streamUrl, outputMp4Path, referer = '', videoId = null) {
+    const ssrf = await validateSafeExternalUrl(streamUrl);
+    if (!ssrf.ok) throw new Error(ssrf.error || '許可されていないストリームURLです');
     return new Promise((resolve, reject) => {
         const headerLines = [`User-Agent: ${SNIFFER_UA}`];
-        if (referer) headerLines.push(`Referer: ${referer}`);
+        const safeRef = sanitizeHeaderValue(referer);
+        if (safeRef) headerLines.push(`Referer: ${safeRef}`);
         const headersStr = headerLines.join('\r\n') + '\r\n';
 
         const args = [
             '-y',
+            '-protocol_whitelist', 'http,https,tcp,tls,crypto',
             '-headers', headersStr,
             '-i', streamUrl,
             '-c', 'copy',
@@ -8225,6 +9795,7 @@ function downloadDirectStreamToMp4(streamUrl, outputMp4Path, referer = '', video
             }
             const fallbackArgs = [
                 '-y',
+                '-protocol_whitelist', 'http,https,tcp,tls,crypto',
                 '-headers', headersStr,
                 '-i', streamUrl,
                 '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '22',
@@ -8264,8 +9835,10 @@ function getYtDlpCacheDir() {
 
 function getYtDlpSpawnEnv() {
     const cacheDir = getYtDlpCacheDir();
+    const dataPyDeps = safeJoin(__dirname, 'data', 'pydeps');
     const bundledPyDeps = safeJoin(__dirname, 'vendor', 'pydeps');
     const pyPaths = [
+        dataPyDeps,
         bundledPyDeps,
         '/var/www/.local/lib/python3.12/site-packages',
         process.env.PYTHONPATH || ''
@@ -8297,6 +9870,10 @@ async function saveRemoteThumbnailAsJpg(imgUrl, destPoster, destRoot, videoId) {
         const isPng = buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4E && buf[3] === 0x47;
         const isRiff = buf[0] === 0x52 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x46;
 
+        if (!isJpeg && !isPng && !isRiff && !hasValidImageMagicBytes(tempBase)) {
+            unlinkQuietly(tempBase);
+            return false;
+        }
         fs.mkdirSync(path.dirname(destPoster), { recursive: true });
         if (isJpeg) {
             fs.copyFileSync(tempBase, destPoster);
@@ -8310,16 +9887,18 @@ async function saveRemoteThumbnailAsJpg(imgUrl, destPoster, destRoot, videoId) {
                     .output(tmpJpg)
                     .on('end', () => {
                         try {
-                            if (fs.existsSync(tmpJpg) && fs.statSync(tmpJpg).size > 500) {
+                            if (fs.existsSync(tmpJpg) && fs.statSync(tmpJpg).size > 500 && hasValidImageMagicBytes(tmpJpg)) {
                                 fs.renameSync(tmpJpg, destPoster);
-                            } else {
+                            } else if (hasValidImageMagicBytes(tempImg)) {
                                 fs.copyFileSync(tempImg, destPoster);
                             }
                         } catch (e) {}
                         resolve();
                     })
                     .on('error', () => {
-                        try { fs.copyFileSync(tempImg, destPoster); } catch (e) {}
+                        try {
+                            if (hasValidImageMagicBytes(tempImg)) fs.copyFileSync(tempImg, destPoster);
+                        } catch (e) {}
                         resolve();
                     })
                     .run();
@@ -8369,12 +9948,15 @@ function runYtDlpToFile(targetUrl, outputTemplate, { format, referer = '', cooki
             '--newline',
             '--progress',
             '--cache-dir', cacheDir,
-            '--no-check-certificates',
+            '--no-exec',
+            '--max-filesize', '8G',
             '--geo-bypass',
             '--retries', '5',
             '--fragment-retries', '5',
-            '--extractor-retries', '3',
-            '--concurrent-fragments', '4',
+            '--extractor-retries', isAbema ? '5' : '3',
+            '--retry-sleep', isAbema ? 'http:exp=5:90' : 'http:exp=3:60',
+            ...(isAbema ? ['--sleep-requests', '2'] : []),
+            '--concurrent-fragments', isAbema ? '2' : '4',
             '--js-runtimes', 'deno:/usr/local/bin/deno',
             '--remote-components', 'ejs:github',
             '-f', format || 'bestvideo+bestaudio/best/bv*+ba/b',
@@ -8419,24 +10001,31 @@ function runYtDlpToFile(targetUrl, outputTemplate, { format, referer = '', cooki
     });
 }
 
-function runYtDlpMetadataJson(targetUrl, { referer = '', cookiePath = null, maxItems = 100 } = {}) {
-    return new Promise((resolve, reject) => {
+async function runYtDlpMetadataJson(targetUrl, { referer = '', cookiePath = null, maxItems = 100 } = {}) {
+    const isYouTube = /youtube\.com|youtu\.be|ymusicapp\.com/i.test(String(targetUrl || ''));
+    if (isYouTube && ytAuthManager) {
+        await ytAuthManager.tryAutoRefreshBeforeDownload(targetUrl).catch(() => {});
+    }
+    const runOnce = (useCookiePath, clientOverride = '') => new Promise((resolve, reject) => {
         const spawnEnv = getYtDlpSpawnEnv();
         const cacheDir = getYtDlpCacheDir();
+        const authArgs = ytAuthManager
+            ? ytAuthManager.getYtDlpAuthArgs({ isYouTube, hasCookies: Boolean(useCookiePath), clientOverride })
+            : [];
         const args = [
             '--no-update',
             '--cache-dir', cacheDir,
-            '--no-check-certificates',
             '--geo-bypass',
             '--flat-playlist',
             '--dump-single-json',
             '--no-warnings',
             '--js-runtimes', 'deno:/usr/local/bin/deno',
-            '--remote-components', 'ejs:github'
+            '--remote-components', 'ejs:github',
+            ...authArgs
         ];
         if (maxItems > 0) args.push('--playlist-end', String(maxItems));
         if (referer) args.push('--referer', referer);
-        if (cookiePath) args.push('--cookies', cookiePath);
+        if (useCookiePath) args.push('--cookies', useCookiePath);
         args.push(targetUrl);
 
         const proc = spawn('yt-dlp', args, { env: spawnEnv });
@@ -8456,6 +10045,17 @@ function runYtDlpMetadataJson(targetUrl, { referer = '', cookiePath = null, maxI
             reject(new Error(stderr.trim().split('\n').slice(-3).join(' ') || `yt-dlp metadata exit code ${code}`));
         });
     });
+
+    try {
+        return await runOnce(cookiePath);
+    } catch (firstErr) {
+        if (isYouTube && ytAuthManager && ytAuthManager.classifyYtDlpError(firstErr.message).shouldTryAuthRecovery) {
+            for (const cli of ytAuthManager.getFallbackClientOrder()) {
+                try { return await runOnce(null, cli); } catch (e) {}
+            }
+        }
+        throw firstErr;
+    }
 }
 
 function startSingleWebDownloadTask(opts) {
@@ -8491,6 +10091,7 @@ function startSingleWebDownloadTask(opts) {
         };
 
         const isYouTube = /youtube\.com|youtu\.be|ymusicapp\.com/i.test(trimmedUrl);
+        const isAbema = isAbemaTargetUrl(trimmedUrl);
         const isDirectStreamUrl = /\.(m3u8|mpd|mp4|m4v|webm|mov|mkv|flv|ts)(\?|$|#)/i.test(trimmedUrl);
         const userReferer = customReferer && String(customReferer).trim() ? String(customReferer).trim() : '';
 
@@ -8534,22 +10135,49 @@ function startSingleWebDownloadTask(opts) {
             ? 'bestvideo+bestaudio/best/bv*+ba/b'
             : `bestvideo[height<=${maxH}]+bestaudio/best[height<=${maxH}]/bestvideo[height<=${maxH}][ext=mp4]+bestaudio[ext=m4a]/bv*+ba/b`;
         const outputTemplate = safeJoin(tempDir, `${videoId}.%(ext)s`);
-        const cookieInfo = prepareCookieFile(videoId, trimmedUrl);
         const cacheDir = getYtDlpCacheDir();
+
+        (async () => {
+        const autoSkipCookieFirst = Boolean(
+            isYouTube && !opts._authRetryStep && opts._skipCookie === undefined && ytAuthManager &&
+            typeof ytAuthManager.shouldSkipCookieForPublicYouTube === 'function' &&
+            ytAuthManager.shouldSkipCookieForPublicYouTube()
+        );
+        const effectiveSkipCookie = Boolean(opts._skipCookie || autoSkipCookieFirst);
+
+        if (isYouTube && !effectiveSkipCookie && !opts._authRetryStep && ytAuthManager) {
+            try {
+                const refreshed = await ytAuthManager.tryAutoRefreshBeforeDownload(trimmedUrl);
+                if (refreshed) logYtDownload(`[KEEP-ALIVE] Pre-download YouTube cookie refresh succeeded.`, videoId);
+            } catch (e) {}
+        }
+
+        const cookieInfo = effectiveSkipCookie ? null : prepareCookieFile(videoId, trimmedUrl);
+        const ytAuthArgs = (isYouTube && ytAuthManager)
+            ? ytAuthManager.getYtDlpAuthArgs({
+                isYouTube: true,
+                hasCookies: Boolean(cookieInfo && cookieInfo.temp),
+                clientOverride: opts._ytClientOverride || ''
+            })
+            : [];
 
         const args = [
             '--no-update',
             '--newline',
             '--progress',
             '--cache-dir', cacheDir,
-            '--no-check-certificates',
+            '--no-exec',
+            '--max-filesize', '8G',
             '--geo-bypass',
             '--retries', '5',
             '--fragment-retries', '5',
-            '--extractor-retries', '3',
-            '--concurrent-fragments', '4',
+            '--extractor-retries', isAbema ? '5' : '3',
+            '--retry-sleep', isAbema ? 'http:exp=5:90' : 'http:exp=3:60',
+            ...(isAbema ? ['--sleep-requests', '2'] : []),
+            '--concurrent-fragments', isAbema ? '2' : '4',
             '--js-runtimes', 'deno:/usr/local/bin/deno',
             '--remote-components', 'ejs:github',
+            ...ytAuthArgs,
             '-f', format,
             '--audio-quality', '0',
             '--merge-output-format', 'mp4',
@@ -8628,14 +10256,7 @@ function startSingleWebDownloadTask(opts) {
         ytdlp.on('close', async (code, signal) => {
             unregisterVideoProcess(videoId, ytdlp);
             logYtDownload(`[EXIT] Process closed with code: ${code}, signal: ${signal}`, videoId);
-            if (cookieInfo && cookieInfo.temp && fs.existsSync(cookieInfo.temp)) {
-                try {
-                    if (code === 0 && cookieInfo.original && fs.existsSync(cookieInfo.original)) {
-                        fs.copyFileSync(cookieInfo.temp, cookieInfo.original);
-                    }
-                    fs.unlinkSync(cookieInfo.temp);
-                } catch (e) {}
-            }
+            syncRotatedCookieBack(cookieInfo, code === 0);
 
             const infoJsonPath = safeJoin(tempDir, `${videoId}.info.json`);
             let meta = null;
@@ -8807,6 +10428,13 @@ function startSingleWebDownloadTask(opts) {
                 }
             } catch (e) {}
 
+            // アップロード時に「AI自動生成」が選択されていれば、メタデータ＆字幕取得直後に概要欄下部へ自動追記保存
+            if (opts.aiAutoAnalyze && pluginManager && typeof pluginManager.isAutoAnalyzeReady === 'function' && pluginManager.isAutoAnalyzeReady()) {
+                pluginManager.analyzeAndSaveVideo(videoId, { save: true }).catch(err => {
+                    logYtDownload(`[AI ANALYZE WARN] ${err && err.message}`, videoId);
+                });
+            }
+
             let actualFile = null;
             const validVideoExts = ['.mp4', '.mkv', '.webm', '.mov', '.ts', '.m4v', '.flv'];
             const candidates = [
@@ -8858,6 +10486,58 @@ function startSingleWebDownloadTask(opts) {
                     resolveTask(retryRes);
                     return;
                 } catch (e) {}
+            }
+
+            // プレミアム会員限定・有料限定動画はエラーとして処理せず、仮レコードと一時ファイルを静かに除去してスキップ完了扱いとする
+            if (isPremiumOnlyDownloadError(stderrBuffer)) {
+                logYtDownload(`[SKIP PREMIUM] プレミアム/有料限定動画のためエラー扱いせずスキップしました: ${trimmedUrl}`, videoId);
+                try {
+                    const tmpFiles = fs.readdirSync(tempDir);
+                    tmpFiles.forEach(fn => {
+                        if (fn.startsWith(videoId)) {
+                            try { fs.unlinkSync(safeJoin(tempDir, fn)); } catch (e) {}
+                        }
+                    });
+                } catch (e) {}
+                try {
+                    await new Promise((res) => db.run("DELETE FROM playlist_videos WHERE video_id = ?", [videoId], () => res()));
+                    await new Promise((res) => db.run("DELETE FROM videos WHERE id = ? AND status IN ('downloading', 'pending', 'processing')", [videoId], () => res()));
+                    if (outputDir && fs.existsSync(outputDir)) {
+                        fs.rmSync(outputDir, { recursive: true, force: true });
+                    }
+                } catch (e) {}
+                resolveTask({ ok: true, skipped: true, reason: 'premium_only', videoId });
+                return;
+            }
+
+            // HTTP 429 (Too Many Requests) はスニファーへ流さず指数バックオフ待機後に自動リトライしてエラーを回避する
+            if (isRateLimit429Error(stderrBuffer)) {
+                const attempt = Number(opts._rateLimitRetry || 0) + 1;
+                const backoffScheduleSec = isAbema ? [30, 60, 110, 180] : [20, 45, 90, 150];
+                if (attempt <= backoffScheduleSec.length) {
+                    const waitSec = backoffScheduleSec[attempt - 1] + Math.floor(Math.random() * 8);
+                    const waitMs = waitSec * 1000;
+                    if (isAbema) {
+                        abemaCooldownUntilMs = Math.max(abemaCooldownUntilMs, Date.now() + waitMs);
+                    }
+                    logYtDownload(`[429 BACKOFF] HTTP 429 detected; waiting ${waitSec}s before auto-retry (${attempt}/${backoffScheduleSec.length})...`, videoId);
+                    updateDownloadProgress(videoId, {
+                        phase: `レート制限(429)回避のため待機中`,
+                        detail: `${waitSec}秒後に自動再試行 (${attempt}/${backoffScheduleSec.length})`
+                    });
+                    await new Promise(r => setTimeout(r, waitMs));
+                    const parentBatch = opts._batchId ? batchJobRegistry.get(opts._batchId) : null;
+                    if (parentBatch && parentBatch.cancelled) {
+                        resolveTask({ ok: false, videoId, error: 'cancelled' });
+                        return;
+                    }
+                    if (isAbema) lastAbemaDownloadStartAt = Date.now();
+                    try {
+                        const retryRes = await startSingleWebDownloadTask({ ...opts, _rateLimitRetry: attempt });
+                        resolveTask(retryRes);
+                        return;
+                    } catch (e) {}
+                }
             }
 
             // 汎用ウェブページスニファー + 埋込iframe再抽出によるフォールバック (YouTubeはHTML直リンク非対応のためスキップ)
@@ -8963,6 +10643,62 @@ function startSingleWebDownloadTask(opts) {
 
             const lastStderr = stderrBuffer.trim() || `yt-dlp exited with code ${code} (signal: ${signal})`;
 
+            // YouTube Botチェック / Cookie期限切れ時の自動リカバリ (ブラウザセッション更新 -> Cookie無しクライアントフォールバック)
+            if (isYouTube && ytAuthManager) {
+                const errCls = ytAuthManager.classifyYtDlpError(lastStderr);
+                if (errCls.shouldTryAuthRecovery) {
+                    if (cookieInfo && cookieInfo.original) {
+                        ytAuthManager.markCookieBotRejected(cookieInfo.original, lastStderr);
+                    }
+                    if (!opts._authRetryStep) {
+                        const refreshed = await ytAuthManager.refreshCookiesFromBrowserProfile().catch(() => null);
+                        if (refreshed && refreshed.ok) {
+                            logYtDownload(`[AUTH RECOVERY] Refreshed Google session cookies (${refreshed.cookieCount}); retrying download...`, videoId);
+                            try {
+                                const retryRes = await startSingleWebDownloadTask({ ...opts, _authRetryStep: 'browser_refresh', _skipCookie: false });
+                                resolveTask(retryRes);
+                                return;
+                            } catch (e) {}
+                        }
+                        if (cookieInfo && cookieInfo.original) {
+                            logYtDownload(`[AUTH RECOVERY] Retrying YouTube web/mweb/web_safari client with cookies + PO Token...`, videoId);
+                            try {
+                                const retryRes = await startSingleWebDownloadTask({ ...opts, _authRetryStep: 'auth_client_1', _skipCookie: false, _ytClientOverride: 'web,mweb,web_safari' });
+                                resolveTask(retryRes);
+                                return;
+                            } catch (e) {}
+                        }
+                        logYtDownload(`[AUTH RECOVERY] Retrying cookie-free YouTube client (mweb,web_safari + PO Token)...`, videoId);
+                        try {
+                            const retryRes = await startSingleWebDownloadTask({ ...opts, _authRetryStep: 'client_1', _skipCookie: true, _ytClientOverride: 'mweb,web_safari' });
+                            resolveTask(retryRes);
+                            return;
+                        } catch (e) {}
+                    } else if (opts._authRetryStep === 'browser_refresh') {
+                        logYtDownload(`[AUTH RECOVERY] Retrying YouTube web/mweb/web_safari client with refreshed cookies...`, videoId);
+                        try {
+                            const retryRes = await startSingleWebDownloadTask({ ...opts, _authRetryStep: 'auth_client_1', _skipCookie: false, _ytClientOverride: 'web,mweb,web_safari' });
+                            resolveTask(retryRes);
+                            return;
+                        } catch (e) {}
+                    } else if (opts._authRetryStep === 'auth_client_1') {
+                        logYtDownload(`[AUTH RECOVERY] Authenticated retry failed; retrying cookie-free YouTube client (mweb,web_safari + PO Token)...`, videoId);
+                        try {
+                            const retryRes = await startSingleWebDownloadTask({ ...opts, _authRetryStep: 'client_1', _skipCookie: true, _ytClientOverride: 'mweb,web_safari' });
+                            resolveTask(retryRes);
+                            return;
+                        } catch (e) {}
+                    } else if (opts._authRetryStep === 'client_1') {
+                        logYtDownload(`[AUTH RECOVERY] Retrying cookie-free YouTube client (android_vr)...`, videoId);
+                        try {
+                            const retryRes = await startSingleWebDownloadTask({ ...opts, _authRetryStep: 'client_2', _skipCookie: true, _ytClientOverride: 'android_vr' });
+                            resolveTask(retryRes);
+                            return;
+                        } catch (e) {}
+                    }
+                }
+            }
+
             // 壊れた/競合した .part-Frag* が原因の ENOENT は残骸を掃除して1回だけクリーン自動リトライ
             if (/No such file or directory:.*\.part-Frag/i.test(lastStderr) && !opts._partFragRetried) {
                 logYtDownload(`[AUTO-RETRY] Detected corrupted/missing .part-Frag file; cleaning temp fragments and retrying once cleanly...`, videoId);
@@ -9001,6 +10737,7 @@ function startSingleWebDownloadTask(opts) {
             db.run("UPDATE videos SET status = 'error', description = ? WHERE id = ?", [`[DLエラー]: ${conciseErr.substring(0, 300)}`, videoId]);
             resolveTask({ ok: false, videoId, error: conciseErr || lastStderr });
         });
+        })();
     });
 }
 
@@ -9179,6 +10916,8 @@ async function resolveAbemaSeriesAllSeasons(rawUrl, referer = '', maxItems = 200
     const epCache = new Map();
     const cachedProbe = async (epId) => {
         if (epCache.has(epId)) return epCache.get(epId);
+        // ABEMA への過度な連続アクセスによる 429 を防ぐため軽く間隔を空ける
+        await new Promise(r => setTimeout(r, 280));
         const r = await probeAbemaEpisodePage(epId, seriesUrl);
         epCache.set(epId, r);
         return r;
@@ -9245,12 +10984,15 @@ async function resolveAbemaSeriesAllSeasons(rawUrl, referer = '', maxItems = 200
 
         const epIds = [];
         for (let p = startP; p <= endP; p++) epIds.push(`${s.id}_p${p}`);
-        // 未取得エピソードメタデータを6並列で高速取得
+        // ABEMA の 429 レート制限を誘発しないよう 2並列 + 間隔制御で丁寧にメタデータ取得
         const fetchedDetails = [];
-        for (let i = 0; i < epIds.length; i += 6) {
-            const chunk = epIds.slice(i, i + 6);
+        for (let i = 0; i < epIds.length; i += 2) {
+            const chunk = epIds.slice(i, i + 2);
             const resArr = await Promise.all(chunk.map(eid => cachedProbe(eid)));
             fetchedDetails.push(...resArr);
+            if (i + 2 < epIds.length) {
+                await new Promise(r => setTimeout(r, 500));
+            }
         }
 
         for (const det of fetchedDetails) {
@@ -9312,9 +11054,7 @@ async function resolveBatchDownloadEntries(rawUrl, referer = '', maxItems = 100)
         const batchTitle = (meta.title || meta.playlist_title || meta.channel || meta.uploader || '自動プレイリスト').trim();
         return { batchTitle, coverThumb: '', seasonsMeta: [], entries };
     } finally {
-        if (cookieInfo && cookieInfo.temp && fs.existsSync(cookieInfo.temp)) {
-            try { fs.unlinkSync(cookieInfo.temp); } catch (e) {}
-        }
+        syncRotatedCookieBack(cookieInfo, true);
     }
 }
 
@@ -9337,8 +11077,11 @@ async function handleBatchWebDownloadRequest(req, res) {
     const defaultSeasonNum = Math.max(1, parseInt(season_number, 10) || 1);
     const actualVis = visibility || 'public';
     const plVis = actualVis === 'private' ? 'private' : 'public';
-    let showOnHome = (show_on_home === '0' || show_on_home === 0) ? 0 : 1;
-    if (actualVis === 'private' || actualVis === 'specific') showOnHome = 0;
+    let showOnHome = (actualVis === 'public')
+        ? 1
+        : ((actualVis === 'private' || actualVis === 'specific' || actualVis === 'unlisted')
+            ? 0
+            : ((show_on_home === '1' || show_on_home === 1 || show_on_home === true) ? 1 : 0));
     const tagStr = Array.isArray(tags) ? tags.join(', ') : String(tags || '').trim();
     const allowedUsersStr = normalizeAllowedUsersInput(allowed_users);
     const requestedMode = (req.user && req.user.role === 'admin' && transcode_mode === 'ondemand')
@@ -9374,6 +11117,7 @@ async function handleBatchWebDownloadRequest(req, res) {
         total: 0,
         completed: 0,
         failed: 0,
+        skipped: 0,
         jobs: []
     });
 
@@ -9386,6 +11130,7 @@ async function handleBatchWebDownloadRequest(req, res) {
 
     const userId = req.user.id;
     const userRole = req.user.role;
+    const batchAiAutoAnalyze = shouldRunUploadAiAnalyze(req);
 
     (async () => {
     try {
@@ -9460,9 +11205,11 @@ async function handleBatchWebDownloadRequest(req, res) {
                 if (saved) localSeasonThumb = `/video/uploads/playlists/${playlistId}/season_${sn}.jpg`;
             }
             await new Promise(resolve => {
-                db.run(
-                    "INSERT OR REPLACE INTO playlist_seasons (playlist_id, season_number, title, thumbnail) VALUES (?, ?, ?, COALESCE(?, (SELECT thumbnail FROM playlist_seasons WHERE playlist_id = ? AND season_number = ?)))",
-                    [playlistId, sn, sMeta.title || `シーズン${sn}`, localSeasonThumb, playlistId, sn],
+                db.upsertPlaylistSeasonPreservingThumb(
+                    playlistId,
+                    sn,
+                    sMeta.title || `シーズン${sn}`,
+                    localSeasonThumb,
                     () => resolve()
                 );
             });
@@ -9507,8 +11254,8 @@ async function handleBatchWebDownloadRequest(req, res) {
 
             await new Promise(resolve => {
                 db.run(
-                    "INSERT INTO videos (id, title, visibility, allowed_users, uploader_id, status, transcode_mode, description, password, show_on_home, scheduled_at, category, tags, rating, source_url, created_at) VALUES (?, ?, ?, ?, ?, 'downloading', ?, ?, '', ?, NULL, ?, ?, ?, ?, datetime('now', 'localtime'))",
-                    [vid, initTitle, actualVis, allowedUsersStr, userId, requestedMode, entry.description || description || '', showOnHome, category || 'movie', tagStr, rating || 'G', entry.url],
+                    "INSERT INTO videos (id, title, visibility, allowed_users, uploader_id, status, transcode_mode, description, password, show_on_home, scheduled_at, category, tags, rating, source_url, created_at) VALUES (?, ?, ?, ?, ?, 'downloading', ?, ?, '', ?, NULL, ?, ?, ?, ?, ?)",
+                    [vid, initTitle, actualVis, allowedUsersStr, userId, requestedMode, entry.description || description || '', showOnHome, category || 'movie', tagStr, rating || 'G', entry.url, db.formatLocalDateTime()],
                     () => resolve()
                 );
             });
@@ -9540,7 +11287,8 @@ async function handleBatchWebDownloadRequest(req, res) {
                 tagStr,
                 requestedMode,
                 defaultTitle: initTitle,
-                outputDir: outDir
+                outputDir: outDir,
+                aiAutoAnalyze: batchAiAutoAnalyze
             });
         }
 
@@ -9567,6 +11315,7 @@ async function handleBatchWebDownloadRequest(req, res) {
             total: jobs.length,
             completed: 0,
             failed: 0,
+            skipped: 0,
             skippedDuplicates,
             jobs
         });
@@ -9650,12 +11399,17 @@ router.post('/api/yt-download', requireUploader, async (req, res) => {
     else if (specialNorm && specialNorm.note) platform = specialNorm.note;
     else if (isDirectStreamUrl) platform = 'HLS/Stream';
 
-    const actualVis = visibility || 'public';
-    let showOnHome = (show_on_home === '0' || show_on_home === 0) ? 0 : 1;
-    if (actualVis === 'private' || actualVis === 'specific') showOnHome = 0;
-    const schedAt = scheduled_at && scheduled_at.trim() !== '' ? scheduled_at.trim() : null;
+    const actualVis = ['public', 'unlisted', 'private', 'specific', 'password'].includes(visibility) ? visibility : 'public';
+    let showOnHome = (actualVis === 'public')
+        ? 1
+        : ((actualVis === 'private' || actualVis === 'specific' || actualVis === 'unlisted')
+            ? 0
+            : ((show_on_home === '1' || show_on_home === 1 || show_on_home === true) ? 1 : 0));
+    const schedAt = db.normalizeDateTimeValue(scheduled_at);
     const tagStr = Array.isArray(tags) ? tags.join(', ') : String(tags || '').trim();
     const allowedUsersStr = normalizeAllowedUsersInput(allowed_users);
+    const hashedYtPass = password ? await hashVideoPassword(password) : '';
+    const cleanRating = ['G', 'PG12', 'R15+', 'R18+'].includes(rating) ? rating : 'G';
     const requestedMode = (req.user && req.user.role === 'admin' && transcode_mode === 'ondemand')
         ? 'ondemand'
         : ((req.user && req.user.role === 'admin' && transcode_mode === 'pre')
@@ -9668,8 +11422,8 @@ router.post('/api/yt-download', requireUploader, async (req, res) => {
     const defaultTitle = title && title.trim() ? title.trim() : `${platform}ダウンロード`;
 
     db.run(
-        "INSERT INTO videos (id, title, visibility, allowed_users, uploader_id, status, transcode_mode, description, password, show_on_home, scheduled_at, category, tags, rating, source_url, created_at) VALUES (?, ?, ?, ?, ?, 'downloading', ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', 'localtime'))",
-        [videoId, defaultTitle, actualVis, allowedUsersStr, req.user.id, requestedMode, description || '', password || '', showOnHome, schedAt, category || 'movie', tagStr, rating || 'G', rawTrimmedUrl]
+        "INSERT INTO videos (id, title, visibility, allowed_users, uploader_id, status, transcode_mode, description, password, show_on_home, scheduled_at, category, tags, rating, source_url, created_at) VALUES (?, ?, ?, ?, ?, 'downloading', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        [videoId, defaultTitle, actualVis, allowedUsersStr, req.user.id, requestedMode, description || '', hashedYtPass, showOnHome, schedAt, category || 'movie', tagStr, cleanRating, rawTrimmedUrl, db.formatLocalDateTime()]
     );
 
     res.json({ message: `${platform}からのダウンロードをキューに追加しました`, videoId, transcode_mode: requestedMode });
@@ -9687,7 +11441,8 @@ router.post('/api/yt-download', requireUploader, async (req, res) => {
         tagStr,
         requestedMode,
         defaultTitle,
-        outputDir
+        outputDir,
+        aiAutoAnalyze: shouldRunUploadAiAnalyze(req)
     });
 });
 
@@ -9761,15 +11516,16 @@ router.get('/api/search/suggestions', (req, res) => {
             ? `AND (v.visibility = 'public' OR v.visibility = 'specific' OR v.uploader_id = ${parseInt(req.user.id)})`
             : `AND v.visibility = 'public'`;
 
+    const nowLocal = db.formatLocalDateTime();
     const query = `
         SELECT v.id, v.title, v.visibility, v.allowed_users, v.uploader_id, v.thumbnail, v.category 
         FROM videos v
         WHERE v.status = 'ready' AND v.title LIKE ?
-          AND (v.scheduled_at IS NULL OR datetime(replace(v.scheduled_at, 'T', ' ')) <= datetime('now', 'localtime'))
+          AND (v.scheduled_at IS NULL OR v.scheduled_at <= ?)
           ${privacyClause}
         ORDER BY v.views DESC LIMIT 20
     `;
-    db.all(query, [search], (err, videos) => {
+    db.all(query, [search, nowLocal], (err, videos) => {
         const filtered = (videos || []).filter(v => {
             if (v.visibility === 'specific') return canUserAccessVideo(v, req.user, '');
             return true;
@@ -9803,33 +11559,35 @@ router.get('/api/search', async (req, res) => {
         const isAdmin = req.user && req.user.role === 'admin';
         const userId = req.user ? req.user.id : null;
 
-        // 1. ライブ検索 (type === 'all' または 'live')
+        // 1. ライブ検索 (type === 'all' または 'live') — stream_key / password は絶対に除外
         if (type === 'all' || type === 'live') {
             await new Promise((resolve) => {
                 let liveQ = `
-                    SELECT ls.*, u.display_name as uploader_name, u.icon as uploader_icon, u.username as uploader_username
+                    SELECT ${SAFE_LIVE_COLUMNS}, u.display_name as uploader_name, u.icon as uploader_icon, u.username as uploader_username
                     FROM live_streams ls
                     LEFT JOIN users u ON ls.uploader_id = u.id
                     WHERE ls.is_live = 1
+                      AND (ls.visibility IN ('public', 'password') OR ls.visibility IS NULL OR ? = 1 OR ls.uploader_id = ?)
                 `;
-                const params = [];
+                const params = [isAdmin ? 1 : 0, userId || -1];
                 if (rawQ) {
                     liveQ += ` AND (ls.title LIKE ? OR ls.description LIKE ? OR u.display_name LIKE ? OR u.username LIKE ?)`;
                     params.push(q, q, q, q);
                 }
                 liveQ += ` ORDER BY ls.viewer_count DESC, ls.started_at DESC`;
                 db.all(liveQ, params, (err, rows) => {
-                    result.lives = rows || [];
+                    result.lives = (rows || []).map(r => ({ ...r, has_password: Boolean(r.has_password) }));
                     resolve();
                 });
             });
         }
 
-        // 2. チャンネル検索 (type === 'all' または 'channel')
+        // 2. チャンネル検索 (type === 'all' または 'channel') — 非公開/リンク限定/検索非表示チャンネルを除外
         if (type === 'all' || type === 'channel') {
             await new Promise((resolve) => {
                 let chanQ = `
                     SELECT u.id, u.username, u.display_name, u.description, u.icon, u.background,
+                           u.channel_visibility, u.channel_privacy_json,
                            (SELECT COUNT(*) FROM subscriptions s WHERE s.channel_id = u.id) as subscriber_count,
                            (SELECT COUNT(*) FROM videos v WHERE v.uploader_id = u.id AND v.status = 'ready' AND v.visibility = 'public') as video_count,
                            (SELECT COUNT(*) FROM live_streams ls WHERE ls.uploader_id = u.id AND ls.is_live = 1) as is_live
@@ -9840,9 +11598,38 @@ router.get('/api/search', async (req, res) => {
                     chanQ += ` WHERE (u.username LIKE ? OR u.display_name LIKE ? OR u.description LIKE ?)`;
                     params.push(q, q, q);
                 }
-                chanQ += ` ORDER BY subscriber_count DESC, video_count DESC LIMIT 20`;
+                chanQ += ` ORDER BY subscriber_count DESC, video_count DESC LIMIT 40`;
                 db.all(chanQ, params, (err, rows) => {
-                    result.channels = rows || [];
+                    if (err) {
+                        // 旧DBスキーマフォールバック
+                        let fbQ = `
+                            SELECT u.id, u.username, u.display_name, u.description, u.icon, u.background,
+                                   (SELECT COUNT(*) FROM subscriptions s WHERE s.channel_id = u.id) as subscriber_count,
+                                   (SELECT COUNT(*) FROM videos v WHERE v.uploader_id = u.id AND v.status = 'ready' AND v.visibility = 'public') as video_count,
+                                   (SELECT COUNT(*) FROM live_streams ls WHERE ls.uploader_id = u.id AND ls.is_live = 1) as is_live
+                            FROM users u
+                        `;
+                        if (rawQ) fbQ += ` WHERE (u.username LIKE ? OR u.display_name LIKE ? OR u.description LIKE ?)`;
+                        fbQ += ` ORDER BY subscriber_count DESC, video_count DESC LIMIT 20`;
+                        return db.all(fbQ, params, (e2, r2) => { result.channels = r2 || []; resolve(); });
+                    }
+                    result.channels = (rows || []).filter(ch => {
+                        const isSelf = userId && Number(ch.id) === Number(userId);
+                        if (isAdmin || isSelf) return true;
+                        const priv = resolveChannelPrivacy(ch);
+                        return priv.visibility !== 'private' && priv.visibility !== 'unlisted' && priv.searchable;
+                    }).map(ch => {
+                        const priv = resolveChannelPrivacy(ch);
+                        const isSelf = userId && Number(ch.id) === Number(userId);
+                        const out = { ...ch };
+                        delete out.channel_privacy_json;
+                        if (!isAdmin && !isSelf) {
+                            if (!priv.show_subscribers) out.subscriber_count = null;
+                            if (!priv.show_about) out.description = '';
+                            if (!priv.show_lives) out.is_live = 0;
+                        }
+                        return out;
+                    }).slice(0, 20);
                     resolve();
                 });
             });
@@ -9858,9 +11645,9 @@ router.get('/api/search', async (req, res) => {
                            (SELECT v.id FROM videos v JOIN playlist_videos pv3 ON v.id = pv3.video_id WHERE pv3.playlist_id = p.id ORDER BY pv3.position ASC LIMIT 1) as first_video_id
                     FROM playlists p
                     LEFT JOIN users u ON p.user_id = u.id
-                    WHERE (p.visibility = 'public' OR p.visibility IS NULL ${userId ? `OR p.user_id = ${userId}` : ''})
+                    WHERE (p.visibility = 'public' OR p.visibility IS NULL OR p.user_id = ?)
                 `;
-                const params = [];
+                const params = [userId ? Number(userId) : -1];
                 if (rawQ) {
                     plQ += ` AND (p.title LIKE ? OR u.display_name LIKE ?)`;
                     params.push(q, q);
@@ -9897,7 +11684,8 @@ router.get('/api/search', async (req, res) => {
                 }
 
                 // 予約公開判定
-                vQuery += ` AND (v.scheduled_at IS NULL OR datetime(replace(v.scheduled_at, 'T', ' ')) <= datetime('now', 'localtime'))`;
+                vQuery += ` AND (v.scheduled_at IS NULL OR v.scheduled_at <= ?)`;
+                vParams.push(db.formatLocalDateTime());
 
                 // キーワード
                 if (rawQ) {
@@ -9921,14 +11709,10 @@ router.get('/api/search', async (req, res) => {
                 }
 
                 // 日付フィルター
-                if (dateFilter === 'today') {
-                    vQuery += ` AND v.created_at >= datetime('now', '-1 day', 'localtime')`;
-                } else if (dateFilter === 'week') {
-                    vQuery += ` AND v.created_at >= datetime('now', '-7 days', 'localtime')`;
-                } else if (dateFilter === 'month') {
-                    vQuery += ` AND v.created_at >= datetime('now', '-30 days', 'localtime')`;
-                } else if (dateFilter === 'year') {
-                    vQuery += ` AND v.created_at >= datetime('now', '-365 days', 'localtime')`;
+                const dateFilterDays = { today: 1, week: 7, month: 30, year: 365 }[dateFilter];
+                if (dateFilterDays) {
+                    vQuery += ` AND v.created_at >= ?`;
+                    vParams.push(db.formatLocalDateTime(new Date(Date.now() - dateFilterDays * 86400 * 1000)));
                 }
 
                 // ソート
@@ -10026,10 +11810,10 @@ router.get('/api/home-bootstrap', async (req, res) => {
                        u.display_name as uploader_name, u.icon as uploader_icon, u.username as uploader_username
                 FROM live_streams ls
                 LEFT JOIN users u ON ls.uploader_id = u.id
-                WHERE (ls.is_live = 1 OR (ls.scheduled_at IS NOT NULL AND datetime(replace(ls.scheduled_at, 'T', ' ')) > datetime('now', 'localtime')))
+                WHERE (ls.is_live = 1 OR (ls.scheduled_at IS NOT NULL AND ls.scheduled_at > ?))
                   AND (ls.visibility = 'public' OR ls.visibility IS NULL)
                 ORDER BY ls.is_live DESC, ls.scheduled_at ASC
-            `, [], (e, rows) => r(rows || [])))
+            `, [db.formatLocalDateTime()], (e, rows) => r(rows || [])))
         ]);
 
         const visibleVideos = allRows.filter(v => {
@@ -10040,6 +11824,7 @@ router.get('/api/home-bootstrap', async (req, res) => {
             if (v.visibility === 'specific' && !canUserAccessVideo(v, req.user, '')) return false;
             if (v.scheduled_at && new Date(String(v.scheduled_at).replace(' ', 'T')) > now) return false;
             if (v.status !== 'ready') return false;
+            if (v.visibility === 'public') return true;
             if (v.visibility !== 'specific' && v.show_on_home === 0) return false;
             return true;
         });
@@ -10049,17 +11834,20 @@ router.get('/api/home-bootstrap', async (req, res) => {
         ).slice(0, 12);
 
         const featured = visibleVideos
-            .filter(v => v.status === 'ready' && v.visibility === 'public' && (v.show_on_home === 1 || v.show_on_home === null))
+            .filter(v => v.status === 'ready' && v.visibility === 'public')
             .sort((a, b) => (Number(b.is_featured || 0) - Number(a.is_featured || 0)) || (Number(b.views || 0) - Number(a.views || 0)))
             .slice(0, 6);
 
         let watchlist = [];
         let history = [];
         let recommended = [];
+        const progressMap = new Map();
+        const likedIds = new Set();
+        const dislikedIds = new Set();
 
         if (req.user) {
             const activePid = req.activeProfile ? req.activeProfile.id : 0;
-            const [wlRows, histRows] = await Promise.all([
+            const [wlRows, histRows, allProgRows, likeRows] = await Promise.all([
                 new Promise(r => db.all(`
                     SELECT v.id, v.title, v.thumbnail, v.duration, v.views, v.category, v.rating, v.created_at,
                            u.display_name as uploader_name, u.icon as uploader_icon
@@ -10085,17 +11873,36 @@ router.get('/api/home-bootstrap', async (req, res) => {
                     WHERE vp.user_id = ? AND vp.profile_id = ? AND vp.position > 3
                     ORDER BY vp.updated_at DESC
                     LIMIT 40
-                `, [req.user.id, activePid], (e, rows) => r(rows || [])))
+                `, [req.user.id, activePid], (e, rows) => r(rows || []))),
+                new Promise(r => db.all(
+                    "SELECT video_id, position FROM profile_video_progress WHERE user_id = ? AND profile_id = ? AND position > 2",
+                    [req.user.id, activePid],
+                    (e, rows) => r(rows || [])
+                )),
+                new Promise(r => db.all(
+                    "SELECT video_id, type FROM video_likes WHERE user_id = ?",
+                    [req.user.id],
+                    (e, rows) => r(rows || [])
+                ))
             ]);
+            for (const pr of allProgRows) {
+                progressMap.set(String(pr.video_id), Number(pr.position) || 0);
+            }
+            for (const lk of likeRows) {
+                if (lk.type === 'like') likedIds.add(String(lk.video_id));
+                else if (lk.type === 'dislike') dislikedIds.add(String(lk.video_id));
+            }
             watchlist = wlRows.filter(v => isAllowedByMaxRating(v.rating, maxRating));
 
             const seenV = new Set(), seenPl = new Set();
-            const prefCats = new Map(), prefTags = new Map();
+            const prefCats = new Map(), prefTags = new Map(), prefUploaders = new Map();
             for (const r of histRows) {
                 if (seenV.has(r.id)) continue;
                 seenV.add(r.id);
-                if (r.category) prefCats.set(r.category, (prefCats.get(r.category) || 0) + 2);
-                String(r.tags || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean).forEach(t => prefTags.set(t, (prefTags.get(t) || 0) + 1));
+                const weight = likedIds.has(String(r.id)) ? 2.2 : 1.0;
+                if (r.category) prefCats.set(r.category, (prefCats.get(r.category) || 0) + 2 * weight);
+                if (r.uploader_name) prefUploaders.set(r.uploader_name, (prefUploaders.get(r.uploader_name) || 0) + 1.5 * weight);
+                String(r.tags || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean).forEach(t => prefTags.set(t, (prefTags.get(t) || 0) + 1.5 * weight));
                 const isComp = r.duration > 0 && r.position >= (r.duration - 15);
                 if (!isAllowedByMaxRating(r.rating, maxRating)) continue;
                 if (r.playlist_id) {
@@ -10107,41 +11914,103 @@ router.get('/api/home-bootstrap', async (req, res) => {
                 }
             }
 
-            // 視聴履歴カテゴリ・タグベースのおすすめスコアリング
-            recommended = visibleVideos
-                .filter(v => v.status === 'ready' && !seenV.has(v.id))
+            // パーソナライズおすすめスコアリング（履歴・高評価・タグ・カテゴリ・新着度・適度な新鮮さ）
+            const nowMs = Date.now();
+            const scored = visibleVideos
+                .filter(v => v.status === 'ready' && !dislikedIds.has(String(v.id)))
                 .map(v => {
-                    let score = (prefCats.get(v.category) || 0) * 3;
+                    const pos = progressMap.get(String(v.id)) || 0;
+                    const dur = Number(v.duration || 0);
+                    const isCompleted = dur > 0 && pos >= Math.max(dur - 20, dur * 0.9);
+                    let score = (prefCats.get(v.category) || 0) * 3.0;
+                    score += (prefUploaders.get(v.uploader_name) || 0) * 1.8;
                     String(v.tags || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean).forEach(t => {
-                        score += (prefTags.get(t) || 0) * 4;
+                        score += (prefTags.get(t) || 0) * 4.5;
                     });
-                    score += Math.min(5, Math.log10((v.views || 0) + 1));
+                    if (v.is_featured) score += 4.0;
+                    score += Math.min(6, Math.log10((Number(v.views) || 0) + 1) * 2.2);
+                    const createdMs = v.created_at ? new Date(String(v.created_at).replace(' ', 'T')).getTime() : 0;
+                    if (createdMs && !isNaN(createdMs)) {
+                        const ageDays = Math.max(0, (nowMs - createdMs) / 86400000);
+                        score += Math.max(0, 4.5 - ageDays * 0.12);
+                    }
+                    // 未視聴を優遇し、完走済みは下げる（音楽・BGMは再視聴可なので下げ幅を抑える）
+                    if (isCompleted) score -= (v.category === 'music' ? 2.5 : 10);
+                    else if (pos > 10) score += 2.0; // 視聴途中
+                    // 毎回完全に固定にならないよう微小な鮮度ジッターを加味
+                    score += Math.random() * 2.8;
+                    return { v, score, isCompleted };
+                })
+                .sort((a, b) => b.score - a.score);
+
+            // 多様性を確保しつつ上位18件を抽出（未視聴優先）
+            const unwatchedPool = scored.filter(x => !x.isCompleted);
+            const pool = unwatchedPool.length >= 6 ? unwatchedPool : scored;
+            recommended = pool.slice(0, 18).map(x => x.v);
+        } else {
+            const nowMs = Date.now();
+            recommended = visibleVideos
+                .filter(v => v.status === 'ready')
+                .map(v => {
+                    let score = (v.is_featured ? 6 : 0) + Math.min(8, Math.log10((Number(v.views) || 0) + 1) * 2.6);
+                    const createdMs = v.created_at ? new Date(String(v.created_at).replace(' ', 'T')).getTime() : 0;
+                    if (createdMs && !isNaN(createdMs)) {
+                        const ageDays = Math.max(0, (nowMs - createdMs) / 86400000);
+                        score += Math.max(0, 5 - ageDays * 0.15);
+                    }
+                    score += Math.random() * 3.0;
                     return { v, score };
                 })
                 .sort((a, b) => b.score - a.score)
-                .slice(0, 15)
+                .slice(0, 18)
                 .map(x => x.v);
-        } else {
-            recommended = visibleVideos
-                .filter(v => v.status === 'ready')
-                .slice()
-                .sort((a, b) => (b.views || 0) - (a.views || 0))
-                .slice(0, 15);
+        }
+
+        // 全動画に視聴進捗 (progress_sec / progress_ratio / is_watched) を付与
+        const attachProgress = (list) => (list || []).map(item => {
+            const pos = progressMap.get(String(item.id)) || 0;
+            const dur = Number(item.duration || 0);
+            const ratio = (dur > 0 && pos > 0) ? Math.min(1, Math.max(0, pos / dur)) : 0;
+            const isWatched = dur > 0 && pos >= Math.max(dur - 20, dur * 0.9);
+            return { ...item, progress_sec: pos, progress_ratio: ratio, is_watched: isWatched };
+        });
+
+        // ヒーローカルーセル用: パーソナライズおすすめ上位6件（カテゴリ多様性を保ちつつ未視聴を優先）
+        const heroCandidates = recommended.length > 0 ? recommended : featured;
+        const heroPicked = [];
+        const heroSeen = new Set();
+        const catCount = new Map();
+        for (const cand of heroCandidates) {
+            if (heroPicked.length >= 6) break;
+            if (heroSeen.has(cand.id)) continue;
+            const cat = cand.category || 'movie';
+            if ((catCount.get(cat) || 0) >= 3 && heroCandidates.length > 8) continue;
+            heroSeen.add(cand.id);
+            catCount.set(cat, (catCount.get(cat) || 0) + 1);
+            heroPicked.push(cand);
+        }
+        for (const cand of [...heroCandidates, ...featured, ...visibleVideos]) {
+            if (heroPicked.length >= 6) break;
+            if (!heroSeen.has(cand.id) && cand.status === 'ready') {
+                heroSeen.add(cand.id);
+                heroPicked.push(cand);
+            }
         }
 
         res.setHeader('Cache-Control', 'private, no-store');
         res.json({
             active_profile: req.activeProfile || null,
             effective_max_rating: maxRating,
-            featured,
-            videos: visibleVideos.slice(0, 120),
+            hero: attachProgress(heroPicked),
+            featured: attachProgress(featured),
+            videos: attachProgress(visibleVideos.slice(0, 120)),
             playlists,
             liveStreams: liveStreams.filter(l => l.is_live === 1),
             upcomingLives: liveStreams.filter(l => l.is_live !== 1),
             upcomingVideos,
-            watchlist,
+            watchlist: attachProgress(watchlist),
             history: history.slice(0, 15),
-            recommended
+            recommended: attachProgress(recommended)
         });
     } catch (e) {
         res.status(500).json({ error: e.message });
@@ -10159,7 +12028,24 @@ router.get('/api/search/suggest', (req, res) => {
         res.json(filtered);
     };
 
-    if (fts5Available) {
+    if (db.isMySQL && db.fulltextNgramAvailable && q.length >= 2) {
+        const ftQ = q.replace(/[+\-><()~*"@]+/g, ' ').trim();
+        if (ftQ) {
+            return db.all(`
+                SELECT id, title, thumbnail, category, rating, views
+                FROM videos
+                WHERE MATCH(title, tags, description) AGAINST(? IN BOOLEAN MODE)
+                  AND status = 'ready' AND visibility = 'public'
+                ORDER BY views DESC
+                LIMIT 12
+            `, [ftQ], (err, rows) => {
+                if (!err && rows && rows.length > 0) return finish(rows);
+                const like = `%${q}%`;
+                db.all("SELECT id, title, thumbnail, category, rating, views FROM videos WHERE status = 'ready' AND visibility = 'public' AND (title LIKE ? OR tags LIKE ?) ORDER BY views DESC LIMIT 12", [like, like], (e2, r2) => finish(r2));
+            });
+        }
+    }
+    if (!db.isMySQL && fts5Available) {
         const ftsQ = q.replace(/["'*^()\-:]/g, ' ').trim().split(/\s+/).filter(Boolean).map(w => `"${w}"*`).join(' ');
         if (ftsQ) {
             return db.all(`
@@ -10181,12 +12067,16 @@ router.get('/api/search/suggest', (req, res) => {
 });
 
 // プレイリスト定期自動同期設定 API & 毎時スケジューラ
-router.put('/api/playlists/:id/auto-sync', requireAuth, (req, res) => {
-    db.get("SELECT * FROM playlists WHERE id = ?", [req.params.id], (err, pl) => {
+router.put('/api/playlists/:id/auto-sync', requireAuth, async (req, res) => {
+    db.get("SELECT * FROM playlists WHERE id = ?", [req.params.id], async (err, pl) => {
         if (!pl) return res.status(404).json({ error: 'プレイリストが見つかりません' });
         if (pl.user_id !== req.user.id && req.user.role !== 'admin') return res.status(403).json({ error: '権限がありません' });
         const hours = Math.max(0, Math.min(720, parseInt(req.body.interval_hours, 10) || 0));
         const srcUrl = req.body.source_url !== undefined ? String(req.body.source_url || '').trim() : (pl.source_url || '');
+        if (srcUrl) {
+            const ssrf = await validateSafeExternalUrl(srcUrl);
+            if (!ssrf.ok) return res.status(400).json({ error: ssrf.error || '同期元URLが許可されていません' });
+        }
         db.run("UPDATE playlists SET auto_sync_interval_hours = ?, source_url = ? WHERE id = ?", [hours, srcUrl, pl.id], () => {
             recordAuditLog(req, 'playlist_auto_sync_updated', pl.id, `hours=${hours}`);
             res.json({ message: hours > 0 ? `自動同期を ${hours}時間ごと に設定しました` : '自動同期をOFFにしました', interval_hours: hours, source_url: srcUrl });
@@ -10196,14 +12086,20 @@ router.put('/api/playlists/:id/auto-sync', requireAuth, (req, res) => {
 
 setInterval(async () => {
     try {
-        const due = await new Promise(r => db.all(`
+        const candidates = await new Promise(r => db.all(`
             SELECT * FROM playlists
             WHERE COALESCE(auto_sync_interval_hours, 0) > 0
               AND source_url IS NOT NULL AND source_url != ''
-              AND (last_synced_at IS NULL OR (strftime('%s','now','localtime') - strftime('%s', last_synced_at)) >= auto_sync_interval_hours * 3600)
         `, [], (e, rows) => r(rows || [])));
+        const nowMs = Date.now();
+        const due = candidates.filter(pl => {
+            if (!pl.last_synced_at) return true;
+            const lastMs = new Date(String(pl.last_synced_at).replace(' ', 'T')).getTime();
+            if (isNaN(lastMs)) return true;
+            return (nowMs - lastMs) >= Number(pl.auto_sync_interval_hours || 0) * 3600 * 1000;
+        });
         for (const pl of due) {
-            db.run("UPDATE playlists SET last_synced_at = datetime('now', 'localtime') WHERE id = ?", [pl.id]);
+            db.run("UPDATE playlists SET last_synced_at = ? WHERE id = ?", [db.formatLocalDateTime(), pl.id]);
             try {
                 const owner = await new Promise(r => db.get("SELECT * FROM users WHERE id = ?", [pl.user_id], (e, u) => r(u)));
                 if (!owner) continue;
@@ -10265,11 +12161,11 @@ router.get('/api/videos', (req, res) => {
                     v.uploader_id = ?
                     OR (
                       (v.visibility = 'public' OR v.visibility = 'specific')
-                      AND (v.scheduled_at IS NULL OR datetime(replace(v.scheduled_at, 'T', ' ')) <= datetime('now', 'localtime'))
+                      AND (v.scheduled_at IS NULL OR v.scheduled_at <= ?)
                     )
                   )
             `;
-            params = [search, search, search, req.user.id];
+            params = [search, search, search, req.user.id, db.formatLocalDateTime()];
         } else {
             query = `
                 SELECT v.id, v.title, v.visibility, v.allowed_users, v.show_on_home, v.status, v.uploader_id, v.thumbnail, v.views,
@@ -10283,14 +12179,15 @@ router.get('/api/videos', (req, res) => {
                     v.uploader_id = ?
                     OR (
                       (
-                        (v.visibility = 'public' AND (v.show_on_home = 1 OR v.show_on_home IS NULL))
+                        v.visibility = 'public'
+                        OR (v.visibility = 'password' AND v.show_on_home = 1)
                         OR v.visibility = 'specific'
                       )
-                      AND (v.scheduled_at IS NULL OR datetime(replace(v.scheduled_at, 'T', ' ')) <= datetime('now', 'localtime'))
+                      AND (v.scheduled_at IS NULL OR v.scheduled_at <= ?)
                     )
                   )
             `;
-            params = [search, search, search, req.user.id];
+            params = [search, search, search, req.user.id, db.formatLocalDateTime()];
         }
     } else {
         // 未ログインユーザー: 公開かつreadyかつ予約日超過のみ
@@ -10303,12 +12200,12 @@ router.get('/api/videos', (req, res) => {
                 LEFT JOIN users u ON v.uploader_id = u.id
                 WHERE v.status = 'ready'
                   AND v.visibility = 'public'
-                  AND (v.scheduled_at IS NULL OR datetime(replace(v.scheduled_at, 'T', ' ')) <= datetime('now', 'localtime'))
+                  AND (v.scheduled_at IS NULL OR v.scheduled_at <= ?)
                   AND (v.title LIKE ? OR v.tags LIKE ? OR v.description LIKE ?)
             `;
-            params = [search, search, search];
+            params = [db.formatLocalDateTime(), search, search, search];
         } else {
-            // ホーム画面表示時は非表示(show_on_home=0)動画は絶対に表示しない
+            // ホーム画面表示時は公開動画を表示 (パスワード保護は show_on_home=1 のみ)
             query = `
                 SELECT v.id, v.title, v.visibility, v.show_on_home, v.status, v.uploader_id, v.thumbnail, v.views,
                        v.category, v.tags, v.rating, v.duration, v.created_at, v.scheduled_at, v.is_featured, v.description,
@@ -10316,12 +12213,11 @@ router.get('/api/videos', (req, res) => {
                 FROM videos v
                 LEFT JOIN users u ON v.uploader_id = u.id
                 WHERE v.status = 'ready'
-                  AND v.visibility = 'public'
-                  AND (v.show_on_home = 1 OR v.show_on_home IS NULL)
-                  AND (v.scheduled_at IS NULL OR datetime(replace(v.scheduled_at, 'T', ' ')) <= datetime('now', 'localtime'))
+                  AND (v.visibility = 'public' OR (v.visibility = 'password' AND v.show_on_home = 1))
+                  AND (v.scheduled_at IS NULL OR v.scheduled_at <= ?)
                   AND (v.title LIKE ? OR v.tags LIKE ? OR v.description LIKE ?)
             `;
-            params = [search, search, search];
+            params = [db.formatLocalDateTime(), search, search, search];
         }
     }
 
@@ -10349,8 +12245,8 @@ router.get('/api/videos', (req, res) => {
             if (v.scheduled_at && new Date(v.scheduled_at) > now) return false;
             // 4. ready であること
             if (v.status !== 'ready') return false;
-            // 5. ホーム画面（検索なし）では show_on_home = 0 は除外 (specific除く)
-            if (!isSearchQuery && v.visibility !== 'specific' && v.show_on_home === 0) return false;
+            // 5. ホーム画面（検索なし）では公開(public)と特定共有(specific)以外は show_on_home=1 のみ表示
+            if (!isSearchQuery && v.visibility !== 'public' && v.visibility !== 'specific' && v.show_on_home === 0) return false;
 
             return true;
         });
@@ -10365,7 +12261,7 @@ router.get('/api/videos', (req, res) => {
     });
 });
 
-// ヒーローバナー用 フィーチャー動画 (Public かつ Ready かつ show_on_home=1 のみ)
+// ヒーローバナー用 フィーチャー動画 (Public かつ Ready のみ)
 router.get('/api/featured', (req, res) => {
     const query = `
         SELECT v.*, u.display_name as uploader_name, u.icon as uploader_icon, u.username as uploader_username
@@ -10373,13 +12269,72 @@ router.get('/api/featured', (req, res) => {
         LEFT JOIN users u ON v.uploader_id = u.id
         WHERE v.status = 'ready'
           AND v.visibility = 'public'
-          AND (v.show_on_home = 1 OR v.show_on_home IS NULL)
-          AND (v.scheduled_at IS NULL OR v.scheduled_at <= datetime('now', 'localtime'))
+          AND (v.scheduled_at IS NULL OR v.scheduled_at <= ?)
         ORDER BY v.is_featured DESC, v.views DESC, v.created_at DESC
         LIMIT 6
     `;
-    db.all(query, [], (err, rows) => res.json(rows || []));
+    db.all(query, [db.formatLocalDateTime()], (err, rows) => res.json(rows || []));
 });
+
+async function verifyShareLinkAccess(videoId, shareToken, { increment = false } = {}) {
+    const tok = String(shareToken || '').trim();
+    if (!tok) return { valid: false };
+    const sRow = await new Promise(r => db.get("SELECT * FROM share_links WHERE token = ? AND video_id = ?", [tok, videoId], (e, row) => r(row || null)));
+    if (!sRow) return { valid: false };
+    const expired = sRow.expires_at && new Date(sRow.expires_at).getTime() < Date.now();
+    const maxed = sRow.max_views > 0 && sRow.views_used >= sRow.max_views;
+    if (expired) return { valid: false, reason: 'expired', status: 410, error: 'この共有リンクは有効期限切れです' };
+    if (maxed) return { valid: false, reason: 'maxed', status: 410, error: 'この共有リンクは視聴回数上限に達しました' };
+    if (increment) {
+        db.run("UPDATE share_links SET views_used = views_used + 1 WHERE token = ?", [tok]);
+    }
+    return { valid: true, row: sRow };
+}
+
+async function checkVideoReadAccess(req, videoOrId) {
+    let video = videoOrId;
+    if (typeof videoOrId === 'string') {
+        if (!isSafeId(videoOrId)) return { ok: false, status: 400, error: 'Invalid video id' };
+        video = await new Promise(r => db.get("SELECT id, visibility, allowed_users, uploader_id, password, status, scheduled_at, rating FROM videos WHERE id = ?", [videoOrId], (e, row) => r(row || null)));
+    }
+    if (!video) return { ok: false, status: 404, error: '動画が見つかりません' };
+    const isOwnerOrAdmin = Boolean(req.user && (Number(video.uploader_id) === Number(req.user.id) || req.user.role === 'admin'));
+    if (isOwnerOrAdmin) return { ok: true, isOwnerOrAdmin: true, video };
+
+    const shareToken = String((req.query && req.query.share) || (req.body && req.body.share) || '').trim();
+    if (shareToken) {
+        const shareRes = await verifyShareLinkAccess(video.id, shareToken, { increment: false });
+        if (shareRes.valid) return { ok: true, validShareLink: true, video };
+        if (shareRes.status === 410) return { ok: false, status: 410, error: shareRes.error, video };
+    }
+    if (hasValidStreamCookieForVideo(req, video.id)) return { ok: true, validStreamCookie: true, video };
+
+    if (video.visibility === 'private') return { ok: false, status: 403, error: 'この動画は非公開です', video };
+    if (video.visibility === 'specific' && !canUserAccessVideo(video, req.user, '')) {
+        return { ok: false, status: 403, error: 'アクセス権限がありません', video };
+    }
+    if (video.scheduled_at && new Date(String(video.scheduled_at).trim().replace(' ', 'T')).getTime() > Date.now()) {
+        return { ok: false, status: 403, error: '公開前です', video };
+    }
+    if (video.password && String(video.password).trim() !== '') {
+        const userPass = String(req.headers['x-password'] || (req.body && req.body.pwd) || (req.query && req.query.pwd) || '');
+        const passKey = `${req.ip || 'ip'}_${video.id}`;
+        const pRec = videoPassRateLimitMap.get(passKey);
+        if (pRec && Date.now() < pRec.resetAt && pRec.count >= 15) {
+            return { ok: false, status: 429, error: 'パスワード試行回数が上限に達しました', video };
+        }
+        const passOk = userPass ? await verifyVideoPassword(userPass, video.password) : false;
+        if (!passOk) {
+            if (userPass) {
+                const cur = pRec && Date.now() < pRec.resetAt ? pRec : { count: 0, resetAt: Date.now() + 15 * 60 * 1000 };
+                cur.count++;
+                videoPassRateLimitMap.set(passKey, cur);
+            }
+            return { ok: false, status: 403, error: 'パスワード認証が必要です', video };
+        }
+    }
+    return { ok: true, video };
+}
 
 // 高精度ハイブリッドおすすめ動画 API (視聴ページ右サイドバー用)
 router.get('/api/videos/:id/recommendations', async (req, res) => {
@@ -10387,11 +12342,11 @@ router.get('/api/videos/:id/recommendations', async (req, res) => {
         const videoId = String(req.params.id || '').trim();
         const activePlaylistId = String(req.query.list || '').trim();
         const limit = Math.max(6, Math.min(40, parseInt(req.query.limit, 10) || 24));
-        const profileId = Math.max(0, parseInt(req.headers['x-profile-id'] || req.query.profileId || '0', 10) || 0);
+        const profileId = req.activeProfile ? Number(req.activeProfile.id) : 0;
 
         const currentVideo = await new Promise((resolve) => {
             db.get(`
-                SELECT v.id, v.title, v.visibility, v.allowed_users, v.status, v.uploader_id, v.thumbnail,
+                SELECT v.id, v.title, v.visibility, v.allowed_users, v.password, v.status, v.uploader_id, v.thumbnail,
                        v.views, v.category, v.tags, v.rating, v.duration, v.created_at, v.scheduled_at, v.description,
                        u.display_name as uploader_name, u.icon as uploader_icon, u.username as uploader_username
                 FROM videos v
@@ -10402,25 +12357,14 @@ router.get('/api/videos/:id/recommendations', async (req, res) => {
         if (!currentVideo) return res.status(404).json({ items: [], chips: [] });
 
         const isAdmin = Boolean(req.user && req.user.role === 'admin');
-        const isCurrentOwner = Boolean(req.user && currentVideo.uploader_id === req.user.id);
-        if (!isAdmin && !isCurrentOwner && currentVideo.visibility === 'private' && !req.query.share) {
-            return res.status(403).json({ items: [], chips: [] });
+        const access = await checkVideoReadAccess(req, currentVideo);
+        if (!access.ok) {
+            return res.status(access.status === 429 ? 429 : 403).json({ items: [], chips: [] });
         }
 
-        // プロフィール視聴制限 (キッズ / 年齢制限) が設定されている場合は候補にも反映
-        let maxRating = 'all';
-        let isKidsProfile = false;
-        if (req.user && profileId > 0) {
-            const prof = await new Promise(r => db.get(
-                "SELECT is_kids, max_rating FROM user_profiles WHERE id = ? AND user_id = ?",
-                [profileId, req.user.id],
-                (e, row) => r(row || null)
-            ));
-            if (prof) {
-                isKidsProfile = Boolean(prof.is_kids);
-                if (prof.max_rating) maxRating = String(prof.max_rating);
-            }
-        }
+        // プロフィール視聴制限 (署名済みサーバー側 activeProfile を使用)
+        const maxRating = req.activeProfile ? String(req.activeProfile.max_rating || 'all') : 'all';
+        const isKidsProfile = Boolean(req.activeProfile && req.activeProfile.is_kids);
         const ratingRank = { 'G': 0, 'PG': 1, 'PG-12': 1, 'PG12': 1, 'R15+': 2, 'R-15': 2, 'R18+': 3, 'R-18': 3 };
         const maxRank = isKidsProfile ? 0 : (maxRating === 'all' ? 99 : (ratingRank[maxRating] ?? 99));
 
@@ -10571,7 +12515,12 @@ router.get('/api/videos/:id', (req, res) => {
         // パスワードハッシュ/平文をレスポンスへ露出させない
         video.has_password = Boolean(video.password && video.password.trim() !== '');
         delete video.password;
-        video.stream_token = signStreamToken(video.id, req.user ? req.user.id : 0);
+        const clientMode = (req.headers['x-sc-client'] === 'native_app' || (req.body && req.body.clientMode === 'native_app')) ? 'native_app' : 'web';
+    const deviceId = String(req.headers['x-sc-device-id'] || (req.body && req.body.deviceId) || '').trim().slice(0, 64);
+    const stSession = createStreamSession(req, res, video.id, req.user ? req.user.id : 0, { clientMode, deviceId });
+        video.stream_token = stSession.stream_token;
+        video.stream_sid = stSession.stream_sid;
+        video.stream_nonce = stSession.stream_nonce;
 
         // 4. 変換中 (pending / processing) の一般視聴者向け制御
         const isProcessing = (video.status === 'pending' || video.status === 'processing');
@@ -10590,7 +12539,7 @@ router.get('/api/videos/:id', (req, res) => {
         }
 
         // 権限チェック通過後にビューカウント & 最終視聴日時更新
-        db.run("UPDATE videos SET last_viewed_at = datetime('now', 'localtime') WHERE id = ?", [videoId]);
+        db.run("UPDATE videos SET last_viewed_at = ? WHERE id = ?", [db.formatLocalDateTime(), videoId]);
         const identifier = req.user ? `user_${req.user.id}` : `ip_${req.ip || req.socket.remoteAddress}`;
         const nowTs = Date.now();
         if (!viewCache[videoId]) viewCache[videoId] = {};
@@ -10598,8 +12547,7 @@ router.get('/api/videos/:id', (req, res) => {
             viewCache[videoId][identifier] = nowTs;
             db.run("UPDATE videos SET views = views + 1 WHERE id = ?", [videoId]);
             const today = getTodayString();
-            db.run(`INSERT INTO daily_views (date, video_id, views) VALUES (?, ?, 1)
-                    ON CONFLICT(date, video_id) DO UPDATE SET views = views + 1`, [today, videoId]);
+            db.incrementDailyView(today, videoId);
         }
 
         db.all("SELECT type, COUNT(*) as count FROM video_likes WHERE video_id = ? GROUP BY type", [video.id], (err, likesData) => {
@@ -10616,6 +12564,78 @@ router.get('/api/videos/:id', (req, res) => {
                     video.is_processing = isProcessing || anyEncodingActive;
                     video.can_preview = isOwnerOrAdmin && (isProcessing || anyEncodingActive);
                     video.processed_seconds = getProcessedSeconds(video.id);
+
+                    // YouTube方式 Zero-RTT インラインマニフェスト先行配信 (StreamGuard 6層保護を100%維持しつつ2往復のRTTを削減)
+                    try {
+                        const liveSession = getStreamSessionBySid(stSession.stream_sid);
+                        const isRemoteStorage = video.storage_location === 'remote';
+                        const isOndemandVideo = video.transcode_mode === 'ondemand';
+                        if (liveSession && !isProcessing && !anyEncodingActive) {
+                            const qualityCatalog = ALL_QUALITIES.length > 0 ? ALL_QUALITIES : QUALITIES;
+                            const validRows = (encStatuses || []).filter(r => r.status === 'ready' || r.status === 'ondemand');
+                            const origW = video.orig_width || 0;
+                            const origH = video.orig_height || 0;
+                            const isVertical = origH > origW && origW > 0;
+                            const origBaseRes = (origW && origH) ? (isVertical ? origW : origH) : 1080;
+                            if (validRows.length === 0 && isOndemandVideo && (isRemoteStorage || fs.existsSync(safeJoin(__dirname, 'uploads', video.id, 'original.mp4')))) {
+                                const cands = qualityCatalog.filter(q => q.height <= origBaseRes + 20);
+                                (cands.length > 0 ? cands : [qualityCatalog[qualityCatalog.length - 1]]).forEach(q => validRows.push({ quality: q.name, status: 'ondemand' }));
+                            }
+                            const orderedRows = [];
+                            qualityCatalog.forEach(q => {
+                                const f = validRows.find(r => r.quality === q.name);
+                                if (f) orderedRows.push(f);
+                            });
+                            if (orderedRows.length > 0) {
+                                const reqUa = String(req.headers['user-agent'] || '');
+                                const lowHint = String(req.query.lowbw || '') === '1' || String(req.headers['save-data'] || '').toLowerCase() === 'on';
+                                const isMob = /iPhone|iPad|iPod|Android|Mobile/i.test(reqUa);
+                                const targetFastH = lowHint ? 360 : (isMob ? 480 : 720);
+                                let fastRow = orderedRows[orderedRows.length - 1];
+                                let bestDiff = Infinity;
+                                for (const r of orderedRows) {
+                                    const qObj = qualityCatalog.find(x => x.name === r.quality);
+                                    const h = qObj ? Number(qObj.height) || 0 : 0;
+                                    if (h > 0 && h <= targetFastH && (targetFastH - h) < bestDiff) {
+                                        bestDiff = targetFastH - h;
+                                        fastRow = r;
+                                    }
+                                }
+                                const m3u8Lines = ['#EXTM3U', '#EXT-X-VERSION:3', '#EXT-X-INDEPENDENT-SEGMENTS'];
+                                const qUrlMap = {};
+                                for (const r of orderedRows) {
+                                    const q = qualityCatalog.find(x => x.name === r.quality);
+                                    if (!q) continue;
+                                    const qQuery = mintQualityQuery(liveSession, r.quality);
+                                    const relPath = `video/${r.quality}/${r.quality}.m3u8${qQuery}`;
+                                    qUrlMap[r.quality] = relPath;
+                                    const resH = q.height;
+                                    let resW = (isVertical && origW > 0 && origH > 0) ? Math.round(q.height * origW / origH) : Math.round(q.height * 16 / 9);
+                                    if (resW % 2 !== 0) resW++;
+                                    const bw = Math.max(150000, (parseInt(q.bitrate, 10) || 800) * 1000);
+                                    m3u8Lines.push(`#EXT-X-STREAM-INF:BANDWIDTH=${bw},AVERAGE-BANDWIDTH=${Math.round(bw * 0.85)},RESOLUTION=${resW}x${resH},NAME="${q.name}"`);
+                                    m3u8Lines.push(relPath);
+                                }
+                                let startM3u8 = null;
+                                if (fastRow && qUrlMap[fastRow.quality]) {
+                                    const makeSegQ = (segFile) => buildSegmentQuery(liveSession, fastRow.quality, segFile);
+                                    if (fastRow.status === 'ondemand' && video.duration > 0) {
+                                        startM3u8 = buildVirtualOndemandM3u8(video.duration, fastRow.quality, makeSegQ);
+                                    } else {
+                                        const gen = getOrGenerateQualityM3u8(video.id, fastRow.quality, makeSegQ, false);
+                                        if (gen && gen.content) startM3u8 = gen.content;
+                                    }
+                                }
+                                video.fast_hls_bootstrap = {
+                                    sid: stSession.stream_sid,
+                                    masterM3u8: m3u8Lines.join('\n') + '\n',
+                                    startQuality: fastRow ? fastRow.quality : null,
+                                    startPlaylistPath: fastRow ? (qUrlMap[fastRow.quality] || null) : null,
+                                    startM3u8
+                                };
+                            }
+                        }
+                    } catch (bootErr) {}
 
                     const finishResponse = () => {
                         if (req.user) {
@@ -10655,10 +12675,40 @@ router.get('/api/videos/:id', (req, res) => {
     });
 });
 
+function loadChannelUserRow(idOrUsername, cb) {
+    db.get(
+        "SELECT id, username, display_name, description, icon, background, channel_visibility, channel_privacy_json FROM users WHERE id = ? OR username = ?",
+        [idOrUsername, idOrUsername],
+        (err, user) => {
+            if (!err) return cb(null, user);
+            db.get(
+                "SELECT id, username, display_name, description, icon, background FROM users WHERE id = ? OR username = ?",
+                [idOrUsername, idOrUsername],
+                cb
+            );
+        }
+    );
+}
+
 router.get('/api/channels/:id', (req, res) => {
-    db.get("SELECT id, username, display_name, description, icon, background FROM users WHERE id = ? OR username = ?", [req.params.id, req.params.id], (err, user) => {
+    loadChannelUserRow(req.params.id, (err, user) => {
         if (!user) return res.status(404).json({ error: '見つかりません' });
-        
+        const isOwner = Boolean(req.user && Number(req.user.id) === Number(user.id));
+        const isAdmin = Boolean(req.user && req.user.role === 'admin');
+        const canBypass = isOwner || isAdmin;
+        const privacy = resolveChannelPrivacy(user);
+
+        if (privacy.visibility === 'private' && !canBypass) {
+            return res.status(403).json({
+                error: 'このチャンネルは非公開です',
+                isPrivateChannel: true,
+                id: user.id,
+                username: user.username,
+                display_name: user.display_name || user.username,
+                channel_visibility: 'private'
+            });
+        }
+
         // チャンネル統計 (動画本数, 総再生数)
         db.get(`
             SELECT 
@@ -10667,18 +12717,29 @@ router.get('/api/channels/:id', (req, res) => {
             FROM videos 
             WHERE uploader_id = ? AND status = 'ready' AND visibility = 'public'
         `, [user.id], (err, stats) => {
-            user.video_count = stats?.video_count || 0;
-            user.total_views = stats?.total_views || 0;
+            user.video_count = (canBypass || privacy.show_videos) ? (stats?.video_count || 0) : 0;
+            user.total_views = (canBypass || privacy.show_videos) ? (stats?.total_views || 0) : 0;
+            user.channel_visibility = privacy.visibility;
+            user.channel_privacy = privacy;
+            user.is_owner = canBypass;
+            delete user.channel_privacy_json;
+
+            if (!canBypass && !privacy.show_about) {
+                user.description = '';
+            }
 
             // ライブ配信状況
             db.get("SELECT id, title, is_live, viewer_count, started_at FROM live_streams WHERE uploader_id = ? AND is_live = 1 LIMIT 1", [user.id], (err, liveRow) => {
-                user.is_live = !!liveRow;
-                user.live_stream = liveRow || null;
+                const allowLives = canBypass || privacy.show_lives;
+                user.is_live = allowLives ? !!liveRow : false;
+                user.live_stream = allowLives ? (liveRow || null) : null;
 
                 // 登録者数
                 db.get("SELECT COUNT(*) as subs FROM subscriptions WHERE channel_id = ?", [user.id], (err, subData) => {
-                    user.subscribers = subData ? subData.subs : 0;
-                    if(req.user) {
+                    const allowSubs = canBypass || privacy.show_subscribers;
+                    user.hide_subscribers = !allowSubs;
+                    user.subscribers = allowSubs ? (subData ? subData.subs : 0) : null;
+                    if (req.user) {
                         db.get("SELECT * FROM subscriptions WHERE subscriber_id = ? AND channel_id = ?", [req.user.id, user.id], (err, mySub) => {
                             user.isSubscribed = !!mySub;
                             res.json(user);
@@ -10695,10 +12756,14 @@ router.get('/api/channels/:id', (req, res) => {
 
 // チャンネルのプレイリスト一覧
 router.get('/api/channels/:id/playlists', (req, res) => {
-    db.get("SELECT id FROM users WHERE id = ? OR username = ?", [req.params.id, req.params.id], (err, user) => {
+    loadChannelUserRow(req.params.id, (err, user) => {
         if (!user) return res.status(404).json([]);
-        const isOwner = req.user && req.user.id === user.id;
-        const isAdmin = req.user && req.user.role === 'admin';
+        const isOwner = Boolean(req.user && Number(req.user.id) === Number(user.id));
+        const isAdmin = Boolean(req.user && req.user.role === 'admin');
+        const privacy = resolveChannelPrivacy(user);
+        if (!isOwner && !isAdmin && (privacy.visibility === 'private' || !privacy.show_playlists)) {
+            return res.status(privacy.visibility === 'private' ? 403 : 200).json([]);
+        }
         const visClause = (isOwner || isAdmin) ? "" : "AND (p.visibility = 'public' OR p.visibility IS NULL)";
         db.all(`
             SELECT p.*, u.display_name as uploader_name,
@@ -10715,21 +12780,32 @@ router.get('/api/channels/:id/playlists', (req, res) => {
     });
 });
 
-// チャンネルのライブ配信・アーカイブ
+// チャンネルのライブ配信・アーカイブ (stream_key / password を絶対に露出しない)
 router.get('/api/channels/:id/lives', (req, res) => {
-    db.get("SELECT id FROM users WHERE id = ? OR username = ?", [req.params.id, req.params.id], (err, user) => {
+    loadChannelUserRow(req.params.id, (err, user) => {
         if (!user) return res.status(404).json([]);
-        db.all("SELECT * FROM live_streams WHERE uploader_id = ? ORDER BY is_live DESC, created_at DESC", [user.id], (err, streams) => {
-            res.json(streams || []);
+        const isOwner = Boolean(req.user && Number(req.user.id) === Number(user.id));
+        const isAdmin = Boolean(req.user && req.user.role === 'admin');
+        const privacy = resolveChannelPrivacy(user);
+        if (!isOwner && !isAdmin && (privacy.visibility === 'private' || !privacy.show_lives)) {
+            return res.status(privacy.visibility === 'private' ? 403 : 200).json([]);
+        }
+        const visSql = (isOwner || isAdmin) ? '' : "AND (ls.visibility IN ('public', 'password') OR ls.visibility IS NULL)";
+        db.all(`SELECT ${SAFE_LIVE_COLUMNS} FROM live_streams ls WHERE ls.uploader_id = ? ${visSql} ORDER BY ls.is_live DESC, ls.created_at DESC`, [user.id], (err2, streams) => {
+            res.json((streams || []).map(s => ({ ...s, has_password: Boolean(s.has_password) })));
         });
     });
 });
 
 router.get('/api/channels/:id/videos', (req, res) => {
-    db.get("SELECT id FROM users WHERE id = ? OR username = ?", [req.params.id, req.params.id], (err, user) => {
+    loadChannelUserRow(req.params.id, (err, user) => {
         if (!user) return res.status(404).json([]);
-        const isAdmin = req.user && req.user.role === 'admin';
-        const isOwner = req.user && req.user.id === user.id;
+        const isAdmin = Boolean(req.user && req.user.role === 'admin');
+        const isOwner = Boolean(req.user && Number(req.user.id) === Number(user.id));
+        const privacy = resolveChannelPrivacy(user);
+        if (!isOwner && !isAdmin && (privacy.visibility === 'private' || !privacy.show_videos)) {
+            return res.status(privacy.visibility === 'private' ? 403 : 200).json([]);
+        }
         const now = new Date();
 
         db.all("SELECT id, title, visibility, allowed_users, views, thumbnail, uploader_id, scheduled_at, category, duration, status FROM videos WHERE uploader_id = ? AND status != 'error' ORDER BY created_at DESC, id DESC", [user.id], (err, rows) => {
@@ -10746,14 +12822,62 @@ router.get('/api/channels/:id/videos', (req, res) => {
     });
 });
 
-router.post('/api/videos/:id/rate', requireAuth, (req, res) => {
-    const { type } = req.body;
-    db.get("SELECT type FROM video_likes WHERE video_id = ? AND user_id = ?", [req.params.id, req.user.id], (err, row) => {
-        if (row && row.type === type) db.run("DELETE FROM video_likes WHERE video_id = ? AND user_id = ?", [req.params.id, req.user.id], () => res.json({ action: 'removed' }));
-        else if (row) db.run("UPDATE video_likes SET type = ? WHERE video_id = ? AND user_id = ?", [type, req.params.id, req.user.id], () => res.json({ action: 'updated' }));
-        else db.run("INSERT INTO video_likes (video_id, user_id, type) VALUES (?, ?, ?)", [req.params.id, req.user.id, type], () => res.json({ action: 'added' }));
-    });
+// ワンタイムストリームチケット再発行 API (音楽モード復帰・シーク再取得・プレビュー用)
+router.post('/api/videos/:id/stream-ticket', async (req, res) => {
+    const videoId = String(req.params.id || '').trim();
+    const access = await checkVideoReadAccess(req, videoId);
+    if (!access.ok) {
+        return res.status(access.status || 403).json({ error: access.error || 'アクセス権限がありません' });
+    }
+    const video = access.video;
+    const profMaxRating = getEffectiveMaxRating(req, 'all');
+    if (!access.isOwnerOrAdmin && !access.validShareLink && profMaxRating !== 'all' && !isAllowedByMaxRating(video.rating, profMaxRating)) {
+        return res.status(403).json({ error: 'プロフィールの視聴制限により再生できません' });
+    }
+    const clientMode = (req.headers['x-sc-client'] === 'native_app' || (req.body && req.body.clientMode === 'native_app')) ? 'native_app' : 'web';
+    const deviceId = String(req.headers['x-sc-device-id'] || (req.body && req.body.deviceId) || '').trim().slice(0, 64);
+    const stSession = createStreamSession(req, res, video.id, req.user ? req.user.id : 0, { clientMode, deviceId });
+    res.set('Cache-Control', 'no-store, private');
+    return res.json(stSession);
 });
+
+// 視聴離脱・動画切替時のストリームセッション即時破棄 API (sendBeacon 対応)
+router.post('/api/stream/revoke', (req, res) => {
+    const sid = (req.body && (req.body.sid || req.body.st)) || req.query.sid || req.query.st || '';
+    if (sid) revokeStreamSession(req, sid);
+    return res.status(204).end();
+});
+
+function handleVideoRateRequest(req, res) {
+    const type = String((req.body && req.body.type) || '').trim();
+    if (type !== 'like' && type !== 'dislike') {
+        return res.status(400).json({ error: '無効な評価タイプです' });
+    }
+    const vid = req.params.id;
+    const uid = req.user.id;
+    const respondCounts = (action, myLike) => {
+        db.all("SELECT type, COUNT(*) as cnt FROM video_likes WHERE video_id = ? GROUP BY type", [vid], (e2, rows) => {
+            let likes = 0, dislikes = 0;
+            (rows || []).forEach(r => {
+                if (r.type === 'like') likes = Number(r.cnt) || 0;
+                else if (r.type === 'dislike') dislikes = Number(r.cnt) || 0;
+            });
+            res.json({ action, likes, dislikes, myLike });
+        });
+    };
+    db.get("SELECT type FROM video_likes WHERE video_id = ? AND user_id = ?", [vid, uid], (err, row) => {
+        if (err) return res.status(500).json({ error: '評価の更新に失敗しました' });
+        if (row && row.type === type) {
+            db.run("DELETE FROM video_likes WHERE video_id = ? AND user_id = ?", [vid, uid], () => respondCounts('removed', null));
+        } else if (row) {
+            db.run("UPDATE video_likes SET type = ? WHERE video_id = ? AND user_id = ?", [type, vid, uid], () => respondCounts('updated', type));
+        } else {
+            db.run("INSERT INTO video_likes (video_id, user_id, type) VALUES (?, ?, ?)", [vid, uid, type], () => respondCounts('added', type));
+        }
+    });
+}
+router.post('/api/videos/:id/rate', requireAuth, handleVideoRateRequest);
+router.post('/api/videos/:id/like', requireAuth, handleVideoRateRequest);
 
 router.post('/api/channels/:id/subscribe', requireAuth, (req, res) => {
     if (req.params.id == req.user.id) return res.status(400).json({ error: '自分自身は登録できません' });
@@ -10763,18 +12887,46 @@ router.post('/api/channels/:id/subscribe', requireAuth, (req, res) => {
     });
 });
 
-router.get('/api/videos/:id/progress', requireAuth, (req, res) => {
+router.get('/api/videos/:id/progress', requireAuth, async (req, res) => {
     const pid = req.activeProfile ? req.activeProfile.id : 0;
-    db.get("SELECT position FROM profile_video_progress WHERE user_id = ? AND profile_id = ? AND video_id = ?", [req.user.id, pid, req.params.id], (err, row) => {
-        res.json({ position: row ? row.position : 0, profileId: pid });
-    });
+    try {
+        const result = await progressGuard.readProgress({
+            req,
+            userId: req.user.id,
+            profileId: pid,
+            videoId: req.params.id
+        });
+        res.json(result);
+    } catch (e) {
+        db.get("SELECT position FROM profile_video_progress WHERE user_id = ? AND profile_id = ? AND video_id = ?", [req.user.id, pid, req.params.id], (_err, row) => {
+            res.json({ position: row ? row.position : 0, profileId: pid });
+        });
+    }
 });
 
 router.put('/api/videos/:id/progress', requireAuth, (req, res) => {
     const position = parseFloat(req.body.position);
     if (isNaN(position) || position < 0) return res.status(400).json({ error: 'Invalid position' });
     const pid = req.activeProfile ? req.activeProfile.id : 0;
-    db.run("INSERT OR REPLACE INTO profile_video_progress (user_id, profile_id, video_id, position, updated_at) VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)", [req.user.id, pid, req.params.id, position], () => res.json({ message: 'saved', profileId: pid }));
+    const isPartyGuest = Boolean(req.body && req.body.isPartyGuest);
+    db.get("SELECT COALESCE(history_paused, 0) as history_paused FROM users WHERE id = ?", [req.user.id], async (uErr, uRow) => {
+        if (uRow && uRow.history_paused) {
+            return res.json({ message: 'paused', skipped: true, profileId: pid });
+        }
+        try {
+            const saved = await progressGuard.saveProgress({
+                req,
+                userId: req.user.id,
+                profileId: pid,
+                videoId: req.params.id,
+                position,
+                isPartyGuest
+            });
+            res.json({ message: 'saved', profileId: pid, ...saved });
+        } catch (e) {
+            db.run("INSERT OR REPLACE INTO profile_video_progress (user_id, profile_id, video_id, position, updated_at) VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)", [req.user.id, pid, req.params.id, position], () => res.json({ message: 'saved', profileId: pid }));
+        }
+    });
 });
 
 router.put('/api/videos/:id', requireAuth, (req, res) => {
@@ -10784,28 +12936,27 @@ router.put('/api/videos/:id', requireAuth, (req, res) => {
             return res.status(403).json({ error: '更新権限がありません' });
         }
 
-        const b = req.body;
-        // 部分更新 (Partial Update) 対応: 送信された項目のみ更新し、未指定の項目は既存データを維持する
-        const newTitle = (b.title !== undefined) ? String(b.title || '').trim() : video.title;
-        const newDesc = (b.description !== undefined) ? String(b.description || '') : video.description;
-        const newVis = (b.visibility !== undefined) ? b.visibility : video.visibility;
+        const b = req.body || {};
+        // 部分更新 (Partial Update) 対応: 送信された項目のみ更新し、HTML/CSSタグは安全除去する
+        const newTitle = (b.title !== undefined) ? stripHtmlAndCss(b.title, 300).trim() : video.title;
+        const newDesc = (b.description !== undefined) ? stripHtmlAndCss(b.description, 10000) : video.description;
+        const newVis = (b.visibility !== undefined && ['public', 'unlisted', 'private', 'specific', 'password'].includes(b.visibility)) ? b.visibility : video.visibility;
         const newAllowedUsers = (b.allowed_users !== undefined) ? normalizeAllowedUsersInput(b.allowed_users) : video.allowed_users;
         const newPassword = (b.password !== undefined) ? await hashVideoPassword(b.password) : video.password;
-        const newShowOnHome = (b.show_on_home !== undefined) 
-            ? ((b.show_on_home === '1' || b.show_on_home === 1 || b.show_on_home === true) ? 1 : 0) 
-            : video.show_on_home;
+        let newShowOnHome = (b.show_on_home !== undefined)
+            ? ((b.show_on_home === '1' || b.show_on_home === 1 || b.show_on_home === true) ? 1 : 0)
+            : (newVis === 'public' ? 1 : video.show_on_home);
+        if (newVis === 'private' || newVis === 'specific' || newVis === 'unlisted') newShowOnHome = 0;
         
         let newSchedAt = video.scheduled_at;
         if (b.scheduled_at !== undefined) {
-            newSchedAt = (b.scheduled_at && String(b.scheduled_at).trim() !== '') 
-                ? String(b.scheduled_at).replace('T', ' ').trim() 
-                : null;
+            newSchedAt = db.normalizeDateTimeValue(b.scheduled_at);
         }
 
-        const newCategory = (b.category !== undefined) ? b.category : video.category;
-        const newRating = (b.rating !== undefined) ? b.rating : video.rating;
+        const newCategory = (b.category !== undefined) ? (String(b.category || 'movie').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40) || 'movie') : video.category;
+        const newRating = (b.rating !== undefined && ['G', 'PG12', 'R15+', 'R18+'].includes(b.rating)) ? b.rating : video.rating;
         const newTags = (b.tags !== undefined) 
-            ? (Array.isArray(b.tags) ? b.tags.join(', ') : String(b.tags || '').trim()) 
+            ? stripHtmlAndCss(Array.isArray(b.tags) ? b.tags.join(', ') : String(b.tags || '').trim(), 500).trim()
             : video.tags;
 
         db.run(
@@ -10857,7 +13008,7 @@ router.post('/api/videos/:id/thumbnail-from-frame', requireAuth, (req, res) => {
             .outputOptions(['-vframes 1', '-vf scale=-2:1080', '-q:v 2'])
             .output(posterPath)
             .on('end', () => {
-                try { fs.copyFileSync(posterPath, rootThumb); } catch(e) {}
+                syncPosterThumbnailFiles(videoId, posterPath);
                 db.run("UPDATE videos SET thumbnail = ? WHERE id = ?", [filename, videoId], () => {
                     res.json({ message: 'フレームから高画質サムネイルを保存しました', filename, time: seekTime });
                 });
@@ -10919,38 +13070,57 @@ router.post('/api/videos/:id/trim', requireAuth, (req, res) => {
     });
 });
 
-// 動画の再生時間 (Duration) 自動更新 API
-router.put('/api/videos/:id/duration', (req, res) => {
-    const duration = parseFloat(req.body.duration);
-    if (!isNaN(duration) && duration > 0) {
+// 動画の再生時間 (Duration) 自動更新 API (投稿者・管理者のみ)
+router.put('/api/videos/:id/duration', requireAuth, (req, res) => {
+    const duration = parseFloat(req.body && req.body.duration);
+    if (isNaN(duration) || duration <= 0 || duration > 86400 * 7) {
+        return res.status(400).json({ error: 'Invalid duration' });
+    }
+    db.get("SELECT uploader_id FROM videos WHERE id = ?", [req.params.id], (err, v) => {
+        if (!v) return res.status(404).json({ error: '動画が見つかりません' });
+        if (Number(v.uploader_id) !== Number(req.user.id) && req.user.role !== 'admin') {
+            return res.status(403).json({ error: '権限がありません' });
+        }
         db.run("UPDATE videos SET duration = ? WHERE id = ? AND (duration IS NULL OR duration <= 0)", [duration, req.params.id], () => {
             res.json({ saved: true });
         });
-    } else {
-        res.status(400).json({ error: 'Invalid duration' });
-    }
+    });
 });
 
 router.get('/api/videos/:id/thumbnails', requireAuth, (req, res) => {
-    let thumbDir = safeJoin(__dirname, 'uploads', req.params.id, 'thumb', 'seek');
-    if (!fs.existsSync(thumbDir)) thumbDir = safeJoin(__dirname, 'uploads', req.params.id);
-    fs.readdir(thumbDir, (err, files) => {
-        if(err || !files) return res.json([]);
-        let thumbs = files.filter(f => f.startsWith('thumb_') && f.endsWith('.jpg'));
-        thumbs.sort((a, b) => (parseInt(a.replace(/[^\d]/g, '')) || 0) - (parseInt(b.replace(/[^\d]/g, '')) || 0));
-        if (thumbs.length > 10) {
-            const step = thumbs.length / 10;
-            const selected = [];
-            for (let i = 0; i < 10; i++) selected.push(thumbs[Math.floor(i * step)]);
-            thumbs = selected;
+    const vid = String(req.params.id || '');
+    if (!isSafeId(vid)) return res.status(400).json({ error: 'Invalid video id' });
+    db.get("SELECT uploader_id FROM videos WHERE id = ?", [vid], (vErr, video) => {
+        if (!video) return res.status(404).json({ error: '動画が見つかりません' });
+        if (video.uploader_id !== req.user.id && req.user.role !== 'admin') {
+            return res.status(403).json({ error: '権限がありません' });
         }
-        res.json(thumbs);
+        const uploadsRoot = path.join(__dirname, 'uploads');
+        let thumbDir = resolveInside(uploadsRoot, vid, 'thumb', 'seek');
+        if (!thumbDir || !fs.existsSync(thumbDir)) thumbDir = resolveInside(uploadsRoot, vid);
+        if (!thumbDir) return res.json([]);
+        fs.readdir(thumbDir, (err, files) => {
+            if (err || !files) return res.json([]);
+            let thumbs = files.filter(f => f.startsWith('thumb_') && f.endsWith('.jpg'));
+            thumbs.sort((a, b) => (parseInt(a.replace(/[^\d]/g, '')) || 0) - (parseInt(b.replace(/[^\d]/g, '')) || 0));
+            if (thumbs.length > 10) {
+                const step = thumbs.length / 10;
+                const selected = [];
+                for (let i = 0; i < 10; i++) selected.push(thumbs[Math.floor(i * step)]);
+                thumbs = selected;
+            }
+            res.json(thumbs);
+        });
     });
 });
 
 router.put('/api/videos/:id/thumbnail', requireAuth, (req, res) => {
-    const videoId = req.params.id;
-    const newFile = req.body.filename;
+    const videoId = String(req.params.id || '');
+    if (!isSafeId(videoId)) return res.status(400).json({ error: 'Invalid video id' });
+    const newFile = String((req.body && req.body.filename) || '').trim();
+    if (!isSafeFilename(newFile) || !ALLOWED_IMAGE_EXTS.has(path.extname(newFile).toLowerCase())) {
+        return res.status(400).json({ error: 'サムネイルファイル名が不正です' });
+    }
 
     db.get("SELECT * FROM videos WHERE id = ?", [videoId], (err, video) => {
         if (!video) return res.status(404).json({ error: '動画が見つかりません' });
@@ -10992,12 +13162,15 @@ router.put('/api/videos/:id/thumbnail', requireAuth, (req, res) => {
                     .outputOptions(['-vframes 1', '-vf scale=-2:1080', '-q:v 2'])
                     .output(hqPath)
                     .on('end', () => {
+                        syncPosterThumbnailFiles(videoId, hqPath);
                         db.run("UPDATE videos SET thumbnail = ? WHERE id = ?", [hqFilename, videoId], () => {
                             res.json({ message: '最高画質サムネイルを生成・保存しました', filename: hqFilename });
                         });
                     })
                     .on('error', (err) => {
                         console.warn('[HQ Thumb Generation Failed, fallback to thumb_N]:', err.message);
+                        const fbSrc = [safeJoin(videoDir, 'thumb', 'seek', newFile), safeJoin(videoDir, 'thumb', 'poster', newFile), safeJoin(videoDir, newFile)].find(p => p && fs.existsSync(p));
+                        if (fbSrc) syncPosterThumbnailFiles(videoId, fbSrc);
                         db.run("UPDATE videos SET thumbnail = ? WHERE id = ?", [newFile, videoId], () => {
                             res.json({ message: 'サムネイルを更新しました', filename: newFile });
                         });
@@ -11008,26 +13181,223 @@ router.put('/api/videos/:id/thumbnail', requireAuth, (req, res) => {
         }
 
         // 通常の更新
+        const videoDir2 = safeJoin(__dirname, 'uploads', videoId);
+        const selSrc = [
+            safeJoin(videoDir2, 'thumb', 'poster', newFile),
+            safeJoin(videoDir2, 'thumb', 'seek', newFile),
+            safeJoin(videoDir2, newFile)
+        ].find(p => p && fs.existsSync(p));
+        if (selSrc) syncPosterThumbnailFiles(videoId, selSrc);
         db.run("UPDATE videos SET thumbnail = ? WHERE id = ?", [newFile, videoId], () => {
             res.json({ message: '更新しました', filename: newFile });
         });
     });
 });
 
+function syncPosterThumbnailFiles(vid, sourceFilePath, opts = {}) {
+    try {
+        if (!vid || !sourceFilePath || !fs.existsSync(sourceFilePath)) return;
+        const uploadsRoot = path.join(__dirname, 'uploads');
+        const videoDir = resolveInside(uploadsRoot, vid);
+        const posterDir = resolveInside(uploadsRoot, vid, 'thumb', 'poster');
+        if (!videoDir || !posterDir) return;
+        fs.mkdirSync(posterDir, { recursive: true });
+        const posterMain = path.join(posterDir, 'thumbnail.jpg');
+        const rootMain = path.join(videoDir, 'thumbnail.jpg');
+        const origBackup = path.join(posterDir, 'original_thumbnail.jpg');
+        const smPath = path.join(posterDir, 'thumb_sm.webp');
+
+        // カスタム変更で上書きする前に、元のサムネイルを original_thumbnail.jpg として初回のみ退避保存
+        if (!opts.skipOriginalBackup && !fs.existsSync(origBackup)) {
+            const existingOrig = [posterMain, rootMain].find(p =>
+                p && fs.existsSync(p) && fs.statSync(p).size > 500 && path.resolve(p) !== path.resolve(sourceFilePath)
+            );
+            if (existingOrig) {
+                try { fs.copyFileSync(existingOrig, origBackup); } catch (e) {}
+            }
+        }
+
+        if (path.resolve(sourceFilePath) !== path.resolve(posterMain)) {
+            try { fs.copyFileSync(sourceFilePath, posterMain); } catch (e) {}
+        }
+        if (path.resolve(sourceFilePath) !== path.resolve(rootMain)) {
+            try { fs.copyFileSync(sourceFilePath, rootMain); } catch (e) {}
+        }
+        // 古いカード用 WebP キャッシュを削除し、新しいカスタムサムネイルから即時再生成する
+        unlinkQuietly(smPath);
+        try {
+            ffmpeg(posterMain)
+                .outputOptions(['-vf', 'scale=480:-2', '-c:v', 'libwebp', '-quality', '78'])
+                .output(smPath)
+                .on('error', () => {})
+                .run();
+        } catch (e) {}
+    } catch (e) {}
+}
+
+function extractYouTubeIdForVideo(vid) {
+    try {
+        const logCandidates = [
+            safeJoin(__dirname, 'logs', `yt_${vid}.log`),
+            `/mnt/data/www/html/video/logs/yt_${vid}.log`
+        ];
+        for (const lp of logCandidates) {
+            if (!lp || !fs.existsSync(lp)) continue;
+            const head = fs.readFileSync(lp, 'utf8').slice(0, 8192);
+            const m = head.match(/(?:youtube\.com\/(?:watch\?[^\s]*v=|shorts\/|embed\/)|youtu\.be\/)([A-Za-z0-9_-]{11})/i);
+            if (m && m[1]) return m[1];
+        }
+    } catch (e) {}
+    return null;
+}
+
+async function fetchYouTubeThumbnailBuffer(ytId) {
+    if (!ytId) return null;
+    const urls = [
+        `https://i.ytimg.com/vi/${ytId}/maxresdefault.jpg`,
+        `https://i.ytimg.com/vi/${ytId}/sddefault.jpg`,
+        `https://i.ytimg.com/vi/${ytId}/hqdefault.jpg`
+    ];
+    for (const u of urls) {
+        try {
+            const resp = await fetch(u, { signal: AbortSignal.timeout(8000) });
+            if (!resp.ok) continue;
+            const ab = await resp.arrayBuffer();
+            const buf = Buffer.from(ab);
+            // JPEG マジックバイト確認 & 120x90 のダミープレースホルダ(>3KB)を除外
+            if (buf.length > 3500 && buf[0] === 0xFF && buf[1] === 0xD8 && buf[2] === 0xFF) {
+                return buf;
+            }
+        } catch (e) {}
+    }
+    return null;
+}
+
+router.post('/api/videos/:id/thumbnail-reset', requireAuth, async (req, res) => {
+    const vid = String(req.params.id || '');
+    if (!isSafeId(vid)) return res.status(400).json({ error: 'Invalid video id' });
+
+    const video = await new Promise(r => db.get("SELECT id, uploader_id, duration FROM videos WHERE id = ?", [vid], (e, row) => r(row)));
+    if (!video) return res.status(404).json({ error: '動画が見つかりません' });
+    if (video.uploader_id !== req.user.id && req.user.role !== 'admin') {
+        return res.status(403).json({ error: 'サムネイルの変更権限がありません' });
+    }
+
+    const uploadsRoot = path.join(__dirname, 'uploads');
+    const posterDir = resolveInside(uploadsRoot, vid, 'thumb', 'poster');
+    const videoDir = resolveInside(uploadsRoot, vid);
+    if (!posterDir || !videoDir) return res.status(400).json({ error: 'ディレクトリが不正です' });
+    fs.mkdirSync(posterDir, { recursive: true });
+
+    const origBackup = path.join(posterDir, 'original_thumbnail.jpg');
+    let restoredSource = '';
+
+    // 1. 退避済みの original_thumbnail.jpg があれば最優先で使用
+    if (fs.existsSync(origBackup) && fs.statSync(origBackup).size > 500) {
+        restoredSource = 'backup';
+    }
+
+    // 2. YouTube 由来動画なら YouTube オリジナル高画質サムネイルを再取得して復元
+    if (!restoredSource) {
+        const ytId = extractYouTubeIdForVideo(vid);
+        if (ytId) {
+            const buf = await fetchYouTubeThumbnailBuffer(ytId);
+            if (buf) {
+                fs.writeFileSync(origBackup, buf);
+                restoredSource = 'youtube';
+            }
+        }
+    }
+
+    // 3. ローカル動画等の場合は元動画/HLSからデフォルトフレームを高画質再抽出
+    if (!restoredSource) {
+        const candidateSources = [
+            safeJoin(videoDir, 'original.mp4'),
+            safeJoin(videoDir, 'source.mp4'),
+            safeJoin(__dirname, 'uploads', 'temp', `${vid}.mp4`),
+            safeJoin(videoDir, 'video', '1080p', '1080p.m3u8'),
+            safeJoin(videoDir, 'video', '720p', '720p.m3u8'),
+            safeJoin(videoDir, 'video', '480p', '480p.m3u8'),
+            safeJoin(videoDir, 'playlist.m3u8')
+        ];
+        const mediaSrc = candidateSources.find(c => c && fs.existsSync(c));
+        if (mediaSrc) {
+            const dur = Number(video.duration) || 0;
+            const seekSec = dur > 10 ? Math.min(10, Math.round(dur * 0.1)) : 1;
+            const okFrame = await new Promise((resolve) => {
+                ffmpeg(mediaSrc)
+                    .inputOptions([`-ss ${seekSec}`])
+                    .outputOptions(['-vframes 1', '-vf scale=-2:1080', '-q:v 2'])
+                    .output(origBackup)
+                    .on('end', () => resolve(fs.existsSync(origBackup) && fs.statSync(origBackup).size > 500))
+                    .on('error', () => resolve(false))
+                    .run();
+            });
+            if (okFrame) restoredSource = 'video_frame';
+        }
+    }
+
+    if (!restoredSource || !fs.existsSync(origBackup)) {
+        return res.status(404).json({ error: '元のサムネイル画像が見つかりませんでした' });
+    }
+
+    // キャッシュ即時反映のため一意ファイル名でも保存し、thumbnail.jpg & thumb_sm.webp も同期
+    const filename = `orig_${Date.now()}.jpg`;
+    const destPath = path.join(posterDir, filename);
+    fs.copyFileSync(origBackup, destPath);
+    syncPosterThumbnailFiles(vid, destPath, { skipOriginalBackup: true });
+
+    db.run("UPDATE videos SET thumbnail = ? WHERE id = ?", [filename, vid], () => {
+        res.json({
+            ok: true,
+            filename,
+            source: restoredSource,
+            message: restoredSource === 'youtube'
+                ? '元のYouTubeサムネイルに復元しました'
+                : (restoredSource === 'video_frame' ? '動画のデフォルトフレームに復元しました' : '元のサムネイルに戻しました')
+        });
+    });
+});
+
 const thumbUpload = multer({ dest: 'uploads/temp/', limits: { fileSize: 15 * 1024 * 1024 }, fileFilter: safeImageFileFilter });
 router.post('/api/videos/:id/custom-thumbnail', requireAuth, thumbUpload.single('thumbnail'), (req, res) => {
-    db.get("SELECT uploader_id FROM videos WHERE id = ?", [req.params.id], (err, video) => {
-        if (!video) return res.status(404).json({ error: '動画が見つかりません' });
+    const vid = String(req.params.id || '');
+    if (!isSafeId(vid)) {
+        unlinkQuietly(req.file && req.file.path);
+        return res.status(400).json({ error: 'Invalid video id' });
+    }
+    db.get("SELECT uploader_id FROM videos WHERE id = ?", [vid], (err, video) => {
+        if (!video) {
+            unlinkQuietly(req.file && req.file.path);
+            return res.status(404).json({ error: '動画が見つかりません' });
+        }
         if (video.uploader_id !== req.user.id && req.user.role !== 'admin') {
+            unlinkQuietly(req.file && req.file.path);
             return res.status(403).json({ error: 'サムネイルの変更権限がありません' });
         }
         if (!req.file) return res.status(400).json({ error: '画像ファイルが必要です' });
+        if (!hasValidImageMagicBytes(req.file.path)) {
+            unlinkQuietly(req.file.path);
+            return res.status(400).json({ error: '有効な画像ファイルではありません (JPG/PNG/WebP/GIFのみ対応)' });
+        }
 
         const filename = `custom_${Date.now()}.jpg`;
-        let targetDir = safeJoin(__dirname, 'uploads', req.params.id, 'thumb', 'poster');
-        if (!fs.existsSync(targetDir)) targetDir = safeJoin(__dirname, 'uploads', req.params.id);
-        fs.renameSync(req.file.path, safeJoin(targetDir, filename));
-        db.run("UPDATE videos SET thumbnail = ? WHERE id = ?", [filename, req.params.id], () => res.json({ message: '最高画質カスタムサムネイルを保存しました', filename }));
+        const uploadsRoot = path.join(__dirname, 'uploads');
+        const targetDir = resolveInside(uploadsRoot, vid, 'thumb', 'poster');
+        if (!targetDir) {
+            unlinkQuietly(req.file.path);
+            return res.status(400).json({ error: '保存先ディレクトリが不正です' });
+        }
+        fs.mkdirSync(targetDir, { recursive: true });
+        const destPath = path.join(targetDir, filename);
+        try {
+            fs.renameSync(req.file.path, destPath);
+        } catch (moveErr) {
+            fs.copyFileSync(req.file.path, destPath);
+            unlinkQuietly(req.file.path);
+        }
+        syncPosterThumbnailFiles(vid, destPath);
+        db.run("UPDATE videos SET thumbnail = ? WHERE id = ?", [filename, vid], () => res.json({ message: '最高画質カスタムサムネイルを保存しました', filename }));
     });
 });
 
@@ -11047,6 +13417,7 @@ router.delete('/api/videos/:id', requireAuth, (req, res) => {
             db.run("DELETE FROM video_progress WHERE video_id = ?", [vid]);
             db.run("DELETE FROM profile_watchlist WHERE video_id = ?", [vid]);
             db.run("DELETE FROM profile_video_progress WHERE video_id = ?", [vid]);
+            db.run("DELETE FROM device_video_progress WHERE video_id = ?", [vid]);
             db.run("DELETE FROM comments WHERE video_id = ?", [vid]);
             db.run("DELETE FROM video_likes WHERE video_id = ?", [vid]);
             db.run("DELETE FROM daily_views WHERE video_id = ?", [vid]);
@@ -11089,16 +13460,19 @@ function getSubtitleLabelFromFile(filename) {
     return path.basename(filename, '.vtt');
 }
 
-router.get('/api/videos/:id/subtitles', (req, res) => {
-    const subDir = safeJoin(__dirname, 'uploads', req.params.id, 'subtitles');
-    if (!fs.existsSync(subDir)) return res.json([]);
+router.get('/api/videos/:id/subtitles', async (req, res) => {
+    const vid = String(req.params.id || '');
+    const access = await checkVideoReadAccess(req, vid);
+    if (!access.ok) return res.status(access.status || 403).json([]);
+    const subDir = resolveInside(path.join(__dirname, 'uploads'), vid, 'subtitles');
+    if (!subDir || !fs.existsSync(subDir)) return res.json([]);
     try {
         const files = fs.readdirSync(subDir).filter(f => f.endsWith('.vtt')).sort();
         res.json(files.map(f => ({
             filename: f,
             lang: path.basename(f, '.vtt').split('.')[0] || 'ja',
             label: getSubtitleLabelFromFile(f),
-            url: `/video/stream/${encodeURIComponent(req.params.id)}/subtitles/${encodeURIComponent(f)}`
+            url: `/video/stream/${encodeURIComponent(vid)}/subtitles/${encodeURIComponent(f)}`
         })));
     } catch (e) {
         res.json([]);
@@ -11139,36 +13513,164 @@ router.delete('/api/videos/:id/subtitles/:filename', requireAuth, (req, res) => 
 });
 
 // ==========================================
-// コメント API (投稿者・管理者・本人による編集・削除対応)
+// コメント API (返信スレッド・高評価・投稿者ハート・ピン留め・ソート対応)
 // ==========================================
-router.get('/api/videos/:id/comments', (req, res) => {
+router.get('/api/videos/:id/comments', async (req, res) => {
+    const access = await checkVideoReadAccess(req, String(req.params.id || ''));
+    if (!access.ok) return res.status(access.status || 403).json([]);
+    const sort = String(req.query.sort || 'top').toLowerCase() === 'new' ? 'new' : 'top';
+    const uid = req.user ? Number(req.user.id) : 0;
+    const orderSql = sort === 'new'
+        ? 'COALESCE(c.is_pinned, 0) DESC, c.id DESC'
+        : 'COALESCE(c.is_pinned, 0) DESC, COALESCE(c.likes_count, 0) DESC, COALESCE(c.is_hearted, 0) DESC, c.id DESC';
     const query = `
-        SELECT c.*, u.icon as user_icon, u.role as user_role, u.display_name as user_display_name
-        FROM comments c 
-        LEFT JOIN users u ON c.user_id = u.id 
-        WHERE c.video_id = ? 
-        ORDER BY c.id DESC
+        SELECT c.*, COALESCE(c.parent_id, 0) as parent_id,
+               COALESCE(c.is_pinned, 0) as is_pinned,
+               COALESCE(c.is_hearted, 0) as is_hearted,
+               COALESCE(c.likes_count, 0) as likes_count,
+               u.icon as user_icon, u.role as user_role, u.display_name as user_display_name,
+               CASE WHEN cl.user_id IS NOT NULL THEN 1 ELSE 0 END as my_liked
+        FROM comments c
+        LEFT JOIN users u ON c.user_id = u.id
+        LEFT JOIN comment_likes cl ON cl.comment_id = c.id AND cl.user_id = ?
+        WHERE c.video_id = ?
+        ORDER BY ${orderSql}
     `;
-    db.all(query, [req.params.id], (err, rows) => res.json(rows || []));
+    db.all(query, [uid, req.params.id], (err, rows) => {
+        if (!err) return res.json(rows || []);
+        console.warn('[Comments GET fallback]:', err.message);
+        const fallbackSql = `
+            SELECT c.*, 0 as parent_id, 0 as is_pinned, 0 as is_hearted, 0 as likes_count, 0 as my_liked,
+                   u.icon as user_icon, u.role as user_role, u.display_name as user_display_name
+            FROM comments c
+            LEFT JOIN users u ON c.user_id = u.id
+            WHERE c.video_id = ?
+            ORDER BY c.id DESC
+        `;
+        db.all(fallbackSql, [req.params.id], (err2, rows2) => res.json(rows2 || []));
+    });
 });
 
-router.post('/api/videos/:id/comments', requireAuth, (req, res) => {
-    const content = (req.body.content || '').trim();
+router.post('/api/videos/:id/comments', requireAuth, async (req, res) => {
+    const access = await checkVideoReadAccess(req, String(req.params.id || ''));
+    if (!access.ok) return res.status(access.status || 403).json({ error: access.error || 'コメント権限がありません' });
+    const content = stripHtmlAndCss((req.body && req.body.content) || '', 2000).trim();
     if (!content) return res.status(400).json({ error: 'コメントを入力してください' });
-    const displayName = req.user.display_name || req.user.username;
+    if (pluginManager) {
+        const mod = await pluginManager.moderateCommentIfEnabled(content);
+        if (mod && mod.blocked) {
+            return res.status(400).json({ error: mod.reason || '不適切な表現が検出されたため投稿できませんでした' });
+        }
+    }
+    const requestedParentId = Math.max(0, parseInt((req.body && req.body.parent_id) || '0', 10) || 0);
+    const replyToCommentId = Math.max(0, parseInt((req.body && req.body.reply_to_id) || '0', 10) || requestedParentId);
+    const displayName = stripHtmlAndCss(req.user.display_name || req.user.username, 64).trim();
+
+    // 返信への返信に対応: 返信先が既に子コメントの場合はルートスレッドIDへ自動統合しつつ、返信先ユーザーへ確実に通知
+    let parentId = requestedParentId;
+    let notifyTargetUserId = 0;
+    if (requestedParentId > 0) {
+        const pRow = await new Promise((resolve) => {
+            db.get('SELECT id, user_id, parent_id, username FROM comments WHERE id = ? AND video_id = ?', [requestedParentId, req.params.id], (_e, r) => resolve(r || null));
+        });
+        if (pRow) {
+            if (pRow.user_id) notifyTargetUserId = Number(pRow.user_id);
+            if (pRow.parent_id && Number(pRow.parent_id) > 0) {
+                parentId = Number(pRow.parent_id);
+            }
+        }
+    }
+    if (replyToCommentId > 0 && replyToCommentId !== requestedParentId) {
+        const tRow = await new Promise((resolve) => {
+            db.get('SELECT user_id FROM comments WHERE id = ? AND video_id = ?', [replyToCommentId, req.params.id], (_e, r) => resolve(r || null));
+        });
+        if (tRow && tRow.user_id) notifyTargetUserId = Number(tRow.user_id);
+    }
+
+    const onInserted = (newId) => {
+        if (notifyTargetUserId > 0 && notifyTargetUserId !== Number(req.user.id)) {
+            db.run(
+                'INSERT INTO user_notifications (user_id, actor_id, type, video_id, title, body, url) VALUES (?, ?, ?, ?, ?, ?, ?)',
+                [notifyTargetUserId, req.user.id, 'reply', req.params.id, `${displayName} さんがあなたのコメントに返信しました`, content.slice(0, 140), `/video/watch.html?id=${encodeURIComponent(req.params.id)}`],
+                () => {}
+            );
+        }
+        res.json({ id: newId, parent_id: parentId, message: '投稿しました' });
+    };
     db.run(
-        "INSERT INTO comments (video_id, user_id, username, content) VALUES (?, ?, ?, ?)", 
-        [req.params.id, req.user.id, displayName, content], 
+        "INSERT INTO comments (video_id, user_id, username, content, parent_id) VALUES (?, ?, ?, ?, ?)",
+        [req.params.id, req.user.id, displayName, content, parentId],
         function(err) {
-            if (err) return res.status(500).json({ error: '保存に失敗しました' });
-            res.json({ id: this.lastID, message: '投稿しました' });
+            if (!err) return onInserted(this.lastID);
+            console.warn('[Comments POST retry without parent_id]:', err.message);
+            db.run(
+                "INSERT INTO comments (video_id, user_id, username, content) VALUES (?, ?, ?, ?)",
+                [req.params.id, req.user.id, displayName, content],
+                function(err2) {
+                    if (err2) {
+                        console.error('[Comments POST error]:', err2.message);
+                        return res.status(500).json({ error: '保存に失敗しました' });
+                    }
+                    onInserted(this.lastID);
+                }
+            );
         }
     );
 });
 
+router.post('/api/comments/:id/like', requireAuth, (req, res) => {
+    const cid = parseInt(req.params.id, 10) || 0;
+    if (!cid) return res.status(400).json({ error: '無効なコメントIDです' });
+    db.get('SELECT * FROM comment_likes WHERE comment_id = ? AND user_id = ?', [cid, req.user.id], (err, row) => {
+        if (row) {
+            db.run('DELETE FROM comment_likes WHERE comment_id = ? AND user_id = ?', [cid, req.user.id], () => {
+                db.run('UPDATE comments SET likes_count = CASE WHEN COALESCE(likes_count, 0) > 0 THEN likes_count - 1 ELSE 0 END WHERE id = ?', [cid], () => {
+                    res.json({ liked: false });
+                });
+            });
+        } else {
+            db.run('INSERT INTO comment_likes (comment_id, user_id) VALUES (?, ?)', [cid, req.user.id], () => {
+                db.run('UPDATE comments SET likes_count = COALESCE(likes_count, 0) + 1 WHERE id = ?', [cid], () => {
+                    res.json({ liked: true });
+                });
+            });
+        }
+    });
+});
+
+router.post('/api/comments/:id/heart', requireAuth, (req, res) => {
+    const cid = parseInt(req.params.id, 10) || 0;
+    db.get('SELECT c.*, v.uploader_id as video_uploader_id FROM comments c LEFT JOIN videos v ON c.video_id = v.id WHERE c.id = ?', [cid], (err, c) => {
+        if (!c) return res.status(404).json({ error: 'コメントが見つかりません' });
+        if (Number(c.video_uploader_id) !== Number(req.user.id) && req.user.role !== 'admin') {
+            return res.status(403).json({ error: '投稿者のみハートを付けられます' });
+        }
+        const next = c.is_hearted ? 0 : 1;
+        db.run('UPDATE comments SET is_hearted = ? WHERE id = ?', [next, cid], () => res.json({ is_hearted: Boolean(next) }));
+    });
+});
+
+router.post('/api/comments/:id/pin', requireAuth, (req, res) => {
+    const cid = parseInt(req.params.id, 10) || 0;
+    db.get('SELECT c.*, v.uploader_id as video_uploader_id FROM comments c LEFT JOIN videos v ON c.video_id = v.id WHERE c.id = ?', [cid], (err, c) => {
+        if (!c) return res.status(404).json({ error: 'コメントが見つかりません' });
+        if (Number(c.video_uploader_id) !== Number(req.user.id) && req.user.role !== 'admin') {
+            return res.status(403).json({ error: '投稿者のみピン留めできます' });
+        }
+        const next = c.is_pinned ? 0 : 1;
+        db.run('UPDATE comments SET is_pinned = 0 WHERE video_id = ?', [c.video_id], () => {
+            if (next) {
+                db.run('UPDATE comments SET is_pinned = 1 WHERE id = ?', [cid], () => res.json({ is_pinned: true }));
+            } else {
+                res.json({ is_pinned: false });
+            }
+        });
+    });
+});
+
 // コメント編集 (管理者 OR 動画投稿者 OR コメント投稿者本人)
 router.put('/api/comments/:id', requireAuth, (req, res) => {
-    const newContent = (req.body.content || '').trim();
+    const newContent = stripHtmlAndCss((req.body && req.body.content) || '', 2000).trim();
     if (!newContent) return res.status(400).json({ error: 'コメントを入力してください' });
 
     db.get(
@@ -11177,8 +13679,8 @@ router.put('/api/comments/:id', requireAuth, (req, res) => {
         (err, comment) => {
             if (!comment) return res.status(404).json({ error: 'コメントが見つかりません' });
             const isAdmin = req.user.role === 'admin';
-            const isVideoOwner = comment.video_uploader_id === req.user.id;
-            const isCommentAuthor = (comment.user_id === req.user.id) || (comment.username === req.user.username);
+            const isVideoOwner = Number(comment.video_uploader_id) === Number(req.user.id);
+            const isCommentAuthor = comment.user_id !== null && Number(comment.user_id) === Number(req.user.id);
 
             if (!isAdmin && !isVideoOwner && !isCommentAuthor) {
                 return res.status(403).json({ error: '編集権限がありません' });
@@ -11199,14 +13701,14 @@ router.delete('/api/comments/:id', requireAuth, (req, res) => {
         (err, comment) => {
             if (!comment) return res.status(404).json({ error: 'コメントが見つかりません' });
             const isAdmin = req.user.role === 'admin';
-            const isVideoOwner = comment.video_uploader_id === req.user.id;
-            const isCommentAuthor = (comment.user_id === req.user.id) || (comment.username === req.user.username);
+            const isVideoOwner = Number(comment.video_uploader_id) === Number(req.user.id);
+            const isCommentAuthor = comment.user_id !== null && Number(comment.user_id) === Number(req.user.id);
 
             if (!isAdmin && !isVideoOwner && !isCommentAuthor) {
                 return res.status(403).json({ error: '削除権限がありません' });
             }
 
-            db.run("DELETE FROM comments WHERE id = ?", [req.params.id], () => {
+            db.run("DELETE FROM comments WHERE id = ? OR parent_id = ?", [req.params.id, req.params.id], () => {
                 res.json({ message: 'コメントを削除しました' });
             });
         }
@@ -11288,9 +13790,11 @@ router.post('/api/playlists', requireAuth, (req, res) => {
     const { title, visibility, description } = req.body;
     const id = 'pl_' + Date.now();
     const vis = (visibility === 'private') ? 'private' : 'public';
+    const cleanTitle = stripHtmlAndCss(title || '無題のプレイリスト', 200).trim() || '無題のプレイリスト';
+    const cleanDesc = stripHtmlAndCss(description || '', 5000).trim();
     db.run(
         "INSERT INTO playlists (id, title, visibility, user_id, description) VALUES (?, ?, ?, ?, ?)",
-        [id, (title || '無題のプレイリスト').trim(), vis, req.user.id, String(description || '').trim()],
+        [id, cleanTitle, vis, req.user.id, cleanDesc],
         err => {
             if (err) return res.status(500).json({ error: err.message });
             db.run("INSERT OR IGNORE INTO playlist_seasons (playlist_id, season_number, title) VALUES (?, 1, 'シーズン1')", [id]);
@@ -11305,10 +13809,16 @@ router.put('/api/playlists/:id', requireAuth, (req, res) => {
         if (pl.user_id !== req.user.id && req.user.role !== 'admin') {
             return res.status(403).json({ error: '編集権限がありません' });
         }
-        const title = (req.body.title !== undefined) ? String(req.body.title).trim() : pl.title;
-        const visibility = (req.body.visibility !== undefined) ? req.body.visibility : pl.visibility;
-        const description = (req.body.description !== undefined) ? String(req.body.description).trim() : (pl.description || '');
-        const thumbnail = (req.body.thumbnail !== undefined) ? req.body.thumbnail : pl.thumbnail;
+        const title = (req.body.title !== undefined) ? stripHtmlAndCss(req.body.title, 200).trim() : pl.title;
+        const visibility = (req.body.visibility !== undefined && ['public', 'unlisted', 'private'].includes(req.body.visibility)) ? req.body.visibility : pl.visibility;
+        const description = (req.body.description !== undefined) ? stripHtmlAndCss(req.body.description, 5000).trim() : (pl.description || '');
+        let thumbnail = pl.thumbnail;
+        if (req.body.thumbnail !== undefined) {
+            const rawT = String(req.body.thumbnail || '').trim();
+            if (!rawT) thumbnail = null;
+            else if (isSafeFilename(rawT) && ALLOWED_IMAGE_EXTS.has(path.extname(rawT).toLowerCase())) thumbnail = rawT;
+            else if (/^\/video\/(uploads|stream)\/[a-zA-Z0-9._\/-]+$/.test(rawT) && !rawT.includes('..')) thumbnail = rawT;
+        }
         db.run(
             "UPDATE playlists SET title = ?, visibility = ?, description = ?, thumbnail = ? WHERE id = ?",
             [title, visibility, description, thumbnail, req.params.id],
@@ -11331,6 +13841,7 @@ router.get('/api/playlists/:id', (req, res) => {
         db.all(`
             SELECT pv.video_id, pv.position, pv.added_at, COALESCE(pv.season_number, 1) as season_number,
                    v.title, v.thumbnail, v.duration, v.description, v.views, v.created_at,
+                   v.visibility, v.allowed_users, v.uploader_id, v.scheduled_at, v.status, v.rating,
                    u.display_name as uploader_name, u.icon as uploader_icon,
                    COALESCE(vp.position, 0) as watch_position, vp.updated_at as watched_at
             FROM playlist_videos pv 
@@ -11340,7 +13851,18 @@ router.get('/api/playlists/:id', (req, res) => {
             WHERE pv.playlist_id = ? 
             ORDER BY COALESCE(pv.season_number, 1) ASC, pv.position ASC, pv.added_at ASC
         `, [uidForProgress, pidForProgress, req.params.id], (err2, videos) => {
-            const vidList = videos || [];
+            const isAdmin = Boolean(req.user && req.user.role === 'admin');
+            const nowMs = Date.now();
+            const effMaxRating = getEffectiveMaxRating(req, 'all');
+            const vidList = (videos || []).filter(v => {
+                const isOwner = Boolean(req.user && Number(v.uploader_id) === Number(req.user.id));
+                if (isAdmin || isOwner) return true;
+                if (v.visibility === 'private') return false;
+                if (v.visibility === 'specific' && !canUserAccessVideo(v, req.user, '')) return false;
+                if (v.scheduled_at && new Date(String(v.scheduled_at).trim().replace(' ', 'T')).getTime() > nowMs) return false;
+                if (effMaxRating !== 'all' && !isAllowedByMaxRating(v.rating, effMaxRating)) return false;
+                return true;
+            });
             db.all("SELECT * FROM playlist_seasons WHERE playlist_id = ? ORDER BY season_number ASC", [req.params.id], (sErr, seasonRows) => {
                 const seasonMap = new Map();
                 (seasonRows || []).forEach(sr => {
@@ -11495,9 +14017,14 @@ router.put('/api/playlists/:id/seasons/:seasonNumber', requireAuth, (req, res) =
         if (pl.user_id !== req.user.id && req.user.role !== 'admin') {
             return res.status(403).json({ error: '編集権限がありません' });
         }
-        const title = String(req.body.title || `シーズン${sNum}`).trim();
-        const thumbnail = req.body.thumbnail !== undefined ? (req.body.thumbnail ? String(req.body.thumbnail).trim() : null) : null;
-        const description = req.body.description !== undefined ? String(req.body.description).trim() : '';
+        const title = String(req.body.title || `シーズン${sNum}`).trim().slice(0, 200);
+        let thumbnail = null;
+        if (req.body.thumbnail !== undefined && req.body.thumbnail) {
+            const rawT = String(req.body.thumbnail).trim();
+            if (isSafeFilename(rawT) && ALLOWED_IMAGE_EXTS.has(path.extname(rawT).toLowerCase())) thumbnail = rawT;
+            else if (/^\/video\/(uploads|stream)\/[a-zA-Z0-9._\/-]+$/.test(rawT) && !rawT.includes('..')) thumbnail = rawT;
+        }
+        const description = req.body.description !== undefined ? String(req.body.description).trim().slice(0, 3000) : '';
         db.run(
             "INSERT OR REPLACE INTO playlist_seasons (playlist_id, season_number, title, thumbnail, description) VALUES (?, ?, ?, ?, ?)",
             [req.params.id, sNum, title, thumbnail, description],
@@ -11541,13 +14068,52 @@ router.delete('/api/playlists/:id', requireAuth, (req, res) => {
     });
 });
 
-// プレイリスト・シーズン専用画像配信
-router.get('/uploads/playlists/:plId/:file', (req, res) => {
+// プレイリスト・シーズン専用画像配信 (未作成時は第1話サムネ→デフォルト画像へフォールバックし404を防止)
+router.get('/uploads/playlists/:plId/:file', async (req, res) => {
     const plId = String(req.params.plId || '');
-    const file = path.basename(String(req.params.file || ''));
-    if (!plId || plId.includes('..') || !file) return res.status(400).send('Bad request');
-    const fp = safeJoin(__dirname, 'uploads', 'playlists', plId, file);
-    if (fs.existsSync(fp)) return res.sendFile(fp);
+    const file = String(req.params.file || '');
+    if (!isSafeId(plId) || !isSafeFilename(file) || !ALLOWED_IMAGE_EXTS.has(path.extname(file).toLowerCase())) {
+        return res.status(400).send('Bad request');
+    }
+    const fp = resolveInside(path.join(__dirname, 'uploads', 'playlists'), plId, file);
+    if (fp && fs.existsSync(fp) && fs.statSync(fp).isFile()) {
+        res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+        res.setHeader('Cache-Control', 'public, max-age=86400');
+        return res.sendFile(fp, { dotfiles: 'deny' });
+    }
+    try {
+        const firstEp = await new Promise(r => db.get(`
+            SELECT pv.video_id, v.thumbnail
+            FROM playlist_videos pv
+            JOIN videos v ON v.id = pv.video_id
+            WHERE pv.playlist_id = ?
+            ORDER BY COALESCE(pv.season_number, 1) ASC, pv.position ASC
+            LIMIT 1
+        `, [plId], (e, row) => r(row || null)));
+        if (firstEp && firstEp.video_id && isSafeId(firstEp.video_id)) {
+            const uploadsRoot = path.join(__dirname, 'uploads');
+            const thumbName = firstEp.thumbnail ? path.basename(String(firstEp.thumbnail)) : 'thumbnail.jpg';
+            const cands = [
+                resolveInside(uploadsRoot, firstEp.video_id, 'thumb', 'poster', thumbName),
+                resolveInside(uploadsRoot, firstEp.video_id, 'thumb', 'poster', 'thumb_sm.webp'),
+                resolveInside(uploadsRoot, firstEp.video_id, 'thumb', 'poster', 'thumbnail.jpg'),
+                resolveInside(uploadsRoot, firstEp.video_id, 'thumbnail.jpg')
+            ];
+            const found = cands.find(p => p && fs.existsSync(p) && fs.statSync(p).isFile() && fs.statSync(p).size > 200);
+            if (found) {
+                res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+                res.setHeader('Cache-Control', 'public, max-age=3600');
+                return res.sendFile(found, { dotfiles: 'deny' });
+            }
+        }
+    } catch (e) {}
+    const defThumb = safeJoin(__dirname, 'public', 'default_thumb.jpg');
+    if (fs.existsSync(defThumb)) {
+        res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+        res.setHeader('Cache-Control', 'public, max-age=3600');
+        res.type('image/jpeg');
+        return res.sendFile(defThumb);
+    }
     res.status(404).send('Not found');
 });
 
@@ -11640,16 +14206,19 @@ router.post('/api/admin/videos/repair-abema-thumbnails', requireAdmin, async (re
     }
 });
 
-// 特定の動画が属するプレイリストを取得する便利API
+// 特定の動画が属するプレイリストを取得する便利API (非公開プレイリストは本人/管理者以外から隠蔽)
 router.get('/api/videos/:id/playlists', (req, res) => {
+    const isAdmin = Boolean(req.user && req.user.role === 'admin');
+    const uid = req.user ? Number(req.user.id) : -1;
     const query = `
         SELECT p.id, p.title, COALESCE(pv.season_number, 1) as season_number
         FROM playlists p 
         JOIN playlist_videos pv ON p.id = pv.playlist_id 
-        WHERE pv.video_id = ? 
+        WHERE pv.video_id = ?
+          AND (p.visibility = 'public' OR p.visibility IS NULL OR ? = 1 OR p.user_id = ?)
         LIMIT 1
     `;
-    db.get(query, [req.params.id], (err, row) => res.json(row || null));
+    db.get(query, [req.params.id, isAdmin ? 1 : 0, uid], (err, row) => res.json(row || null));
 });
 
 // ==========================================
@@ -11658,62 +14227,78 @@ router.get('/api/videos/:id/playlists', (req, res) => {
 // 1. OBS ライブストリーム配信ルート
 
 router.get(/^\/stream\/live\/([^\/]+)\/(.+)$/, (req, res) => {
-    const streamKey = String(req.params[0] || '');
-    const file = String(req.params[1] || '');
+    const idOrKey = String(req.params[0] || '');
+    const file = String(req.params[1] || '').split('?')[0];
 
-    if (!streamKey || streamKey.includes('..') || file.includes('..')) {
+    if (!isSafeId(idOrKey) || !isSafeFilename(file) || (!file.endsWith('.m3u8') && !file.endsWith('.ts'))) {
         return res.status(400).send('Bad request');
     }
 
-    // 複数パスから実在するファイルを検出
-    const candidatePaths = [
-        safeJoin(__dirname, 'uploads', 'live_hls', 'live', streamKey, file),
-        safeJoin(__dirname, 'uploads', 'live_hls', streamKey, file),
-        safeJoin(__dirname, 'uploads', 'live', streamKey, file)
-    ];
-
-    let filePath = null;
-    for (const p of candidatePaths) {
-        if (fs.existsSync(p)) { filePath = p; break; }
-    }
-
-    res.header('Access-Control-Allow-Origin', '*');
-    res.header('Cache-Control', 'no-cache, no-store, must-revalidate');
-
-    if (filePath) {
-        if (file.endsWith('.m3u8')) {
-            res.type('application/vnd.apple.mpegurl');
-            if (Math.random() < 0.2) logLive('HLS_PLAY', `m3u8 配信成功: /stream/live/${streamKey}/${file}`);
-        } else if (file.endsWith('.ts')) {
-            res.type('video/mp2t');
+    db.get("SELECT id, uploader_id, stream_key, visibility, password FROM live_streams WHERE id = ? OR stream_key = ?", [idOrKey, idOrKey], (err, liveRow) => {
+        if (!liveRow || !liveRow.stream_key || !isSafeId(liveRow.stream_key)) {
+            return res.status(404).send('Live stream not found');
         }
-        return res.sendFile(filePath);
-    }
+        const isOwnerOrAdmin = Boolean(req.user && (Number(req.user.id) === Number(liveRow.uploader_id) || req.user.role === 'admin'));
+        // URLへ生stream_keyを直接指定できるのは配信者本人・管理者のみ
+        if (idOrKey === liveRow.stream_key && idOrKey !== liveRow.id && !isOwnerOrAdmin) {
+            return res.status(403).send('Forbidden');
+        }
+        const hasPassword = Boolean(liveRow.password && String(liveRow.password).trim() !== '');
+        if ((liveRow.visibility === 'private' || hasPassword) && !isOwnerOrAdmin) {
+            if (!hasValidStreamCookieForVideo(req, 'live_' + liveRow.id)) {
+                return res.status(403).send('Forbidden');
+            }
+        }
 
-    logLive('HLS_WAIT', `セグメント未生成待機: /stream/live/${streamKey}/${file} (FFmpeg生成待ち)`);
+        const streamKey = liveRow.stream_key;
+        const hlsRoot = path.join(__dirname, 'uploads', 'live_hls');
+        const candidatePaths = [
+            resolveInside(hlsRoot, 'live', streamKey, file),
+            resolveInside(hlsRoot, streamKey, file)
+        ].filter(Boolean);
 
-    // フォールバック: NodeMediaServer 内蔵 HTTP サーバー (ポート 8000) へリバースプロキシ
-    const proxyReq = http.request({
-        host: '127.0.0.1',
-        port: 8000,
-        path: `/live/${streamKey}/${file}`,
-        method: 'GET'
-    }, (proxyRes) => {
-        if (proxyRes.statusCode === 200) {
-            res.status(200);
-            if (file.endsWith('.m3u8')) res.type('application/vnd.apple.mpegurl');
-            else if (file.endsWith('.ts')) res.type('video/mp2t');
-            proxyRes.pipe(res);
-        } else {
+        let filePath = null;
+        for (const p of candidatePaths) {
+            if (fs.existsSync(p) && fs.statSync(p).isFile()) { filePath = p; break; }
+        }
+
+        res.header('Cache-Control', 'no-cache, no-store, must-revalidate');
+
+        if (filePath) {
+            if (file.endsWith('.m3u8')) {
+                res.type('application/vnd.apple.mpegurl');
+                if (Math.random() < 0.2) logLive('HLS_PLAY', `m3u8 配信成功: /stream/live/${liveRow.id}/${file}`);
+            } else if (file.endsWith('.ts')) {
+                res.type('video/mp2t');
+            }
+            return res.sendFile(filePath, { dotfiles: 'deny' });
+        }
+
+        logLive('HLS_WAIT', `セグメント未生成待機: /stream/live/${liveRow.id}/${file} (FFmpeg生成待ち)`);
+
+        // フォールバック: NodeMediaServer 内蔵 HTTP サーバー (ポート 8000) へリバースプロキシ
+        const proxyReq = http.request({
+            host: '127.0.0.1',
+            port: 8000,
+            path: `/live/${encodeURIComponent(streamKey)}/${encodeURIComponent(file)}`,
+            method: 'GET'
+        }, (proxyRes) => {
+            if (proxyRes.statusCode === 200) {
+                res.status(200);
+                if (file.endsWith('.m3u8')) res.type('application/vnd.apple.mpegurl');
+                else if (file.endsWith('.ts')) res.type('video/mp2t');
+                proxyRes.pipe(res);
+            } else {
+                res.status(404).send('Live stream segment not ready');
+            }
+        });
+
+        proxyReq.on('error', () => {
             res.status(404).send('Live stream segment not ready');
-        }
-    });
+        });
 
-    proxyReq.on('error', () => {
-        res.status(404).send('Live stream segment not ready');
+        proxyReq.end();
     });
-
-    proxyReq.end();
 });
 
 // ⚡ ディスク上のセグメントから現在変換完了している秒数を計算する
@@ -11751,16 +14336,17 @@ function getProcessedSeconds(videoId) {
 
 // ⚡ 変換中プレビュー対応: 画質ごとのプレイリスト取得 & セグメント動的M3U8補完
 // isProcessing=true の場合、#EXT-X-ENDLIST を付けないライブ風応答にする
-function getOrGenerateQualityM3u8(videoId, qualityName, queryString = '', isProcessing = false) {
+function getOrGenerateQualityM3u8(videoId, qualityName, queryOrBuilder = '', isProcessing = false) {
     const qDir = safeJoin(__dirname, 'uploads', videoId, 'video', qualityName);
     const m3u8Path = safeJoin(qDir, `${qualityName}.m3u8`);
+    const makeQ = (f) => (typeof queryOrBuilder === 'function' ? queryOrBuilder(f) : String(queryOrBuilder || ''));
 
     // 1. ディスクに .m3u8 が存在する場合 (完成版または進行中)
     if (fs.existsSync(m3u8Path)) {
         try {
             let content = fs.readFileSync(m3u8Path, 'utf8');
-            if (queryString) {
-                content = content.replace(/^([^#\s]+\.(?:ts|m3u8))/gm, `$1${queryString}`);
+            if (queryOrBuilder) {
+                content = content.replace(/^([^#\s]+\.(?:ts|m3u8))(?:\?[^\s]*)?$/gm, (_, fn) => `${fn}${makeQ(fn)}`);
             }
             // 変換完了 (m3u8に#EXT-X-ENDLISTが含まれる)
             if (content.includes('#EXT-X-ENDLIST')) {
@@ -11810,7 +14396,7 @@ function getOrGenerateQualityM3u8(videoId, qualityName, queryString = '', isProc
                 ];
                 tsFiles.forEach(ts => {
                     lines.push('#EXTINF:4.000000,');
-                    lines.push(ts + queryString);
+                    lines.push(ts + makeQ(ts));
                 });
                 // 変換完了時のみ ENDLIST を付ける
                 if (!isProcessing) {
@@ -11831,38 +14417,84 @@ router.get(/^\/stream\/([^\/]+)\/(.+)$/, async (req, res) => {
     const rawFile = String(req.params[1] || '');
     const file = rawFile.split('?')[0];
 
+    if (!isSafeId(id) || !file || file.includes('\0') || file.includes('\\')) {
+        return res.status(400).send('Bad Request');
+    }
+    const videoRoot = resolveInside(path.join(__dirname, 'uploads'), id);
+    if (!videoRoot) return res.status(400).send('Bad Request');
+
+    // 非公開・限定動画のサムネイル/スプライト/seek.vtt 保護チェック
+    const canViewPublicAsset = async () => {
+        const vRow = await new Promise(r => db.get("SELECT visibility, allowed_users, uploader_id, password FROM videos WHERE id = ?", [id], (e, row) => r(row || null)));
+        if (!vRow) return { allowed: false, exists: false };
+        if (vRow.visibility !== 'private' && vRow.visibility !== 'specific') {
+            return { allowed: true, exists: true };
+        }
+        const isOwnerOrAdmin = req.user && (Number(vRow.uploader_id) === Number(req.user.id) || req.user.role === 'admin');
+        if (isOwnerOrAdmin) return { allowed: true, exists: true };
+        if (vRow.visibility === 'specific' && canUserAccessVideo(vRow, req.user, '')) return { allowed: true, exists: true };
+        if (hasValidStreamCookieForVideo(req, id)) return { allowed: true, exists: true };
+        return { allowed: false, exists: true };
+    };
+
     // カード用軽量 WebP サムネイル (480px幅) オンデマンド生成 & キャッシュ配信
     if (file === 'thumb_sm.webp') {
-        const smPath = safeJoin(__dirname, 'uploads', id, 'thumb', 'poster', 'thumb_sm.webp');
-        if (fs.existsSync(smPath) && fs.statSync(smPath).size > 200) {
-            res.header('Cache-Control', 'public, max-age=604800, immutable');
-            res.type('image/webp');
-            return res.sendFile(smPath);
+        const perm = await canViewPublicAsset();
+        if (!perm.allowed) {
+            const defThumb = safeJoin(__dirname, 'public', 'default_thumb.jpg');
+            if (fs.existsSync(defThumb)) { res.set('Cache-Control', 'no-store'); res.type('image/jpeg'); return res.sendFile(defThumb); }
+            return res.status(403).send('Forbidden');
         }
-        const posterCand = [
-            safeJoin(__dirname, 'uploads', id, 'thumb', 'poster', 'thumbnail.jpg'),
-            safeJoin(__dirname, 'uploads', id, 'thumbnail.jpg')
-        ].find(p => fs.existsSync(p) && fs.statSync(p).size > 500);
+        const hasVersionParam = Boolean(req.query && req.query.v);
+        const smCacheHeader = hasVersionParam ? 'public, max-age=604800, immutable' : 'public, max-age=60, must-revalidate';
+        const requestedThumb = (req.query && req.query.v && isSafeFilename(path.basename(String(req.query.v))))
+            ? path.basename(String(req.query.v))
+            : null;
+        const posterCandList = [];
+        if (requestedThumb && requestedThumb !== 'thumb_sm.webp') {
+            posterCandList.push(
+                resolveInside(videoRoot, 'thumb', 'poster', requestedThumb),
+                resolveInside(videoRoot, requestedThumb),
+                resolveInside(videoRoot, 'thumb', 'seek', requestedThumb)
+            );
+        }
+        posterCandList.push(
+            resolveInside(videoRoot, 'thumb', 'poster', 'thumbnail.jpg'),
+            resolveInside(videoRoot, 'thumbnail.jpg')
+        );
+        const posterCand = posterCandList.find(p => p && fs.existsSync(p) && fs.statSync(p).size > 200);
 
-        if (posterCand) {
+        const smPath = resolveInside(videoRoot, 'thumb', 'poster', 'thumb_sm.webp');
+        const smExists = Boolean(smPath && fs.existsSync(smPath) && fs.statSync(smPath).size > 200);
+        const smStale = Boolean(smExists && posterCand && fs.statSync(posterCand).mtimeMs > fs.statSync(smPath).mtimeMs + 500);
+        if (smExists && !smStale) {
+            res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+            res.header('Cache-Control', smCacheHeader);
+            res.type('image/webp');
+            return res.sendFile(smPath, { dotfiles: 'deny' });
+        }
+
+        if (posterCand && smPath) {
             try {
                 fs.mkdirSync(path.dirname(smPath), { recursive: true });
                 await new Promise((resolve) => {
                     ffmpeg(posterCand)
-                        .outputOptions(['-vf', 'scale=480:-2', '-c:v', 'libwebp', '-quality', '75'])
+                        .outputOptions(['-vf', 'scale=480:-2', '-c:v', 'libwebp', '-quality', '78'])
                         .output(smPath)
                         .on('end', resolve)
                         .on('error', resolve)
                         .run();
                 });
                 if (fs.existsSync(smPath) && fs.statSync(smPath).size > 200) {
-                    res.header('Cache-Control', 'public, max-age=604800, immutable');
+                    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+                    res.header('Cache-Control', smCacheHeader);
                     res.type('image/webp');
-                    return res.sendFile(smPath);
+                    return res.sendFile(smPath, { dotfiles: 'deny' });
                 }
             } catch (e) {}
-            res.header('Cache-Control', 'public, max-age=86400');
-            return res.sendFile(posterCand);
+            res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+            res.header('Cache-Control', smCacheHeader);
+            return res.sendFile(posterCand, { dotfiles: 'deny' });
         }
         if (await proxyRemoteFile(req, res, id, 'thumb/poster/thumbnail.jpg', 'image/jpeg')) return;
         const defThumb = safeJoin(__dirname, 'public', 'default_thumb.jpg');
@@ -11872,16 +14504,24 @@ router.get(/^\/stream\/([^\/]+)\/(.+)$/, async (req, res) => {
 
     // サムネイル画像 & スプライト/WebVTT 配信 (ローカル未所持時は拡張ROMからも取得)
     if (file.endsWith('.jpg') || file.endsWith('.png') || file.endsWith('.webp')) {
-        const basename = path.basename(file);
-        let thumbPath = safeJoin(__dirname, 'uploads', id, file);
-        if (!fs.existsSync(thumbPath)) {
-            if (basename.startsWith('thumb_') || basename === 'sprite.jpg') thumbPath = safeJoin(__dirname, 'uploads', id, 'thumb', 'seek', basename);
-            else thumbPath = safeJoin(__dirname, 'uploads', id, 'thumb', 'poster', basename);
-            if (!fs.existsSync(thumbPath)) thumbPath = safeJoin(__dirname, 'uploads', id, basename);
+        const perm = await canViewPublicAsset();
+        if (!perm.allowed) {
+            const defThumb = safeJoin(__dirname, 'public', 'default_thumb.jpg');
+            if (fs.existsSync(defThumb)) { res.set('Cache-Control', 'no-store'); res.type('image/jpeg'); return res.sendFile(defThumb); }
+            return res.status(403).send('Forbidden');
         }
-        if (fs.existsSync(thumbPath)) {
+        const basename = path.basename(file);
+        if (!isSafeFilename(basename)) return res.status(400).send('Bad Request');
+        let thumbPath = resolveInside(videoRoot, file);
+        if (!thumbPath || !fs.existsSync(thumbPath)) {
+            if (basename.startsWith('thumb_') || basename === 'sprite.jpg') thumbPath = resolveInside(videoRoot, 'thumb', 'seek', basename);
+            else thumbPath = resolveInside(videoRoot, 'thumb', 'poster', basename);
+            if (!thumbPath || !fs.existsSync(thumbPath)) thumbPath = resolveInside(videoRoot, basename);
+        }
+        if (thumbPath && fs.existsSync(thumbPath) && fs.statSync(thumbPath).isFile()) {
+            res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
             res.header('Cache-Control', 'public, max-age=86400');
-            return res.sendFile(thumbPath);
+            return res.sendFile(thumbPath, { dotfiles: 'deny' });
         }
 
         const remoteThumbRel = (basename.startsWith('thumb_') || basename === 'sprite.jpg') ? `thumb/seek/${basename}` : `thumb/poster/${basename}`;
@@ -11897,19 +14537,29 @@ router.get(/^\/stream\/([^\/]+)\/(.+)$/, async (req, res) => {
     }
 
     if (file.endsWith('.vtt')) {
-        const cleanRel = file.replace(/\.\./g, '');
-        let vttPath = safeJoin(__dirname, 'uploads', id, cleanRel);
-        if (!fs.existsSync(vttPath) && path.basename(cleanRel) === 'seek.vtt') {
-            vttPath = safeJoin(__dirname, 'uploads', id, 'thumb', 'seek', 'seek.vtt');
+        const vttCandidate = resolveInside(videoRoot, file);
+        if (!vttCandidate) return res.status(400).send('Bad Request');
+        const cleanRel = path.relative(videoRoot, vttCandidate).replace(/\\/g, '/');
+        const isSeekVtt = path.basename(cleanRel) === 'seek.vtt';
+        if (!isSeekVtt) {
+            // 字幕ファイル (.vtt) も直リンク・URL抜出し防止の対象
+            const subAuth = verifyAuxStreamRequest(req, id);
+            if (!subAuth.ok) return res.status(403).send(`Forbidden: ${subAuth.reason}`);
+            res.set('Cache-Control', 'no-store, private');
+        } else {
+            const perm = await canViewPublicAsset();
+            if (!perm.allowed) return res.status(403).send('Forbidden');
         }
-        if (fs.existsSync(vttPath)) {
-            res.header('Access-Control-Allow-Origin', '*');
+        let vttPath = vttCandidate;
+        if (!fs.existsSync(vttPath) && isSeekVtt) {
+            vttPath = resolveInside(videoRoot, 'thumb', 'seek', 'seek.vtt');
+        }
+        if (vttPath && fs.existsSync(vttPath) && fs.statSync(vttPath).isFile()) {
             res.type('text/vtt; charset=utf-8');
-            return res.sendFile(vttPath);
+            return res.sendFile(vttPath, { dotfiles: 'deny' });
         }
         if (await proxyRemoteFile(req, res, id, cleanRel, 'text/vtt; charset=utf-8')) return;
-        if (path.basename(cleanRel) === 'seek.vtt') {
-            res.header('Access-Control-Allow-Origin', '*');
+        if (isSeekVtt) {
             res.type('text/vtt; charset=utf-8');
             return res.send('WEBVTT\n\n');
         }
@@ -11919,17 +14569,46 @@ router.get(/^\/stream\/([^\/]+)\/(.+)$/, async (req, res) => {
     db.get("SELECT visibility, allowed_users, uploader_id, password, transcode_mode, storage_location, orig_width, orig_height, duration FROM videos WHERE id = ?", [id], async (err, video) => {
         if (!video) return res.status(404).send('Not found');
 
-        const userPass = req.headers['x-password'] || req.query.pwd || '';
-        const streamTok = verifyStreamToken(req.query.st, id);
-        const canView = Boolean(streamTok) || canUserAccessVideo(video, req.user, userPass) || (video.password && await verifyVideoPassword(userPass, video.password));
-
-        // 動画本体 (.m3u8, .ts) は権限がない場合厳格に 403 Forbidden で遮断
-        if (!canView) return res.status(403).send('Forbidden: Access denied');
-
         const isRemoteStorage = video.storage_location === 'remote';
+        res.set('Cache-Control', 'no-store, private');
+        res.set('X-Content-Type-Options', 'nosniff');
+
+        // 🎵 マルチ音声トラック切替用オンデマンド音声配信 (audio_track_0.m4a, audio_track_1.m4a ...)
+        const multiAudioMatch = file.match(/^audio_track_(\d+)\.m4a$/);
+        if (multiAudioMatch) {
+            const auxAuth = verifyAuxStreamRequest(req, id);
+            if (!auxAuth.ok) return res.status(403).send(`Forbidden: ${auxAuth.reason}`);
+            const trackIdx = Math.min(15, Math.max(0, parseInt(multiAudioMatch[1], 10) || 0));
+            const trackDir = safeJoin(__dirname, 'uploads', id, 'audio_tracks');
+            const outTrackPath = safeJoin(trackDir, `track_${trackIdx}.m4a`);
+            if (fs.existsSync(outTrackPath) && fs.statSync(outTrackPath).size > 2000) {
+                res.type('audio/mp4');
+                return res.sendFile(outTrackPath, { acceptRanges: true });
+            }
+            const origPath = safeJoin(__dirname, 'uploads', id, 'original.mp4');
+            if (!fs.existsSync(origPath)) {
+                return res.status(404).send('Original source unavailable for alternate audio track');
+            }
+            try { fs.mkdirSync(trackDir, { recursive: true }); } catch (e) {}
+            const ok = await new Promise((resolve) => {
+                const p = spawn('ffmpeg', [
+                    '-y', '-v', 'error', '-i', origPath,
+                    '-map', `0:a:${trackIdx}`, '-vn', '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart',
+                    outTrackPath
+                ]);
+                p.on('error', () => resolve(false));
+                p.on('close', (c) => resolve(c === 0 && fs.existsSync(outTrackPath) && fs.statSync(outTrackPath).size > 1000));
+            });
+            if (!ok) return res.status(404).send('Audio track extraction failed');
+            res.type('audio/mp4');
+            return res.sendFile(outTrackPath, { acceptRanges: true });
+        }
 
         // 🎵 音楽モード用 純粋音声ファイル配信 (audio.m4a / audio.mp3)
         if (file === 'audio.m4a' || file === 'audio.mp3') {
+            const auxAuth = verifyAuxStreamRequest(req, id);
+            if (!auxAuth.ok) return res.status(403).send(`Forbidden: ${auxAuth.reason}`);
+
             const audioPath = safeJoin(__dirname, 'uploads', id, 'audio.m4a');
             if (fs.existsSync(audioPath)) {
                 res.type('audio/mp4');
@@ -11949,15 +14628,13 @@ router.get(/^\/stream\/([^\/]+)\/(.+)$/, async (req, res) => {
             });
         }
 
-        // .m3u8 プレイリストの動的生成 & 認証クエリ付与 (.ts セグメントの403防止)
+        // .m3u8 プレイリストの動的生成 & 使い捨てトークン検証・子トークン発行
         if (file.endsWith('.m3u8')) {
-            const params = [];
-            if (req.query.st) params.push(`st=${encodeURIComponent(req.query.st)}`);
-            else if (req.query.token) params.push(`token=${encodeURIComponent(req.query.token)}`);
-            if (req.query.pwd) params.push(`pwd=${encodeURIComponent(req.query.pwd)}`);
-            const queryString = params.length > 0 ? `?${params.join('&')}` : '';
-
             if (file === 'master.m3u8') {
+                const masterAuth = verifyMasterRequest(req, id);
+                if (!masterAuth.ok) return res.status(403).send(`Forbidden: ${masterAuth.reason}`);
+                const session = masterAuth.session;
+
                 const origW = video.orig_width || 0;
                 const origH = video.orig_height || 0;
                 const isVertical = origH > origW && origW > 0;
@@ -11997,9 +14674,7 @@ router.get(/^\/stream\/([^\/]+)\/(.+)$/, async (req, res) => {
                         const singleM3u8 = safeJoin(__dirname, 'uploads', id, 'playlist.m3u8');
                         if (fs.existsSync(singleM3u8)) {
                             let content = fs.readFileSync(singleM3u8, 'utf8');
-                            if (queryString) {
-                                content = content.replace(/^([^#\s]+\.(?:ts|m3u8))/gm, `$1${queryString}`);
-                            }
+                            content = content.replace(/^([^#\s]+\.ts)(?:\?[^\s]*)?$/gm, (_, fn) => `${fn}${buildSegmentQuery(session, 'single', fn)}`);
                             res.type('application/vnd.apple.mpegurl');
                             return res.send(content);
                         }
@@ -12014,11 +14689,36 @@ router.get(/^\/stream\/([^\/]+)\/(.+)$/, async (req, res) => {
                         if (found) orderedRows.push(found);
                     });
 
-                    const tokenQuery = queryString;
+                    // モバイル・低速回線・Save-Data環境 (特にネイティブHLS/iOS Safari) の初回再生を即座に開始するため
+                    // 軽量画質(360p/480p等)を先頭に配置し、再生開始後にABRで高画質へ自動昇格できるようにする
+                    const reqUa = String(req.headers['user-agent'] || '');
+                    const saveDataOn = String(req.headers['save-data'] || '').toLowerCase() === 'on';
+                    const lowBwHint = String(req.query.lowbw || '') === '1' || saveDataOn;
+                    const isMobileClient = /iPhone|iPad|iPod|Android|Mobile/i.test(reqUa);
+                    if ((lowBwHint || isMobileClient) && orderedRows.length > 1) {
+                        const fastStartTargetH = lowBwHint ? 360 : 480;
+                        let pickIdx = -1;
+                        let bestDiff = Infinity;
+                        for (let i = 0; i < orderedRows.length; i++) {
+                            const qObj = qualityCatalog.find(x => x.name === orderedRows[i].quality);
+                            const h = qObj ? Number(qObj.height) || 0 : 0;
+                            if (h > 0 && h <= fastStartTargetH && (fastStartTargetH - h) < bestDiff) {
+                                bestDiff = fastStartTargetH - h;
+                                pickIdx = i;
+                            }
+                        }
+                        if (pickIdx === -1) pickIdx = orderedRows.length - 1; // 最も軽量な画質
+                        if (pickIdx > 0) {
+                            const [fastRow] = orderedRows.splice(pickIdx, 1);
+                            orderedRows.unshift(fastRow);
+                        }
+                    }
+
                     orderedRows.forEach(r => {
                         const q = qualityCatalog.find(x => x.name === r.quality);
                         if (q) {
-                            const relPath = `video/${r.quality}/${r.quality}.m3u8${tokenQuery}`;
+                            const qQuery = mintQualityQuery(session, r.quality);
+                            const relPath = `video/${r.quality}/${r.quality}.m3u8${qQuery}`;
                             let resW, resH;
                             if (isVertical && origW > 0 && origH > 0) {
                                 resH = q.height;
@@ -12028,16 +14728,15 @@ router.get(/^\/stream\/([^\/]+)\/(.+)$/, async (req, res) => {
                                 resH = q.height;
                                 resW = Math.round(q.height * 16 / 9);
                             }
-                            m3u8Lines.push(`#EXT-X-STREAM-INF:BANDWIDTH=${parseInt(q.bitrate, 10) * 1000},RESOLUTION=${resW}x${resH},NAME="${q.name}"`);
+                            const bw = Math.max(150000, (parseInt(q.bitrate, 10) || 800) * 1000);
+                            m3u8Lines.push(`#EXT-X-STREAM-INF:BANDWIDTH=${bw},AVERAGE-BANDWIDTH=${Math.round(bw * 0.85)},RESOLUTION=${resW}x${resH},NAME="${q.name}"`);
                             m3u8Lines.push(relPath);
                         }
                     });
 
                     res.type('application/vnd.apple.mpegurl');
-                    if (validRows.some(r => r._isProcessing || r.status === 'ondemand')) {
-                        res.set('Cache-Control', 'no-cache, no-store, must-revalidate');
-                        res.set('Pragma', 'no-cache');
-                    }
+                    res.set('Cache-Control', 'no-cache, no-store, must-revalidate, private');
+                    res.set('Pragma', 'no-cache');
                     return res.send(m3u8Lines.join('\n') + '\n');
                 });
                 return;
@@ -12048,6 +14747,12 @@ router.get(/^\/stream\/([^\/]+)\/(.+)$/, async (req, res) => {
             const qName = qMatch ? qMatch[1] : '';
             if (qName) {
                 db.get("SELECT status FROM encoding_status WHERE video_id = ? AND quality = ?", [id, qName], async (encErr, encRow) => {
+                    const isProcessingQuality = Boolean(encRow && encRow.status === 'processing');
+                    const qAuth = verifyQualityRequest(req, id, qName, { isProcessing: isProcessingQuality });
+                    if (!qAuth.ok) return res.status(403).send(`Forbidden: ${qAuth.reason}`);
+                    const session = qAuth.session;
+                    const makeSegQuery = (segFile) => buildSegmentQuery(session, qName, segFile);
+
                     // リアルタイム変換モード時は FFmpeg を起動せず、フル長仮想 VOD m3u8 のみ即時返却 (プローブによる無駄な変換を完全防止)
                     const origPath = safeJoin(__dirname, 'uploads', id, 'original.mp4');
                     const hasSourceForOndemand = fs.existsSync(origPath) || isRemoteStorage;
@@ -12058,20 +14763,17 @@ router.get(/^\/stream\/([^\/]+)\/(.+)$/, async (req, res) => {
                     if (isOndemandQuality) {
                         const dur = video.duration > 0 ? video.duration : await getOrProbeVideoDuration(id, fs.existsSync(origPath) ? origPath : null);
                         if (dur > 0) {
-                            const virtualM3u8 = buildVirtualOndemandM3u8(dur, qName, queryString);
+                            const virtualM3u8 = buildVirtualOndemandM3u8(dur, qName, makeSegQuery);
                             res.type('application/vnd.apple.mpegurl');
                             return res.send(virtualM3u8);
                         }
                     }
 
-                    const isProcessingQuality = encRow && encRow.status === 'processing';
-                    const result = getOrGenerateQualityM3u8(id, qName, queryString, isProcessingQuality);
+                    const result = getOrGenerateQualityM3u8(id, qName, makeSegQuery, isProcessingQuality);
                     if (result) {
                         res.type('application/vnd.apple.mpegurl');
-                        if (result.processing) {
-                            res.set('Cache-Control', 'no-cache, no-store, must-revalidate');
-                            res.set('Pragma', 'no-cache');
-                        }
+                        res.set('Cache-Control', 'no-cache, no-store, must-revalidate, private');
+                        res.set('Pragma', 'no-cache');
                         return res.send(result.content);
                     }
 
@@ -12085,9 +14787,7 @@ router.get(/^\/stream\/([^\/]+)\/(.+)$/, async (req, res) => {
 
                     if (fs.existsSync(filePath)) {
                         let content = fs.readFileSync(filePath, 'utf8');
-                        if (queryString) {
-                            content = content.replace(/^([^#\s]+\.(?:ts|m3u8))/gm, `$1${queryString}`);
-                        }
+                        content = content.replace(/^([^#\s]+\.ts)(?:\?[^\s]*)?$/gm, (_, fn) => `${fn}${makeSegQuery(fn)}`);
                         if (!content.includes('#EXT-X-ENDLIST')) {
                             content += '\n#EXT-X-ENDLIST\n';
                         }
@@ -12095,7 +14795,7 @@ router.get(/^\/stream\/([^\/]+)\/(.+)$/, async (req, res) => {
                         return res.send(content);
                     }
 
-                    // 拡張ROM (Tailscale Funnel) から m3u8 取得 & 認証トークンクエリ付与
+                    // 拡張ROM (Tailscale Funnel) から m3u8 取得 & セグメント個別署名付与
                     if (isRemoteStorage) {
                         const cfg = getRemoteConfig();
                         if (cfg.url && cfg.token) {
@@ -12104,9 +14804,7 @@ router.get(/^\/stream\/([^\/]+)\/(.+)$/, async (req, res) => {
                                 const rRes = await remoteFetchBuffer('GET', `${cfg.url}/files/${encodeURIComponent(id)}/${rPath}`, cfg.token, 8000);
                                 if (rRes.statusCode === 200) {
                                     let content = rRes.body.toString('utf8');
-                                    if (queryString) {
-                                        content = content.replace(/^([^#\s]+\.(?:ts|m3u8))/gm, `$1${queryString}`);
-                                    }
+                                    content = content.replace(/^([^#\s]+\.ts)(?:\?[^\s]*)?$/gm, (_, fn) => `${fn}${makeSegQuery(fn)}`);
                                     if (!content.includes('#EXT-X-ENDLIST')) content += '\n#EXT-X-ENDLIST\n';
                                     res.type('application/vnd.apple.mpegurl');
                                     return res.send(content);
@@ -12125,6 +14823,8 @@ router.get(/^\/stream\/([^\/]+)\/(.+)$/, async (req, res) => {
 
         // 画質シームレス切替用の事前ウォームエンドポイント (再生を止めずに次境界セグメントを先行生成)
         if (file === '__prewarm') {
+            const auxAuth = verifyAuxStreamRequest(req, id);
+            if (!auxAuth.ok) return res.status(403).json({ ready: false, error: auxAuth.reason });
             const qName = String(req.query.q || '').replace(/[^a-zA-Z0-9]/g, '');
             const segIdx = Math.max(0, parseInt(req.query.seg, 10) || 0);
             if (!qName) return res.status(400).json({ ready: false, error: 'quality required' });
@@ -12144,10 +14844,19 @@ router.get(/^\/stream\/([^\/]+)\/(.+)$/, async (req, res) => {
             }
         }
 
-        // .ts セグメント配信 (リアルタイム変換モード時は再生中のウィンドウのみオンデマンド変換)
+        // .ts セグメント配信 (セグメント固有署名＋1回限り消費検証)
         let filePath = safeJoin(__dirname, 'uploads', id, file);
         const basename = path.basename(file);
         const segMatch = basename.match(/^([a-zA-Z0-9]+?)(\d+)\.ts$/);
+        const segQuality = segMatch ? segMatch[1] : 'single';
+        let segAuth = null;
+        if (file.endsWith('.ts')) {
+            segAuth = verifySegmentRequest(req, id, segQuality, basename);
+            if (!segAuth.ok) return res.status(403).send(`Forbidden: ${segAuth.reason}`);
+        } else {
+            // その他の未認識ファイル直打ちは全て遮断 (original.mp4 等の直接取得を絶対禁止)
+            return res.status(403).send('Forbidden: Direct file access denied');
+        }
         if (!fs.existsSync(filePath)) {
             if (segMatch) filePath = safeJoin(__dirname, 'uploads', id, 'video', segMatch[1], basename);
             if (!fs.existsSync(filePath)) filePath = safeJoin(__dirname, 'uploads', id, basename);
@@ -12168,7 +14877,8 @@ router.get(/^\/stream\/([^\/]+)\/(.+)$/, async (req, res) => {
                     }
                 }
                 res.type('video/mp2t');
-                attachSegmentSourcePtsHeaders(res, id, qName, segIdx, filePath, true);
+                const ptsInfo = attachSegmentSourcePtsHeaders(res, id, qName, segIdx, filePath, true);
+                recordHlsSegmentDelivery(req, video, segAuth, qName, segIdx, basename, filePath, ptsInfo);
                 return res.sendFile(filePath);
             }
 
@@ -12176,7 +14886,8 @@ router.get(/^\/stream\/([^\/]+)\/(.+)$/, async (req, res) => {
             const createdPath = await ensureOndemandWindow(id, qName, windowStart, segIdx);
             if (createdPath && fs.existsSync(createdPath)) {
                 res.type('video/mp2t');
-                attachSegmentSourcePtsHeaders(res, id, qName, segIdx, createdPath, true);
+                const ptsInfo = attachSegmentSourcePtsHeaders(res, id, qName, segIdx, createdPath, true);
+                recordHlsSegmentDelivery(req, video, segAuth, qName, segIdx, basename, createdPath, ptsInfo);
                 return res.sendFile(createdPath);
             }
         }
@@ -12184,15 +14895,19 @@ router.get(/^\/stream\/([^\/]+)\/(.+)$/, async (req, res) => {
         if (fs.existsSync(filePath)) {
             if (file.endsWith('.ts')) {
                 res.type('video/mp2t');
-                if (segMatch) {
-                    attachSegmentSourcePtsHeaders(res, id, segMatch[1], parseInt(segMatch[2], 10), filePath, video.transcode_mode === 'ondemand');
-                }
+                const segIdxNum = segMatch ? parseInt(segMatch[2], 10) : -1;
+                const ptsInfo = segMatch
+                    ? attachSegmentSourcePtsHeaders(res, id, segMatch[1], segIdxNum, filePath, video.transcode_mode === 'ondemand')
+                    : null;
+                recordHlsSegmentDelivery(req, video, segAuth, segQuality, segIdxNum, basename, filePath, ptsInfo);
             }
             return res.sendFile(filePath);
         }
 
         if (isRemoteStorage) {
             const rSegPath = segMatch ? `video/${segMatch[1]}/${basename}` : file;
+            const segIdxNum = segMatch ? parseInt(segMatch[2], 10) : -1;
+            recordHlsSegmentDelivery(req, video, segAuth, segQuality, segIdxNum, basename, null, null);
             if (await proxyRemoteFile(req, res, id, rSegPath, file.endsWith('.ts') ? 'video/mp2t' : 'application/octet-stream')) {
                 return;
             }
@@ -12205,9 +14920,329 @@ router.get(/^\/stream\/([^\/]+)\/(.+)$/, async (req, res) => {
 // ==========================================
 // リアルタイム ライブチャット & 同時接続者数 (WebSocket)
 // ==========================================
-const wss = new WebSocket.Server({ noServer: true });
+const wss = new WebSocket.Server({ noServer: true, maxPayload: 64 * 1024 });
 const liveRooms = new Map(); // streamId -> Set<ws>
-const watchPartyRooms = new Map(); // roomId -> { roomId, hostWs, hostName, videoId, playing, currentTime, playbackRate, updatedAt, members: Map<ws, { name, isHost }> }
+const livePolls = new Map(); // streamId -> { id, question, options: [{id, text, votes}], voters: Map<userId, optId>, closed: false, createdAt }
+const watchPartyRooms = new Map(); // roomId -> { roomId, hostWs, hostToken, hostName, videoId, playing, currentTime, anchorPosSec, anchorServerMs, durationSec, playbackRate, seq, updatedAt, members: Map<ws, ...> }
+const MAX_WATCH_PARTY_ROOMS = 500;
+const MAX_WATCH_PARTY_MEMBERS = 60;
+let tvLinkManager = null;
+
+// ==========================================
+// サーバー主導 HLS セグメント配信タイムライン & 再生位置トラッキング
+// 受信端末からの自己申告に依存せず、サーバー自身が配信した .ts セグメントの
+// MPEG-TS PTS + m3u8 #EXTINF 累積時間から各端末の正確な再生位置を把握する
+// ==========================================
+const hlsTimelineCache = new Map(); // `${videoId}:${qName}` -> { byFile: Map, byIdx: Map, totalSec, cachedAt }
+const streamDeliveryBySid = new Map(); // sid -> tracker
+const streamSidByUserVideo = new Map(); // `${userId}:${videoId}` -> sid
+const streamSidByDeviceVideo = new Map(); // `${deviceId}:${videoId}` -> sid
+const streamSidByIpVideo = new Map(); // `${ip}:${videoId}` -> sid
+const STREAM_TRACKER_IDLE_MS = 10 * 60 * 1000;
+const MAX_HLS_TIMELINE_CACHE = 300;
+const MAX_STREAM_TRACKERS = 4000;
+
+function getHlsSegmentTimeline(videoId, qName) {
+    const key = `${videoId}:${qName || 'single'}`;
+    const cached = hlsTimelineCache.get(key);
+    const now = Date.now();
+    if (cached && (now - cached.cachedAt) < 10 * 60 * 1000) return cached;
+
+    const candidates = [
+        qName && qName !== 'single' ? safeJoin(__dirname, 'uploads', videoId, 'video', qName, `${qName}.m3u8`) : null,
+        qName && qName !== 'single' ? safeJoin(__dirname, 'uploads', videoId, `${qName}.m3u8`) : null,
+        safeJoin(__dirname, 'uploads', videoId, 'master.m3u8'),
+        safeJoin(__dirname, 'uploads', videoId, 'playlist.m3u8')
+    ].filter(Boolean);
+
+    const byFile = new Map();
+    const byIdx = new Map();
+    let totalSec = 0;
+    for (const p of candidates) {
+        try {
+            if (!fs.existsSync(p)) continue;
+            const raw = fs.readFileSync(p, 'utf8');
+            if (!raw.includes('#EXTINF:')) continue;
+            const lines = raw.split(/\r?\n/);
+            let pendingDur = null;
+            let cursor = 0;
+            let seqIdx = 0;
+            for (const line of lines) {
+                const t = line.trim();
+                if (!t) continue;
+                if (t.startsWith('#EXTINF:')) {
+                    const m = t.match(/^#EXTINF:([\d.]+)/);
+                    if (m) pendingDur = parseFloat(m[1]);
+                } else if (!t.startsWith('#') && pendingDur !== null && Number.isFinite(pendingDur)) {
+                    const cleanFile = path.basename(t.split('?')[0]);
+                    const entry = { idx: seqIdx, startSec: cursor, durationSec: pendingDur, endSec: cursor + pendingDur };
+                    byFile.set(cleanFile, entry);
+                    const idxMatch = cleanFile.match(/(\d+)\.ts$/);
+                    if (idxMatch) byIdx.set(parseInt(idxMatch[1], 10), entry);
+                    else byIdx.set(seqIdx, entry);
+                    cursor += pendingDur;
+                    seqIdx++;
+                    pendingDur = null;
+                }
+            }
+            totalSec = cursor;
+            if (byFile.size > 0) break;
+        } catch (e) {}
+    }
+
+    if (hlsTimelineCache.size >= MAX_HLS_TIMELINE_CACHE) {
+        const oldestKey = hlsTimelineCache.keys().next().value;
+        if (oldestKey) hlsTimelineCache.delete(oldestKey);
+    }
+    const result = { byFile, byIdx, totalSec, cachedAt: now };
+    hlsTimelineCache.set(key, result);
+    return result;
+}
+
+function resolveSegmentMediaRange(videoId, qName, segFile, segIdx, ptsInfo) {
+    const tl = getHlsSegmentTimeline(videoId, qName);
+    const segTimeFallback = Math.max(2, Number(sysSettings.hls_segment_time) || 4);
+    const tlEntry = tl.byFile.get(segFile) || (segIdx >= 0 ? tl.byIdx.get(segIdx) : null);
+    const durationSec = (tlEntry && tlEntry.durationSec > 0) ? tlEntry.durationSec : segTimeFallback;
+    // MPEG-TS の実 PTS (sourceStartSec) が取得できた場合はマイクロ秒精度で採用
+    let startSec;
+    if (ptsInfo && Number.isFinite(ptsInfo.sourceStartSec) && ptsInfo.sourceStartSec >= 0) {
+        startSec = ptsInfo.sourceStartSec;
+    } else if (tlEntry) {
+        startSec = tlEntry.startSec;
+    } else if (segIdx >= 0) {
+        startSec = segIdx * segTimeFallback;
+    } else {
+        startSec = 0;
+    }
+    return { startSec, durationSec, endSec: startSec + durationSec };
+}
+
+function getServerEstimatedPlayhead(tracker, nowMs = Date.now(), playbackRate = 1, isPlaying = true) {
+    if (!tracker) return null;
+    const rate = (Number.isFinite(playbackRate) && playbackRate >= 0.25 && playbackRate <= 4) ? playbackRate : 1;
+    const decodeOffsetMs = 120;
+    let estSec = tracker.anchorStartSec;
+    if (isPlaying) {
+        const elapsedSec = Math.max(0, (nowMs - tracker.anchorDeliveredAtMs - decodeOffsetMs) / 1000) * rate;
+        estSec = tracker.anchorStartSec + elapsedSec;
+    }
+    // サーバーが実際に配信した連続ウィンドウ内に厳格クランプ（先読みしすぎによる未来飛躍を防止）
+    const minBound = Math.max(0, tracker.minWindowSec);
+    const maxBound = Math.max(minBound, tracker.maxBufferedEndSec);
+    if (estSec < minBound) estSec = minBound;
+    if (estSec > maxBound) estSec = maxBound;
+    const bufferedAheadSec = Math.max(0, tracker.maxBufferedEndSec - estSec);
+    return {
+        sid: tracker.sid,
+        quality: tracker.quality,
+        estimatedSec: Number(estSec.toFixed(3)),
+        deliveredStartSec: Number(tracker.lastSegStartSec.toFixed(3)),
+        deliveredEndSec: Number(tracker.maxBufferedEndSec.toFixed(3)),
+        minWindowSec: Number(minBound.toFixed(3)),
+        bufferedAheadSec: Number(bufferedAheadSec.toFixed(2)),
+        lastSegIdx: tracker.lastSegIdx,
+        ageMs: Math.max(0, nowMs - tracker.lastDeliveredAtMs),
+        isSeekJump: Boolean(tracker.lastJumpAtMs && (nowMs - tracker.lastJumpAtMs) < 3000),
+        trackedByServer: true
+    };
+}
+
+function resolveMemberStreamTracker(room, member) {
+    if (!room || !member || !room.videoId) return null;
+    const vid = String(room.videoId);
+    // 同一ルーム内の他メンバーが既に使用中の streamSid は絶対に横取りしない（同一アカウント多端末視聴時の衝突防止）
+    const otherSids = new Set();
+    let sameUserCount = 0;
+    let sameIpCount = 0;
+    for (const m of room.members.values()) {
+        if (m === member) continue;
+        if (m.streamSid) otherSids.add(m.streamSid);
+        if (member.userId > 0 && m.userId === member.userId) sameUserCount++;
+        if (member.ip && m.ip === member.ip) sameIpCount++;
+    }
+    const trySid = (sid, allowShared = false) => {
+        if (!sid) return null;
+        if (!allowShared && otherSids.has(sid)) return null;
+        const tr = streamDeliveryBySid.get(sid);
+        if (tr && tr.videoId === vid && (Date.now() - tr.lastDeliveredAtMs) < STREAM_TRACKER_IDLE_MS) {
+            return tr;
+        }
+        return null;
+    };
+    if (member.streamSid) {
+        const t = trySid(member.streamSid, true);
+        if (t) return t;
+    }
+    if (member.deviceId) {
+        const t = trySid(streamSidByDeviceVideo.get(`${member.deviceId}:${vid}`));
+        if (t) { member.streamSid = t.sid; return t; }
+    }
+    // 同一アカウント／同一IPの別端末が同じ動画を同時再生していても横取りしないよう、
+    // userId / IP の曖昧フォールバックは一切行わない（streamSid または deviceId 完全一致のみ）
+    return null;
+}
+
+function recordHlsSegmentDelivery(req, video, segAuth, qName, segIdx, segFile, filePath, ptsInfo) {
+    try {
+        if (!segAuth || !segAuth.ok || !segAuth.session || !video || !video.id) return;
+        const session = segAuth.session;
+        const sid = session.sid;
+        if (!sid) return;
+        const videoId = String(video.id);
+        const nowMs = Date.now();
+        const range = resolveSegmentMediaRange(videoId, qName, segFile, segIdx, ptsInfo);
+
+        let tr = streamDeliveryBySid.get(sid);
+        let isSeekJump = false;
+        if (!tr || tr.videoId !== videoId) {
+            if (streamDeliveryBySid.size >= MAX_STREAM_TRACKERS) {
+                const oldestSid = streamDeliveryBySid.keys().next().value;
+                if (oldestSid) streamDeliveryBySid.delete(oldestSid);
+            }
+            tr = {
+                sid,
+                videoId,
+                quality: qName,
+                userId: Number(session.userId) || 0,
+                deviceId: String(session.deviceId || ''),
+                ip: String(session.ip || ''),
+                durationSec: Number(video.duration) || 0,
+                anchorStartSec: range.startSec,
+                anchorDeliveredAtMs: nowMs,
+                minWindowSec: range.startSec,
+                maxBufferedEndSec: range.endSec,
+                lastSegIdx: segIdx,
+                lastSegStartSec: range.startSec,
+                lastSegEndSec: range.endSec,
+                lastSegDurationSec: range.durationSec,
+                lastDeliveredAtMs: nowMs,
+                lastJumpAtMs: 0,
+                seqDeliveryCount: 1,
+                recent: [{ segIdx, startSec: range.startSec, endSec: range.endSec, atMs: nowMs }]
+            };
+            streamDeliveryBySid.set(sid, tr);
+        } else {
+            const prevStart = tr.lastSegStartSec;
+            const prevEnd = tr.maxBufferedEndSec;
+            // 非連続なセグメント要求（後方シークまたは2.5セグメント以上の前方ジャンプ）をサーバー側で即座に検知
+            const backwardJump = range.startSec < (tr.minWindowSec - 0.5) || (range.startSec < (prevStart - range.durationSec * 1.2) && range.startSec < (prevStart - 2.0));
+            const forwardJump = range.startSec > (prevEnd + Math.max(range.durationSec * 2.5, 10.0));
+            const sameSegReFetch = (segIdx >= 0 && segIdx === tr.lastSegIdx && (nowMs - tr.lastDeliveredAtMs) > 2500);
+            if (backwardJump || forwardJump || sameSegReFetch) {
+                isSeekJump = true;
+                tr.anchorStartSec = range.startSec;
+                tr.anchorDeliveredAtMs = nowMs;
+                tr.minWindowSec = range.startSec;
+                tr.maxBufferedEndSec = range.endSec;
+                tr.lastJumpAtMs = nowMs;
+                tr.seqDeliveryCount = 1;
+            } else {
+                // 連続再生の先読み配信: バッファ上限を拡張し、アンカー基準時刻はそのまま高精度維持
+                if (range.startSec < tr.minWindowSec) tr.minWindowSec = range.startSec;
+                if (range.endSec > tr.maxBufferedEndSec) tr.maxBufferedEndSec = range.endSec;
+                tr.seqDeliveryCount = (tr.seqDeliveryCount || 0) + 1;
+            }
+            tr.quality = qName;
+            if (Number(video.duration) > 0) tr.durationSec = Number(video.duration);
+            tr.lastSegIdx = segIdx;
+            tr.lastSegStartSec = range.startSec;
+            tr.lastSegEndSec = range.endSec;
+            tr.lastSegDurationSec = range.durationSec;
+            tr.lastDeliveredAtMs = nowMs;
+            tr.recent.push({ segIdx, startSec: range.startSec, endSec: range.endSec, atMs: nowMs });
+            if (tr.recent.length > 12) tr.recent.shift();
+        }
+
+        if (tr.userId > 0) streamSidByUserVideo.set(`${tr.userId}:${videoId}`, sid);
+        if (tr.deviceId) streamSidByDeviceVideo.set(`${tr.deviceId}:${videoId}`, sid);
+        if (tr.ip) streamSidByIpVideo.set(`${tr.ip}:${videoId}`, sid);
+
+        // ウォッチパーティーのホスト端末による非連続シーク配信をサーバー側で即座に把握し、自動補正に活かす
+        if (isSeekJump && watchPartyRooms.size > 0) {
+            for (const room of watchPartyRooms.values()) {
+                if (!room || room.videoId !== videoId || !room.hostWs) continue;
+                const hostMember = room.members.get(room.hostWs);
+                if (!hostMember) continue;
+                // 同一アカウント多端末での誤爆を防ぐため、ホスト照合は streamSid 完全一致（未紐付け時のみ deviceId 一致）に厳格限定
+                const matchesHost = (hostMember.streamSid && hostMember.streamSid === sid)
+                    || (!hostMember.streamSid && hostMember.deviceId && tr.deviceId && hostMember.deviceId === tr.deviceId);
+                if (!matchesHost) continue;
+                hostMember.streamSid = sid;
+                room.lastHostSegmentJump = { startSec: range.startSec, endSec: range.endSec, segIdx, atMs: nowMs };
+                if (tr.durationSec > 0) room.durationSec = tr.durationSec;
+                // ホスト側クライアントから 650ms 以内に明示的な seek イベントが来ない場合でも、
+                // サーバーが実際に配信したセグメントPTSで自動的にルーム基準時計を再アンカーする
+                if (room.hostSegmentJumpTimer) clearTimeout(room.hostSegmentJumpTimer);
+                const capturedSeq = room.seq || 0;
+                const capturedJumpStart = range.startSec;
+                const capturedJumpAt = nowMs;
+                room.hostSegmentJumpTimer = setTimeout(() => {
+                    room.hostSegmentJumpTimer = null;
+                    if (!watchPartyRooms.has(room.roomId) || room.videoId !== videoId) return;
+                    if ((room.seq || 0) !== capturedSeq) return; // 明示的 seek で既に更新済み
+                    const nowCheck = Date.now();
+                    const curMaster = getProjectedPartyTime(room, nowCheck);
+                    const estJumpPos = room.playing
+                        ? capturedJumpStart + Math.max(0, (nowCheck - capturedJumpAt - 120) / 1000) * (room.playbackRate || 1)
+                        : capturedJumpStart;
+                    if (Math.abs(estJumpPos - curMaster) >= 2.2) {
+                        room.anchorPosSec = estJumpPos;
+                        room.anchorServerMs = nowCheck;
+                        room.currentTime = estJumpPos;
+                        room.updatedAt = nowCheck;
+                        room.seq = (room.seq || 0) + 1;
+                        const hostStream = getServerEstimatedPlayhead(tr, nowCheck, room.playbackRate || 1, room.playing);
+                        broadcastWatchParty(room.roomId, {
+                            type: 'party_sync',
+                            videoId: room.videoId,
+                            listId: room.listId || '',
+                            season: room.season || 1,
+                            playing: room.playing,
+                            currentTime: estJumpPos,
+                            anchorPosSec: estJumpPos,
+                            anchorServerMs: nowCheck,
+                            playbackRate: room.playbackRate || 1,
+                            seq: room.seq,
+                            serverNowMs: nowCheck,
+                            reason: 'server_segment_jump',
+                            trackingSource: 'server_segment',
+                            hostStream,
+                            force: true,
+                            from: room.hostName
+                        }, room.hostWs);
+                    }
+                }, 650);
+            }
+        }
+    } catch (e) {}
+}
+
+setInterval(() => {
+    const now = Date.now();
+    for (const [sid, tr] of streamDeliveryBySid.entries()) {
+        if (!tr || (now - tr.lastDeliveredAtMs) > STREAM_TRACKER_IDLE_MS) {
+            streamDeliveryBySid.delete(sid);
+        }
+    }
+    for (const [k, sid] of streamSidByUserVideo.entries()) {
+        if (!streamDeliveryBySid.has(sid)) streamSidByUserVideo.delete(k);
+    }
+    for (const [k, sid] of streamSidByDeviceVideo.entries()) {
+        if (!streamDeliveryBySid.has(sid)) streamSidByDeviceVideo.delete(k);
+    }
+    for (const [k, sid] of streamSidByIpVideo.entries()) {
+        if (!streamDeliveryBySid.has(sid)) streamSidByIpVideo.delete(k);
+    }
+}, 2 * 60 * 1000).unref();
+
+function timingSafeTokenMatch(a, b) {
+    if (!a || !b || typeof a !== 'string' || typeof b !== 'string') return false;
+    const ba = Buffer.from(a, 'utf8');
+    const bb = Buffer.from(b, 'utf8');
+    if (ba.length !== bb.length) return false;
+    return crypto.timingSafeEqual(ba, bb);
+}
 
 function broadcastToRoom(streamId, payload) {
     if (!liveRooms.has(streamId)) return;
@@ -12238,7 +15273,8 @@ function emitWatchPartyMembers(roomId) {
     for (const [mWs, m] of room.members.entries()) {
         if (mWs.readyState !== WebSocket.OPEN) continue;
         if (m.isHost) hostMemberId = m.id;
-        list.push({ id: m.id, clientId: m.clientId, name: m.name, isHost: m.isHost });
+        // 他のメンバーの clientId や hostToken は一切ブロードキャストしない（ホスト乗っ取り防止）
+        list.push({ id: m.id, name: m.name, isHost: m.isHost });
     }
     broadcastWatchParty(roomId, {
         type: 'party_members',
@@ -12246,7 +15282,6 @@ function emitWatchPartyMembers(roomId) {
         count: list.length,
         hostName: room.hostName,
         hostMemberId,
-        hostClientId: room.hostClientId || null,
         hostReconnecting: Boolean(room.hostGraceTimer),
         hostBrowsing: Boolean(room.hostBrowsing),
         videoId: room.videoId || '',
@@ -12274,6 +15309,7 @@ function reconcileWatchPartyRoom(room, opts = {}) {
                 const cur = watchPartyRooms.get(room.roomId);
                 if (cur && cur.members.size === 0) {
                     if (cur.hostGraceTimer) clearTimeout(cur.hostGraceTimer);
+                    if (cur.hostSegmentJumpTimer) clearTimeout(cur.hostSegmentJumpTimer);
                     watchPartyRooms.delete(room.roomId);
                 }
             }, 5 * 60 * 1000);
@@ -12313,12 +15349,13 @@ function reconcileWatchPartyRoom(room, opts = {}) {
             const [nextWs, nextInfo] = firstEntry;
             room.hostWs = nextWs;
             room.hostClientId = nextInfo.clientId;
+            room.hostToken = crypto.randomBytes(18).toString('base64url');
             room.hostName = nextInfo.name;
             for (const [, mInfo] of room.members.entries()) {
                 mInfo.isHost = (mInfo === nextInfo);
             }
             if (nextWs.readyState === WebSocket.OPEN) {
-                nextWs.send(JSON.stringify({ type: 'party_promoted', roomId: room.roomId }));
+                nextWs.send(JSON.stringify({ type: 'party_promoted', roomId: room.roomId, hostToken: room.hostToken }));
             }
             broadcastWatchParty(room.roomId, {
                 type: 'party_chat',
@@ -12353,14 +15390,85 @@ setInterval(() => {
 
 function getProjectedPartyTime(room, nowMs = Date.now()) {
     const rate = room.playbackRate || 1;
-    const elapsed = room.playing ? Math.max(0, (nowMs - (room.updatedAt || nowMs)) / 1000) * rate : 0;
-    return Math.max(0, (Number(room.currentTime) || 0) + elapsed);
+    const anchorPos = Number.isFinite(room.anchorPosSec) ? room.anchorPosSec : (Number(room.currentTime) || 0);
+    const anchorMs = Number.isFinite(room.anchorServerMs) ? room.anchorServerMs : (room.updatedAt || nowMs);
+    const elapsed = room.playing ? Math.max(0, (nowMs - anchorMs) / 1000) * rate : 0;
+    let projected = Math.max(0, anchorPos + elapsed);
+    if (Number.isFinite(room.durationSec) && room.durationSec > 0 && projected > room.durationSec) {
+        projected = room.durationSec;
+    }
+    return projected;
 }
+
+function buildWatchPartySyncPayload(room, nowMs, opts = {}) {
+    const hostMember = room.hostWs ? room.members.get(room.hostWs) : null;
+    const hostTracker = hostMember ? resolveMemberStreamTracker(room, hostMember) : null;
+    const hostStream = hostTracker ? getServerEstimatedPlayhead(hostTracker, nowMs, room.playbackRate || 1, room.playing) : null;
+    const projectedPos = getProjectedPartyTime(room, nowMs);
+    return {
+        type: opts.type || 'party_sync',
+        videoId: room.videoId,
+        listId: room.listId || '',
+        season: room.season || 1,
+        playing: Boolean(room.playing),
+        currentTime: Number(projectedPos.toFixed(3)),
+        anchorPosSec: Number((Number.isFinite(room.anchorPosSec) ? room.anchorPosSec : projectedPos).toFixed(3)),
+        anchorServerMs: Number.isFinite(room.anchorServerMs) ? room.anchorServerMs : nowMs,
+        playbackRate: room.playbackRate || 1,
+        seq: room.seq || 1,
+        serverNowMs: nowMs,
+        reason: opts.reason || 'server_clock',
+        trackingSource: opts.trackingSource || (hostStream ? 'server_segment_clock' : 'server_clock'),
+        hostStream,
+        force: Boolean(opts.force),
+        rejected: Boolean(opts.rejected),
+        from: opts.from || room.hostName || ''
+    };
+}
+
+// サーバー主導マスタークロック定期配信 (4秒ごと・force:false でゲスト側がレート微調整だけで高精度追従)
+setInterval(() => {
+    const nowMs = Date.now();
+    for (const room of watchPartyRooms.values()) {
+        if (!room || room.members.size < 2 || room.hostBrowsing || !room.videoId) continue;
+        const hostMember = room.hostWs ? room.members.get(room.hostWs) : null;
+        const hostTracker = hostMember ? resolveMemberStreamTracker(room, hostMember) : null;
+        // 再生中にサーバー側の実セグメント配信ウィンドウと大きく乖離した場合のみ穏やかに再アンカー
+        if (room.playing && hostTracker && (nowMs - hostTracker.lastDeliveredAtMs) < 20000) {
+            const masterPos = getProjectedPartyTime(room, nowMs);
+            const hostEst = getServerEstimatedPlayhead(hostTracker, nowMs, room.playbackRate || 1, true);
+            if (hostEst && hostTracker.seqDeliveryCount >= 2) {
+                // サーバー時計が、ホストへ実際に配信済みの映像ウィンドウ外へ飛び出している場合は配信範囲へ戻す
+                if (masterPos > hostEst.deliveredEndSec + 1.5 || masterPos < hostEst.minWindowSec - 2.0) {
+                    room.anchorPosSec = hostEst.estimatedSec;
+                    room.anchorServerMs = nowMs;
+                    room.currentTime = hostEst.estimatedSec;
+                    room.updatedAt = nowMs;
+                }
+            }
+        }
+        const basePayload = buildWatchPartySyncPayload(room, nowMs, {
+            reason: 'server_clock',
+            force: false
+        });
+        for (const [mWs, mInfo] of room.members.entries()) {
+            if (mWs === room.hostWs || mInfo.isHost || mWs.readyState !== WebSocket.OPEN) continue;
+            const myTracker = resolveMemberStreamTracker(room, mInfo);
+            const myStream = myTracker ? getServerEstimatedPlayhead(myTracker, nowMs, room.playbackRate || 1, room.playing) : null;
+            try {
+                mWs.send(JSON.stringify(myStream ? { ...basePayload, myStream } : basePayload));
+            } catch (e) {}
+        }
+    }
+}, 4000).unref();
 
 router.post('/api/watch-party', (req, res) => {
     const videoId = String((req.body && req.body.videoId) || '').trim();
-    if (!videoId) return res.status(400).json({ error: 'videoId が必要です' });
-    const roomId = 'wp_' + generateId(8);
+    if (!videoId || !isSafeId(videoId)) return res.status(400).json({ error: 'videoId が必要です' });
+    if (watchPartyRooms.size >= MAX_WATCH_PARTY_ROOMS) {
+        return res.status(503).json({ error: '現在ルーム数が上限に達しています' });
+    }
+    const roomId = 'wp_' + generateId(12);
     res.json({ roomId, url: `/video/watch.html?id=${encodeURIComponent(videoId)}&party=${encodeURIComponent(roomId)}` });
 });
 
@@ -12369,46 +15477,170 @@ wss.on('connection', (ws, req) => {
     let currentPartyId = null;
     let currentPartyClientId = null;
     let intentionalPartyLeave = false;
-    let currentUser = null;
+    let currentUser = ws._cookieUser || null;
+    let msgWindowStart = Date.now();
+    let msgCountInWindow = 0;
     ws.isAlive = true;
     ws.on('pong', () => { ws.isAlive = true; });
 
+    const resolveWsUser = async (tokenCandidate) => {
+        if (currentUser) return currentUser;
+        const rawTok = String(tokenCandidate || '').trim();
+        if (rawTok && rawTok !== 'cookie-session' && rawTok !== 'cookie') {
+            const verified = await verifyUserJwtAsync(rawTok);
+            if (verified && verified.user) {
+                currentUser = verified.user;
+                return currentUser;
+            }
+        }
+        return null;
+    };
+
     ws.on('message', async (raw) => {
         try {
+            const nowRate = Date.now();
+            if ((nowRate - msgWindowStart) > 5000) {
+                msgWindowStart = nowRate;
+                msgCountInWindow = 0;
+            }
+            msgCountInWindow++;
+            if (msgCountInWindow > 40) return;
+
             const data = JSON.parse(raw);
+            if (tvLinkManager && await tvLinkManager.handleWsMessage({
+                ws,
+                data,
+                clientIp: ws._clientIp || '',
+                resolveWsUser
+            })) {
+                return;
+            }
             if (data.type === 'join') {
                 const streamId = String(data.streamId || '').trim();
-                if (!streamId) return;
+                if (!streamId || !isSafeId(streamId)) return;
 
-                if (data.token) {
-                    try { currentUser = jwt.verify(data.token, SECRET_KEY); } catch(e) {}
+                await resolveWsUser(data.token);
+                const liveRow = await new Promise(r => db.get("SELECT id, uploader_id, visibility, password FROM live_streams WHERE id = ?", [streamId], (e, row) => r(row || null)));
+                if (liveRow) {
+                    const isOwnerOrAdmin = Boolean(currentUser && (Number(liveRow.uploader_id) === Number(currentUser.id) || currentUser.role === 'admin'));
+                    const hasPassword = Boolean(liveRow.password && String(liveRow.password).trim() !== '');
+                    if ((liveRow.visibility === 'private' || hasPassword) && !isOwnerOrAdmin) {
+                        const cookieOk = hasValidStreamCookieForVideo(req, 'live_' + liveRow.id);
+                        const pwdOk = hasPassword && data.password ? await verifyVideoPassword(String(data.password), liveRow.password) : false;
+                        if (!cookieOk && !pwdOk) {
+                            return ws.send(JSON.stringify({ type: 'error', message: 'このライブ配信への参加権限がありません' }));
+                        }
+                    }
                 }
 
-                currentStreamId = streamId;
-                if (!liveRooms.has(streamId)) {
-                    liveRooms.set(streamId, new Set());
+                currentStreamId = liveRow ? liveRow.id : streamId;
+                if (!liveRooms.has(currentStreamId)) {
+                    liveRooms.set(currentStreamId, new Set());
                 }
-                liveRooms.get(streamId).add(ws);
+                liveRooms.get(currentStreamId).add(ws);
 
-                const count = liveRooms.get(streamId).size;
-                broadcastToRoom(streamId, { type: 'viewer_count', count });
-                db.run("UPDATE live_streams SET viewer_count = ? WHERE id = ? OR stream_key = ?", [count, streamId, streamId]);
+                const count = liveRooms.get(currentStreamId).size;
+                broadcastToRoom(currentStreamId, { type: 'viewer_count', count });
+                db.run("UPDATE live_streams SET viewer_count = ? WHERE id = ?", [count, currentStreamId]);
+                const curPoll = livePolls.get(currentStreamId);
+                if (curPoll && !curPoll.closed) {
+                    const myVote = currentUser ? (curPoll.voters.get(Number(currentUser.id)) ?? null) : null;
+                    ws.send(JSON.stringify({
+                        type: 'live_poll_update',
+                        poll: { id: curPoll.id, question: curPoll.question, options: curPoll.options, totalVotes: curPoll.voters.size, closed: curPoll.closed, myVote }
+                    }));
+                }
+            } else if (data.type === 'live_poll_create') {
+                const streamId = currentStreamId || String(data.streamId || '').trim();
+                const user = await resolveWsUser(data.token);
+                if (!streamId || !user) return;
+                const stMeta = await new Promise(r => db.get("SELECT id, uploader_id FROM live_streams WHERE id = ?", [streamId], (e, row) => r(row)));
+                if (!stMeta || (Number(stMeta.uploader_id) !== Number(user.id) && user.role !== 'admin')) {
+                    return ws.send(JSON.stringify({ type: 'error', message: '配信者のみアンケートを作成できます' }));
+                }
+                const question = String(data.question || '').trim().slice(0, 140);
+                const rawOpts = Array.isArray(data.options) ? data.options.map(s => String(s || '').trim().slice(0, 60)).filter(Boolean).slice(0, 4) : [];
+                if (!question || rawOpts.length < 2) return;
+                const poll = {
+                    id: 'poll_' + generateId(8),
+                    question,
+                    options: rawOpts.map((text, idx) => ({ id: idx, text, votes: 0 })),
+                    voters: new Map(),
+                    closed: false,
+                    createdAt: Date.now()
+                };
+                livePolls.set(streamId, poll);
+                broadcastToRoom(streamId, {
+                    type: 'live_poll_update',
+                    poll: { id: poll.id, question: poll.question, options: poll.options, totalVotes: 0, closed: false }
+                });
+            } else if (data.type === 'live_poll_vote') {
+                const streamId = currentStreamId || String(data.streamId || '').trim();
+                const user = await resolveWsUser(data.token);
+                if (!streamId || !user) return ws.send(JSON.stringify({ type: 'error', message: '投票にはログインが必要です' }));
+                const poll = livePolls.get(streamId);
+                const optId = parseInt(data.optionId, 10);
+                if (!poll || poll.closed || isNaN(optId) || !poll.options[optId]) return;
+                const prevOpt = poll.voters.get(Number(user.id));
+                if (prevOpt !== undefined && poll.options[prevOpt]) {
+                    poll.options[prevOpt].votes = Math.max(0, poll.options[prevOpt].votes - 1);
+                }
+                poll.voters.set(Number(user.id), optId);
+                poll.options[optId].votes++;
+                broadcastToRoom(streamId, {
+                    type: 'live_poll_update',
+                    poll: { id: poll.id, question: poll.question, options: poll.options, totalVotes: poll.voters.size, closed: false }
+                });
+            } else if (data.type === 'live_poll_close') {
+                const streamId = currentStreamId || String(data.streamId || '').trim();
+                const user = await resolveWsUser(data.token);
+                if (!streamId || !user) return;
+                const stMeta = await new Promise(r => db.get("SELECT id, uploader_id FROM live_streams WHERE id = ?", [streamId], (e, row) => r(row)));
+                if (!stMeta || (Number(stMeta.uploader_id) !== Number(user.id) && user.role !== 'admin')) return;
+                const poll = livePolls.get(streamId);
+                if (!poll) return;
+                poll.closed = true;
+                broadcastToRoom(streamId, {
+                    type: 'live_poll_update',
+                    poll: { id: poll.id, question: poll.question, options: poll.options, totalVotes: poll.voters.size, closed: true }
+                });
             } else if (data.type === 'party_ping') {
+                const nowMs = Date.now();
+                const room = currentPartyId ? watchPartyRooms.get(currentPartyId) : null;
+                const me = room ? room.members.get(ws) : null;
+                if (me) {
+                    const reportedRtt = Number(data.lastRttMs);
+                    if (Number.isFinite(reportedRtt) && reportedRtt >= 0 && reportedRtt < 5000) {
+                        me.rttMs = reportedRtt;
+                    }
+                    me.lastPingAt = nowMs;
+                }
                 ws.send(JSON.stringify({
                     type: 'party_pong',
-                    clientTs: Number(data.clientTs) || Date.now(),
-                    serverNowMs: Date.now()
+                    clientTs: Number(data.clientTs) || nowMs,
+                    serverNowMs: nowMs
                 }));
+            } else if (data.type === 'party_stream_bind') {
+                const room = currentPartyId ? watchPartyRooms.get(currentPartyId) : null;
+                const me = room ? room.members.get(ws) : null;
+                if (me) {
+                    const sid = String(data.streamSid || '').trim().slice(0, 64);
+                    const devId = String(data.deviceId || '').trim().slice(0, 64);
+                    if (sid) me.streamSid = sid;
+                    if (devId) me.deviceId = devId;
+                    if (currentUser && currentUser.id) me.userId = Number(currentUser.id) || 0;
+                }
             } else if (data.type === 'party_join') {
                 const roomId = String(data.roomId || '').trim().slice(0, 40);
-                if (!roomId) return;
-                if (data.token) {
-                    try { currentUser = jwt.verify(data.token, SECRET_KEY); } catch (e) {}
-                }
-                const displayName = String(data.displayName || (currentUser && currentUser.username) || ('ゲスト' + Math.floor(100 + Math.random() * 900))).slice(0, 32);
-                const clientId = String(data.clientId || ('c_' + generateId(8))).trim().slice(0, 40);
+                if (!roomId || !isSafeId(roomId)) return;
+                await resolveWsUser(data.token);
+                const displayName = String(data.displayName || (currentUser && (currentUser.display_name || currentUser.username)) || ('ゲスト' + Math.floor(100 + Math.random() * 900))).slice(0, 32);
+                const clientId = String(data.clientId || ('c_' + generateId(10))).trim().slice(0, 48);
+                const incomingHostToken = String(data.hostToken || '').trim().slice(0, 64);
+                const incomingStreamSid = String(data.streamSid || '').trim().slice(0, 64);
+                const incomingDeviceId = String(data.deviceId || '').trim().slice(0, 64);
                 const isBrowsing = Boolean(data.browsing);
-                const memberId = 'm_' + generateId(6);
+                const memberId = 'm_' + generateId(8);
                 currentPartyId = roomId;
                 currentPartyClientId = clientId;
                 intentionalPartyLeave = false;
@@ -12417,44 +15649,63 @@ wss.on('connection', (ws, req) => {
                 let isHost = false;
                 let hostSwitchedVideo = false;
                 const nowMs = Date.now();
+                const initPos = Math.max(0, Number(data.currentTime || 0) || 0);
                 if (!room) {
+                    if (watchPartyRooms.size >= MAX_WATCH_PARTY_ROOMS) return;
                     isHost = true;
                     room = {
                         roomId,
                         hostWs: ws,
                         hostClientId: clientId,
+                        hostToken: crypto.randomBytes(18).toString('base64url'),
                         hostName: displayName,
                         hostBrowsing: isBrowsing,
                         videoId: String(data.videoId || ''),
                         listId: String(data.listId || ''),
                         season: Number(data.season) || 1,
                         playing: isBrowsing ? false : Boolean(data.playing),
-                        currentTime: Number(data.currentTime || 0),
-                        playbackRate: 1,
+                        currentTime: initPos,
+                        anchorPosSec: initPos,
+                        anchorServerMs: nowMs,
+                        durationSec: 0,
+                        playbackRate: Number(data.playbackRate) > 0 ? Math.min(4, Math.max(0.25, Number(data.playbackRate))) : 1,
                         seq: 1,
                         updatedAt: nowMs,
                         hostGraceTimer: null,
                         emptyCleanupTimer: null,
+                        hostSegmentJumpTimer: null,
+                        lastHostSegmentJump: null,
                         members: new Map()
                     };
                     watchPartyRooms.set(roomId, room);
+                    if (room.videoId && isSafeId(room.videoId)) {
+                        db.get("SELECT duration FROM videos WHERE id = ?", [room.videoId], (_e, vRow) => {
+                            if (vRow && Number(vRow.duration) > 0 && room.videoId === String(data.videoId || '')) {
+                                room.durationSec = Number(vRow.duration);
+                            }
+                        });
+                    }
                 } else {
+                    if (room.members.size >= MAX_WATCH_PARTY_MEMBERS) {
+                        return ws.send(JSON.stringify({ type: 'error', message: 'ルームの参加人数上限に達しました' }));
+                    }
                     if (room.emptyCleanupTimer) {
                         clearTimeout(room.emptyCleanupTimer);
                         room.emptyCleanupTimer = null;
                     }
-                    // 同一 clientId の古い/ゾンビ接続を重複排除してクリーンに差し替え
-                    for (const [oldWs, oldInfo] of Array.from(room.members.entries())) {
-                        if (oldWs !== ws && oldInfo.clientId === clientId) {
-                            oldWs._replacedByReconnect = true;
-                            room.members.delete(oldWs);
-                            if (room.hostWs === oldWs) room.hostWs = null;
-                            try { oldWs.close(); } catch (e) {}
+                    // ホスト復帰は非公開 hostToken 一致時のみ許可（公開情報からのホスト乗っ取りを完全遮断）
+                    const isVerifiedHostReturn = Boolean(room.hostToken && incomingHostToken && timingSafeTokenMatch(incomingHostToken, room.hostToken));
+                    if (isVerifiedHostReturn) {
+                        for (const [oldWs, oldInfo] of Array.from(room.members.entries())) {
+                            if (oldWs !== ws && (oldWs === room.hostWs || oldInfo.clientId === room.hostClientId)) {
+                                oldWs._replacedByReconnect = true;
+                                room.members.delete(oldWs);
+                                if (room.hostWs === oldWs) room.hostWs = null;
+                                try { oldWs.close(); } catch (e) {}
+                            }
                         }
-                    }
-                    // ホスト本人がリロード・ホームから別動画選択で戻ってきた場合は確実にホスト権を復帰
-                    if (room.hostClientId === clientId) {
                         isHost = true;
+                        room.hostClientId = clientId;
                         if (room.hostGraceTimer) {
                             clearTimeout(room.hostGraceTimer);
                             room.hostGraceTimer = null;
@@ -12462,28 +15713,60 @@ wss.on('connection', (ws, req) => {
                         room.hostWs = ws;
                         room.hostName = displayName;
                         room.hostBrowsing = isBrowsing;
-                        // ホストがホーム等から別の動画を選んで開いた場合、即座にルーム動画を切り替えて全ゲストへ配信
                         const incomingVid = String(data.videoId || '').trim();
                         if (!isBrowsing && incomingVid && incomingVid !== room.videoId) {
                             room.videoId = incomingVid;
                             room.listId = String(data.listId || '');
                             room.season = Number(data.season) || 1;
-                            room.currentTime = Number(data.currentTime || 0);
+                            room.currentTime = initPos;
+                            room.anchorPosSec = initPos;
+                            room.anchorServerMs = nowMs;
+                            room.durationSec = 0;
                             room.playing = true;
                             room.updatedAt = nowMs;
                             room.seq = (room.seq || 0) + 1;
                             hostSwitchedVideo = true;
+                            if (isSafeId(incomingVid)) {
+                                db.get("SELECT duration FROM videos WHERE id = ?", [incomingVid], (_e, vRow) => {
+                                    if (vRow && Number(vRow.duration) > 0 && room.videoId === incomingVid) {
+                                        room.durationSec = Number(vRow.duration);
+                                    }
+                                });
+                            }
                         }
-                    } else if (!room.hostGraceTimer && (!room.hostWs || room.hostWs.readyState !== WebSocket.OPEN)) {
-                        // ルームが空でホストも不在の状態で別ユーザーが先に戻ってきた場合は暫定ホスト化
-                        isHost = true;
-                        room.hostClientId = clientId;
-                        room.hostWs = ws;
-                        room.hostName = displayName;
-                        room.hostBrowsing = isBrowsing;
+                    } else {
+                        // ゲスト側の重複ゾンビ接続のみ同一 clientId でクリーン差し替え (ただしホストソケットは絶対に切断しない)
+                        for (const [oldWs, oldInfo] of Array.from(room.members.entries())) {
+                            if (oldWs !== ws && oldWs !== room.hostWs && !oldInfo.isHost && oldInfo.clientId === clientId) {
+                                oldWs._replacedByReconnect = true;
+                                room.members.delete(oldWs);
+                                try { oldWs.close(); } catch (e) {}
+                            }
+                        }
+                        if (!room.hostGraceTimer && (!room.hostWs || room.hostWs.readyState !== WebSocket.OPEN)) {
+                            isHost = true;
+                            room.hostClientId = clientId;
+                            room.hostToken = crypto.randomBytes(18).toString('base64url');
+                            room.hostWs = ws;
+                            room.hostName = displayName;
+                            room.hostBrowsing = isBrowsing;
+                        }
                     }
                 }
-                room.members.set(ws, { id: memberId, clientId, name: displayName, isHost, browsing: isBrowsing });
+                const memberRecord = {
+                    id: memberId,
+                    clientId,
+                    name: displayName,
+                    isHost,
+                    browsing: isBrowsing,
+                    streamSid: incomingStreamSid,
+                    deviceId: incomingDeviceId,
+                    userId: currentUser && currentUser.id ? (Number(currentUser.id) || 0) : 0,
+                    ip: String(ws._clientIp || '').replace(/^::ffff:/i, ''),
+                    rttMs: 0,
+                    lastPingAt: nowMs
+                };
+                room.members.set(ws, memberRecord);
                 const estTime = getProjectedPartyTime(room, nowMs);
                 let hostMemberId = isHost ? memberId : null;
                 if (!hostMemberId) {
@@ -12491,41 +15774,38 @@ wss.on('connection', (ws, req) => {
                         if (m.isHost) { hostMemberId = m.id; break; }
                     }
                 }
+                const hostMember = room.hostWs ? room.members.get(room.hostWs) : null;
+                const hostTracker = hostMember ? resolveMemberStreamTracker(room, hostMember) : null;
+                const hostStream = hostTracker ? getServerEstimatedPlayhead(hostTracker, nowMs, room.playbackRate || 1, room.playing) : null;
                 ws.send(JSON.stringify({
                     type: 'party_welcome',
                     roomId,
                     memberId,
-                    clientId,
                     isHost,
+                    hostToken: isHost ? room.hostToken : undefined,
                     hostName: room.hostName,
                     hostMemberId,
-                    hostClientId: room.hostClientId,
                     hostReconnecting: Boolean(room.hostGraceTimer),
                     hostBrowsing: Boolean(room.hostBrowsing),
                     videoId: room.videoId,
                     listId: room.listId || '',
                     season: room.season || 1,
                     playing: room.playing,
-                    currentTime: estTime,
+                    currentTime: Number(estTime.toFixed(3)),
+                    anchorPosSec: Number((Number.isFinite(room.anchorPosSec) ? room.anchorPosSec : estTime).toFixed(3)),
+                    anchorServerMs: Number.isFinite(room.anchorServerMs) ? room.anchorServerMs : nowMs,
                     playbackRate: room.playbackRate || 1,
                     seq: room.seq || 1,
-                    serverNowMs: nowMs
+                    serverNowMs: nowMs,
+                    trackingSource: hostStream ? 'server_segment_clock' : 'server_clock',
+                    hostStream
                 }));
                 if (hostSwitchedVideo) {
-                    broadcastWatchParty(roomId, {
-                        type: 'party_sync',
-                        videoId: room.videoId,
-                        listId: room.listId || '',
-                        season: room.season || 1,
-                        playing: room.playing,
-                        currentTime: room.currentTime,
-                        playbackRate: room.playbackRate || 1,
-                        seq: room.seq,
-                        serverNowMs: nowMs,
+                    broadcastWatchParty(roomId, buildWatchPartySyncPayload(room, nowMs, {
                         reason: 'video_change',
                         force: true,
                         from: displayName
-                    }, ws);
+                    }), ws);
                     broadcastWatchParty(roomId, {
                         type: 'party_chat',
                         name: 'システム',
@@ -12545,6 +15825,7 @@ wss.on('connection', (ws, req) => {
                         room.hostWs = null;
                         room.hostClientId = null;
                         if (room.hostGraceTimer) { clearTimeout(room.hostGraceTimer); room.hostGraceTimer = null; }
+                        if (room.hostSegmentJumpTimer) { clearTimeout(room.hostSegmentJumpTimer); room.hostSegmentJumpTimer = null; }
                     }
                     reconcileWatchPartyRoom(room, { forcePromote: wasHost });
                 }
@@ -12553,19 +15834,10 @@ wss.on('connection', (ws, req) => {
                 const room = currentPartyId ? watchPartyRooms.get(currentPartyId) : null;
                 if (!room) return;
                 const nowMs = Date.now();
-                ws.send(JSON.stringify({
-                    type: 'party_sync',
-                    videoId: room.videoId,
-                    listId: room.listId || '',
-                    season: room.season || 1,
-                    playing: room.playing,
-                    currentTime: getProjectedPartyTime(room, nowMs),
-                    playbackRate: room.playbackRate || 1,
-                    seq: room.seq || 1,
-                    serverNowMs: nowMs,
-                    force: true,
-                    from: room.hostName
-                }));
+                ws.send(JSON.stringify(buildWatchPartySyncPayload(room, nowMs, {
+                    reason: 'resync',
+                    force: true
+                })));
             } else if (data.type === 'party_sync') {
                 const room = currentPartyId ? watchPartyRooms.get(currentPartyId) : null;
                 if (!room) return;
@@ -12573,44 +15845,108 @@ wss.on('connection', (ws, req) => {
                 const nowMs = Date.now();
                 // ホストのみ同期状態を発信可能（非ホストからの操作は拒否し正しい位置へ強制差し戻し）
                 if (!me || !me.isHost || room.hostWs !== ws) {
-                    ws.send(JSON.stringify({
-                        type: 'party_sync',
-                        videoId: room.videoId,
-                        listId: room.listId || '',
-                        season: room.season || 1,
-                        playing: room.playing,
-                        currentTime: getProjectedPartyTime(room, nowMs),
-                        playbackRate: room.playbackRate || 1,
-                        seq: room.seq || 1,
-                        serverNowMs: nowMs,
+                    ws.send(JSON.stringify(buildWatchPartySyncPayload(room, nowMs, {
+                        reason: 'rejected',
                         force: true,
-                        rejected: true,
-                        from: room.hostName
-                    }));
+                        rejected: true
+                    })));
                     return;
                 }
-                if (data.videoId) room.videoId = String(data.videoId);
+                const reason = String(data.reason || 'event');
+                const prevVideoId = room.videoId;
+                const nextVideoId = data.videoId ? String(data.videoId) : room.videoId;
+                const videoChanged = Boolean(nextVideoId && nextVideoId !== prevVideoId);
+                if (nextVideoId) room.videoId = nextVideoId;
                 if (data.listId !== undefined) room.listId = String(data.listId || '');
                 if (data.season !== undefined) room.season = Number(data.season) || 1;
-                if (typeof data.playing === 'boolean') room.playing = data.playing;
-                if (typeof data.currentTime === 'number' && isFinite(data.currentTime)) room.currentTime = Math.max(0, data.currentTime);
-                if (typeof data.playbackRate === 'number' && data.playbackRate >= 0.25 && data.playbackRate <= 4) room.playbackRate = data.playbackRate;
+                if (videoChanged && isSafeId(nextVideoId)) {
+                    room.durationSec = 0;
+                    db.get("SELECT duration FROM videos WHERE id = ?", [nextVideoId], (_e, vRow) => {
+                        if (vRow && Number(vRow.duration) > 0 && room.videoId === nextVideoId) {
+                            room.durationSec = Number(vRow.duration);
+                        }
+                    });
+                }
+
+                const nextRate = (typeof data.playbackRate === 'number' && data.playbackRate >= 0.25 && data.playbackRate <= 4)
+                    ? data.playbackRate : (room.playbackRate || 1);
+                const nextPlaying = (typeof data.playing === 'boolean') ? data.playing : room.playing;
+                const stateChanged = videoChanged || (nextPlaying !== room.playing) || (Math.abs(nextRate - (room.playbackRate || 1)) > 0.01);
+
+                // ホスト側からの片道ネットワーク遅延 (RTT/2) を補正した高精度位置を計算
+                const halfRttSec = (nextPlaying && reason !== 'pause' && me.rttMs > 0 && me.rttMs < 2000)
+                    ? (me.rttMs / 2000) * nextRate
+                    : 0;
+                const rawReported = (typeof data.currentTime === 'number' && isFinite(data.currentTime))
+                    ? Math.max(0, data.currentTime + halfRttSec)
+                    : getProjectedPartyTime(room, nowMs);
+
+                const hostTracker = resolveMemberStreamTracker(room, me);
+                const hostStream = hostTracker ? getServerEstimatedPlayhead(hostTracker, nowMs, nextRate, nextPlaying) : null;
+                const curMasterPos = getProjectedPartyTime(room, nowMs);
+
+                // 定期ハートビートはサーバー主導時計と配信セグメント検証に任せ、微小ジッターでの無駄な seq 増加や強制シークを完全排除
+                if (reason === 'heartbeat' && !stateChanged && !data.force) {
+                    const diffFromMaster = Math.abs(rawReported - curMasterPos);
+                    if (diffFromMaster <= 1.6) {
+                        // サーバー主導時計が正常範囲内: 再アンカーせずスムーズな4秒時計配信に任せる
+                        return;
+                    }
+                    // 大きなズレ(一時的な再バッファ等)が発生した場合のみ、サーバー配信ウィンドウと照合して穏やかに補正
+                    let calibratedPos = rawReported;
+                    let trackingSource = 'server_clock';
+                    if (hostStream && hostStream.ageMs < 25000) {
+                        if (rawReported >= hostStream.minWindowSec - 3.0 && rawReported <= hostStream.deliveredEndSec + 3.0) {
+                            calibratedPos = rawReported;
+                            trackingSource = 'server_segment_clock';
+                        } else {
+                            // ホスト自己申告がサーバー配信範囲外なら、サーバー把握値へ寄せる
+                            calibratedPos = hostStream.estimatedSec;
+                            trackingSource = 'server_segment';
+                        }
+                    }
+                    room.anchorPosSec = calibratedPos;
+                    room.anchorServerMs = nowMs;
+                    room.currentTime = calibratedPos;
+                    room.updatedAt = nowMs;
+                    // force:false で穏やかに配信（ゲスト側レート微調整で滑らか追従）
+                    broadcastWatchParty(currentPartyId, buildWatchPartySyncPayload(room, nowMs, {
+                        reason: 'server_clock',
+                        trackingSource,
+                        force: false,
+                        from: me.name
+                    }), ws);
+                    return;
+                }
+
+                // 明示的な操作 (play / pause / seek / rate / video_change): サーバー時計を即再アンカー & seq インクリメント
+                let trackingSource = 'server_clock';
+                let finalPos = rawReported;
+                if (hostStream && hostStream.ageMs < 20000) {
+                    trackingSource = 'server_segment_clock';
+                    // シーク直後にサーバーが実セグメントPTSを受信済みなら整合性を記録
+                    if (room.lastHostSegmentJump && (nowMs - room.lastHostSegmentJump.atMs) < 2000 && Math.abs(rawReported - room.lastHostSegmentJump.startSec) < 2.0) {
+                        trackingSource = 'server_segment_verified';
+                    }
+                }
+                if (room.hostSegmentJumpTimer) {
+                    clearTimeout(room.hostSegmentJumpTimer);
+                    room.hostSegmentJumpTimer = null;
+                }
+                room.playing = nextPlaying;
+                room.playbackRate = nextRate;
+                room.anchorPosSec = finalPos;
+                room.anchorServerMs = nowMs;
+                room.currentTime = finalPos;
                 room.updatedAt = nowMs;
                 room.seq = (room.seq || 0) + 1;
-                broadcastWatchParty(currentPartyId, {
-                    type: 'party_sync',
-                    videoId: room.videoId,
-                    listId: room.listId || '',
-                    season: room.season || 1,
-                    playing: room.playing,
-                    currentTime: room.currentTime,
-                    playbackRate: room.playbackRate,
-                    seq: room.seq,
-                    serverNowMs: nowMs,
-                    reason: String(data.reason || 'event'),
-                    force: Boolean(data.force),
+
+                broadcastWatchParty(currentPartyId, buildWatchPartySyncPayload(room, nowMs, {
+                    reason,
+                    trackingSource,
+                    force: Boolean(data.force) || reason === 'seek' || reason === 'seeked' || videoChanged,
                     from: me.name
-                }, ws);
+                }), ws);
             } else if (data.type === 'party_transfer_host') {
                 const room = currentPartyId ? watchPartyRooms.get(currentPartyId) : null;
                 if (!room || room.hostWs !== ws) return;
@@ -12652,22 +15988,18 @@ wss.on('connection', (ws, req) => {
                 });
             } else if (data.type === 'chat') {
                 const streamId = currentStreamId || data.streamId;
-                const text = String(data.message || '').trim();
+                const text = String(data.message || '').trim().slice(0, 500);
                 if (!streamId || !text) return;
 
-                let user = currentUser;
-                if (!user && data.token) {
-                    try { user = jwt.verify(data.token, SECRET_KEY); } catch(e) {}
-                }
-
+                const user = await resolveWsUser(data.token);
                 if (!user) {
                     return ws.send(JSON.stringify({ type: 'error', message: 'サインインが必要です' }));
                 }
 
                 // ライブチャットモデレーション検査 (タイムアウトBAN・NGワード・スローモード)
-                const stMeta = await new Promise(r => db.get("SELECT id, uploader_id, slow_mode_sec, ng_words FROM live_streams WHERE id = ? OR stream_key = ?", [streamId, streamId], (e, row) => r(row)));
+                const stMeta = await new Promise(r => db.get("SELECT id, uploader_id, slow_mode_sec, ng_words FROM live_streams WHERE id = ?", [streamId], (e, row) => r(row)));
                 const targetSid = stMeta ? stMeta.id : streamId;
-                const isMod = stMeta && (stMeta.uploader_id === user.id || user.username === 'tatsuya');
+                const isMod = Boolean(stMeta && (Number(stMeta.uploader_id) === Number(user.id) || user.role === 'admin'));
                 if (!isMod) {
                     const banRow = await new Promise(r => db.get("SELECT banned_until FROM live_chat_bans WHERE stream_id = ? AND user_id = ?", [targetSid, user.id], (e, row) => r(row)));
                     if (banRow && new Date(banRow.banned_until).getTime() > Date.now()) {
@@ -12710,6 +16042,7 @@ wss.on('connection', (ws, req) => {
     });
 
     ws.on('close', () => {
+        if (tvLinkManager) tvLinkManager.handleWsClose(ws);
         if (currentPartyId && watchPartyRooms.has(currentPartyId) && !intentionalPartyLeave && !ws._replacedByReconnect) {
             const room = watchPartyRooms.get(currentPartyId);
             const wasHost = room.hostWs === ws;
@@ -12744,16 +16077,72 @@ wss.on('connection', (ws, req) => {
     });
 });
 
-// WebSocket HTTP Upgrade ハンドラ
-server.on('upgrade', (request, socket, head) => {
+const wsConnCountByIp = new Map();
+const MAX_WS_PER_IP = 20;
+const MAX_WS_TOTAL = 500;
+
+// WebSocket HTTP Upgrade ハンドラ (IP BAN・接続数上限・Origin検証・HttpOnly Cookie認証)
+server.on('upgrade', async (request, socket, head) => {
     const url = request.url || '';
-    if (url.startsWith('/video/ws') || url.startsWith('/ws')) {
-        wss.handleUpgrade(request, socket, head, (ws) => {
-            wss.emit('connection', ws, request);
-        });
-    } else {
+    if (!url.startsWith('/video/ws') && !url.startsWith('/ws')) {
         socket.destroy();
+        return;
     }
+    const rawRem = String((request.socket && request.socket.remoteAddress) || '').replace(/^::ffff:/i, '');
+    const xff = (rawRem === '127.0.0.1' || rawRem === '::1') ? String(request.headers['x-forwarded-for'] || '') : '';
+    const clientIp = (xff ? xff.split(',').pop().trim() : rawRem).replace(/^::ffff:/i, '') || 'unknown';
+
+    if (securityShield && securityShield.isIpBanned(clientIp)) {
+        securityShield.recordWsRejected(clientIp, 'ip_banned');
+        socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+        socket.destroy();
+        return;
+    }
+    const curIpCnt = wsConnCountByIp.get(clientIp) || 0;
+    if (curIpCnt >= MAX_WS_PER_IP || wss.clients.size >= MAX_WS_TOTAL) {
+        if (securityShield) securityShield.recordWsRejected(clientIp, 'ws_conn_limit');
+        socket.write('HTTP/1.1 429 Too Many Requests\r\n\r\n');
+        socket.destroy();
+        return;
+    }
+    const origin = request.headers.origin;
+    const host = request.headers.host || '';
+    if (origin && !isOriginAllowedForHost(origin, host)) {
+        if (securityShield) securityShield.recordWsRejected(clientIp, 'bad_origin');
+        socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+        socket.destroy();
+        return;
+    }
+    let cookieUser = null;
+    try {
+        const authHdr = String(request.headers.authorization || '').trim();
+        if (authHdr.startsWith('Bearer ')) {
+            const rawTok = authHdr.slice(7).trim();
+            if (rawTok && rawTok !== 'cookie-session') {
+                const verified = await verifyUserJwtAsync(rawTok);
+                if (verified && verified.user) cookieUser = verified.user;
+            }
+        }
+        if (!cookieUser) {
+            const cookies = parseCookies(request);
+            if (cookies.sc_auth) {
+                const verified = await verifyUserJwtAsync(cookies.sc_auth);
+                if (verified && verified.user) cookieUser = verified.user;
+            }
+        }
+    } catch (e) {}
+    wss.handleUpgrade(request, socket, head, (ws) => {
+        ws._cookieUser = cookieUser;
+        ws._clientIp = clientIp;
+        wsConnCountByIp.set(clientIp, (wsConnCountByIp.get(clientIp) || 0) + 1);
+        ws.on('close', () => {
+        if (tvLinkManager) tvLinkManager.handleWsClose(ws);
+            const nextCnt = (wsConnCountByIp.get(clientIp) || 1) - 1;
+            if (nextCnt <= 0) wsConnCountByIp.delete(clientIp);
+            else wsConnCountByIp.set(clientIp, nextCnt);
+        });
+        wss.emit('connection', ws, request);
+    });
 });
 
 // 拡張機能モジュールルーター & 自動バックアップスケジューラ初期化
@@ -12793,7 +16182,103 @@ mountFeatureRoutes(router, {
     ),
     invalidateUserProfileCache,
     getEffectiveMaxRating,
-    isAllowedByMaxRating
+    isAllowedByMaxRating,
+    checkVideoReadAccess,
+    signProfileCookieValue,
+    isSafeId,
+    resolveInside
+});
+
+tvLinkManager = createTvLinkManager({
+    db,
+    requireAuth,
+    signUserJwt,
+    verifyUserJwtAsync,
+    checkVideoReadAccess,
+    recordAuditLog,
+    getPublicBaseUrl,
+    isSafeId
+});
+tvLinkManager.mountRoutes(router);
+
+ytAuthManager = createYtAuthManager({
+    rootDir: __dirname,
+    getYtDlpSpawnEnv,
+    ensureWritableCookieDir,
+    normalizeCookieContent,
+    encryptSecret,
+    decryptSecret,
+    logYtDownload
+});
+ytAuthManager.mountRoutes(router, { requireAdmin });
+
+let authProviderHooks = null;
+let pluginManager = null;
+authProviderHooks = mountAuthProviderRoutes(router, {
+    db,
+    requireAuth,
+    checkAuthRateLimit,
+    signUserJwt,
+    setAuthCookie,
+    generateStreamKey,
+    recordAuditLog,
+    getSysSettings: () => sysSettings,
+    isOriginAllowedForHost
+});
+
+pluginManager = createPluginManager({
+    db,
+    rootDir: __dirname,
+    encryptSecret,
+    decryptSecret,
+    safeJoin,
+    stripHtmlAndCss,
+    requireAdmin,
+    requireAuth,
+    requireUploaderOrAdmin: requireUploader,
+    sanitizeClientIp,
+    downloadFileFromRemote,
+    onSubtitleSaved: (vid, vttPath) => {
+        try { indexVttFileToDb(db, vid, vttPath, fts5Available).catch(() => {}); } catch (e) {}
+    },
+    onVideoUpdated: (vid) => {
+        try { syncVideoFtsRow(vid); } catch (e) {}
+    }
+});
+pluginManager.loadFromDb();
+pluginManager.mountRoutes(router);
+
+const moduleManager = createModuleManager({
+    rootDir: __dirname,
+    db,
+    pluginManager,
+    requireAdmin,
+    generateStreamKey
+});
+moduleManager.mountRoutes(router);
+setTimeout(() => { moduleManager.applyInitAdminIfNeeded().catch(() => {}); }, 800);
+
+const progressGuard = createProgressGuard({ db });
+
+mountAppRoutes(router, {
+    db,
+    rootDir: __dirname,
+    requireAuth,
+    progressGuard,
+    checkVideoReadAccess,
+    canUserAccessVideo,
+    getEffectiveMaxRating,
+    isAllowedByMaxRating,
+    createStreamSession,
+    verifyAuxStreamRequest,
+    proxyRemoteFile,
+    ensureOriginalMp4,
+    ffmpeg,
+    getSubtitleLabelFromFile,
+    computeVideoRecommendations,
+    getPublicBaseUrl,
+    resolveInside,
+    isSafeId
 });
 
 // Graceful Shutdown (SIGTERM / SIGINT 時に WAL チェックポイント & 子プロセス停止)
@@ -12801,21 +16286,20 @@ let isShuttingDown = false;
 function gracefulShutdown(signal) {
     if (isShuttingDown) return;
     isShuttingDown = true;
-    console.log(`[Graceful Shutdown] Received ${signal}. Stopping workers and checkpointing SQLite WAL...`);
+    console.log(`[Graceful Shutdown] Received ${signal}. Stopping workers and closing ${db.isMySQL ? 'MySQL' : 'SQLite'} connection...`);
     try {
         killActiveWhisperProcs();
         killActiveIntroProcs();
+        if (ytAuthManager) ytAuthManager.shutdown();
         for (const vid of Array.from(activeVideoProcesses.keys())) {
             killActiveProcessesForVideo(vid);
         }
         wss.clients.forEach(c => { try { c.close(); } catch (e) {} });
     } catch (e) {}
     server.close(() => {
-        db.exec('PRAGMA wal_checkpoint(TRUNCATE);', () => {
-            db.close(() => {
-                console.log('[Graceful Shutdown] Clean exit complete.');
-                process.exit(0);
-            });
+        db.gracefulClose(() => {
+            console.log('[Graceful Shutdown] Clean exit complete.');
+            process.exit(0);
         });
     });
     setTimeout(() => process.exit(0), 6000).unref();
@@ -12825,6 +16309,7 @@ process.on('SIGINT', () => gracefulShutdown('SIGINT'));
 
 server.listen(PORT, () => {
     console.log(`StreamCast Platform Server running on port ${PORT}`);
+    if (ytAuthManager) ytAuthManager.startBackgroundServices();
     setTimeout(() => { refreshRemoteComputeHealth(true).catch(() => {}); }, 2000);
     // 永続化された未完了 Whisper 文字起こしジョブを自動復元・再開
     try {
@@ -12835,7 +16320,7 @@ server.listen(PORT, () => {
             downloadFileFromRemote
         });
     } catch (e) {}
-    // 既存の未インデックス字幕(.vtt)をバックグラウンドでセリフ検索DBへ自動登録
+    // 既存の字幕(.vtt)をバックグラウンドでセリフ検索DBへ自動登録（多言語.vtt統合インデックス対応）
     setTimeout(() => {
         try {
             const upRoot = path.join(__dirname, 'uploads');
@@ -12844,11 +16329,11 @@ server.listen(PORT, () => {
             dirs.forEach(vid => {
                 const subDir = path.join(upRoot, vid, 'subtitles');
                 if (!fs.existsSync(subDir)) return;
-                const vtts = fs.readdirSync(subDir).filter(f => f.endsWith('.vtt'));
+                const vtts = fs.readdirSync(subDir).filter(f => f.toLowerCase().endsWith('.vtt'));
                 if (vtts.length === 0) return;
                 db.get("SELECT COUNT(*) as c FROM subtitle_cues WHERE video_id = ?", [vid], (e, row) => {
-                    if (!e && (!row || row.c === 0)) {
-                        indexVttFileToDb(db, vid, path.join(subDir, vtts[0]), fts5Available).catch(() => {});
+                    if (!e && (!row || row.c === 0 || vtts.length > 1)) {
+                        indexAllSubtitlesForVideo(db, vid, __dirname, fts5Available).catch(() => {});
                     }
                 });
             });

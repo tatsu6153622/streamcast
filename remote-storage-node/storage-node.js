@@ -12,7 +12,7 @@ let config = {
     port: parseInt(process.env.PORT || '4100', 10),
     host: process.env.HOST || '127.0.0.1',
     rootDir: process.env.ROOT_DIR || 'C:\\StreamCastROM',
-    token: process.env.STORAGE_TOKEN || 'change_this_secret_token',
+    token: process.env.STORAGE_TOKEN || '',
     nodeName: process.env.NODE_NAME || os.hostname(),
     computeEnabled: process.env.COMPUTE_ENABLED !== '0',
     maxConcurrentTranscodes: parseInt(process.env.MAX_CONCURRENT_TRANSCODES || String(Math.max(1, Math.min(3, Math.floor(DEFAULT_CPU_CORES / 4) || 1))), 10),
@@ -32,10 +32,43 @@ if (fs.existsSync(CONFIG_PATH)) {
     }
 }
 
+if (!config.token || config.token === 'change_this_secret_token' || String(config.token).trim().length < 16) {
+    console.error('[Security Error] STORAGE_TOKEN (or config.json token) must be set to a strong secret (>= 16 chars). Refusing to start.');
+    process.exit(1);
+}
+
 const ROOT_DIR = path.resolve(config.rootDir);
 fs.mkdirSync(ROOT_DIR, { recursive: true });
 const WORK_ROOT = path.join(ROOT_DIR, '_work');
 fs.mkdirSync(WORK_ROOT, { recursive: true });
+
+const BLOCKED_TOP_DIRS = new Set(['runtime', '_whisper-venv', 'node_modules']);
+const BLOCKED_WRITE_EXTS = new Set(['.exe', '.bat', '.cmd', '.ps1', '.sh', '.dll', '.so', '.dylib', '.py', '.js', '.mjs', '.cjs', '.vbs', '.com', '.msi', '.scr', '.php', '.html', '.htm', '.svg']);
+const ALLOWED_FFMPEG_PRESETS = new Set(['ultrafast', 'superfast', 'veryfast', 'faster', 'fast', 'medium', 'slow']);
+
+function safeDecodeURIComponent(s) {
+    try { return decodeURIComponent(String(s || '')); } catch (e) { return null; }
+}
+
+function safeResolvePath(relPath, { allowRoot = false, forWrite = false } = {}) {
+    const decoded = safeDecodeURIComponent(relPath);
+    if (decoded === null || decoded.includes('\0')) return null;
+    const cleanRel = decoded.replace(/\\/g, '/').replace(/^\/+/, '');
+    if (!cleanRel && !allowRoot) return null;
+    const segments = cleanRel.split('/').filter(Boolean);
+    if (segments.some(seg => seg === '..' || seg === '.' || seg.startsWith('.'))) return null;
+    if (segments.length > 0 && BLOCKED_TOP_DIRS.has(segments[0].toLowerCase())) return null;
+    if (segments.length === 1 && segments[0].toLowerCase() === 'config.json') return null;
+    if (forWrite && segments.length > 0) {
+        const ext = path.extname(segments[segments.length - 1]).toLowerCase();
+        if (BLOCKED_WRITE_EXTS.has(ext)) return null;
+    }
+    const target = path.resolve(ROOT_DIR, cleanRel);
+    const rootWithSep = ROOT_DIR.endsWith(path.sep) ? ROOT_DIR : ROOT_DIR + path.sep;
+    if (target === ROOT_DIR) return allowRoot ? target : null;
+    if (!target.startsWith(rootWithSep)) return null;
+    return target;
+}
 
 const MIME_MAP = {
     '.m3u8': 'application/vnd.apple.mpegurl',
@@ -50,16 +83,6 @@ const MIME_MAP = {
     '.vtt': 'text/vtt; charset=utf-8',
     '.json': 'application/json'
 };
-
-function safeResolvePath(relPath) {
-    const cleanRel = decodeURIComponent(String(relPath || '')).replace(/\\/g, '/').replace(/^\/+/, '');
-    const target = path.resolve(ROOT_DIR, cleanRel);
-    const rootWithSep = ROOT_DIR.endsWith(path.sep) ? ROOT_DIR : ROOT_DIR + path.sep;
-    if (target !== ROOT_DIR && !target.startsWith(rootWithSep)) {
-        return null;
-    }
-    return target;
-}
 
 function getDiskStats() {
     try {
@@ -140,7 +163,11 @@ function sendJson(res, status, data) {
     const body = JSON.stringify(data);
     res.writeHead(status, {
         'Content-Type': 'application/json; charset=utf-8',
-        'Content-Length': Buffer.byteLength(body)
+        'Content-Length': Buffer.byteLength(body),
+        'X-Content-Type-Options': 'nosniff',
+        'X-Frame-Options': 'DENY',
+        'Cache-Control': 'no-store',
+        'Referrer-Policy': 'no-referrer'
     });
     res.end(body);
 }
@@ -577,43 +604,67 @@ async function executeRemoteTranscodeJob(job, payload) {
         fs.mkdirSync(seekDir, { recursive: true });
         const spritePath = path.join(seekDir, 'sprite.jpg');
         const vttPath = path.join(seekDir, 'seek.vtt');
-        const seekIntervalSec = Number(payload.seekIntervalSec) || (payload.isLiveArchive ? 30 : 10);
-        const cols = 10;
+        const seekIntervalSec = Number(payload.seekIntervalSec) || (payload.isLiveArchive
+            ? 30
+            : (totalDur > 0 && totalDur <= 10
+                ? Math.max(0.5, Math.round((totalDur / 6) * 10) / 10)
+                : (totalDur > 0 && totalDur <= 30 ? 2 : (totalDur > 0 && totalDur <= 120 ? 5 : 10))));
+        const isShortClip = totalDur > 0 && totalDur <= 30;
         const tileW = isVertical ? 90 : 160;
         const tileH = isVertical ? 160 : 90;
         const estFrames = Math.max(1, Math.min(600, Math.ceil((totalDur || 600) / seekIntervalSec)));
+        const cols = Math.min(10, estFrames);
         const rows = Math.max(1, Math.ceil(estFrames / cols));
+        let finalFrames = estFrames;
+        let finalInterval = seekIntervalSec;
         try {
-            const sprVf = `fps=1/${seekIntervalSec},scale=${tileW}:${tileH}:force_original_aspect_ratio=decrease,pad=${tileW}:${tileH}:(ow-iw)/2:(oh-ih)/2,tile=${cols}x${rows}`;
-            try {
-                await runFfmpegProcess(job, [
-                    '-y', '-skip_frame', 'nokey', '-i', inputPath,
-                    '-vf', sprVf, '-frames:v', '1', '-q:v', '5', spritePath
-                ]);
-            } catch (fastErr) {
-                if (job.cancelled) throw fastErr;
-                await runFfmpegProcess(job, [
-                    '-y', '-i', inputPath,
-                    '-vf', sprVf, '-frames:v', '1', '-q:v', '5', spritePath
-                ]);
+            const fpsVal = Number((1 / seekIntervalSec).toFixed(4));
+            const sprVf = `fps=${fpsVal},scale=${tileW}:${tileH}:force_original_aspect_ratio=decrease,pad=${tileW}:${tileH}:(ow-iw)/2:(oh-ih)/2,tile=${cols}x${rows}`;
+            if (!isShortClip) {
+                try {
+                    await runFfmpegProcess(job, [
+                        '-y', '-skip_frame', 'nokey', '-i', inputPath,
+                        '-vf', sprVf, '-frames:v', '1', '-q:v', '5', spritePath
+                    ]);
+                } catch (fastErr) {
+                    if (job.cancelled) throw fastErr;
+                }
             }
-            if (!fs.existsSync(spritePath) || fs.statSync(spritePath).size < 500) {
+            if (!fs.existsSync(spritePath) || fs.statSync(spritePath).size < 200) {
+                try {
+                    await runFfmpegProcess(job, [
+                        '-y', '-i', inputPath,
+                        '-vf', sprVf, '-frames:v', '1', '-q:v', '5', spritePath
+                    ]);
+                } catch (e2) {
+                    if (job.cancelled) throw e2;
+                }
+            }
+            if (!fs.existsSync(spritePath) || fs.statSync(spritePath).size < 200) {
                 await runFfmpegProcess(job, [
                     '-y', '-i', inputPath,
-                    '-vf', sprVf, '-frames:v', '1', '-q:v', '5', spritePath
+                    '-vf', `scale=${tileW}:${tileH}:force_original_aspect_ratio=decrease,pad=${tileW}:${tileH}:(ow-iw)/2:(oh-ih)/2`,
+                    '-frames:v', '1', '-q:v', '5', spritePath
                 ]);
+                finalFrames = 1;
+                finalInterval = Math.max(1, totalDur || 10);
             }
             const fmtVtt = (sec) => {
-                const h = Math.floor(sec / 3600);
-                const m = Math.floor((sec % 3600) / 60);
-                const s = Math.floor(sec % 60);
-                return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.000`;
+                const totalMs = Math.max(0, Math.round(sec * 1000));
+                const h = Math.floor(totalMs / 3600000);
+                const m = Math.floor((totalMs % 3600000) / 60000);
+                const s = Math.floor((totalMs % 60000) / 1000);
+                const ms = totalMs % 1000;
+                return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${String(ms).padStart(3, '0')}`;
             };
+            const cCols = Math.min(10, finalFrames);
             const lines = ['WEBVTT', ''];
-            for (let i = 0; i < estFrames; i++) {
-                const x = (i % cols) * tileW;
-                const y = Math.floor(i / cols) * tileH;
-                lines.push(`${fmtVtt(i * seekIntervalSec)} --> ${fmtVtt((i + 1) * seekIntervalSec)}`);
+            for (let i = 0; i < finalFrames; i++) {
+                const start = i * finalInterval;
+                const end = (i === finalFrames - 1 && totalDur > 0) ? Math.max(start + finalInterval, totalDur) : ((i + 1) * finalInterval);
+                const x = (i % cCols) * tileW;
+                const y = Math.floor(i / cCols) * tileH;
+                lines.push(`${fmtVtt(start)} --> ${fmtVtt(end)}`);
                 lines.push(`sprite.jpg#xywh=${x},${y},${tileW},${tileH}`);
                 lines.push('');
             }
@@ -633,19 +684,26 @@ async function executeRemoteTranscodeJob(job, payload) {
     let completedQualities = 0;
     for (const q of qualities) {
         if (job.cancelled) throw new Error('Job cancelled');
-        job.stage = `encode:${q.name}`;
-        job.currentQuality = q.name;
-        job.qualityProgress[q.name] = { status: 'processing', progress: 0 };
-        const qDir = path.join(outBaseDir, 'video', q.name);
+        const safeQName = String(q.name || '').trim();
+        if (!/^[a-zA-Z0-9_-]{1,24}$/.test(safeQName)) {
+            throw new Error(`Invalid quality name: ${safeQName}`);
+        }
+        const safeHeight = Math.max(144, Math.min(4320, parseInt(q.height, 10) || 720));
+        job.stage = `encode:${safeQName}`;
+        job.currentQuality = safeQName;
+        job.qualityProgress[safeQName] = { status: 'processing', progress: 0 };
+        const qDir = path.join(outBaseDir, 'video', safeQName);
         fs.mkdirSync(qDir, { recursive: true });
-        const outM3u8 = path.join(qDir, `${q.name}.m3u8`);
+        const outM3u8 = path.join(qDir, `${safeQName}.m3u8`);
 
-        const vfScale = isVertical ? `scale=${q.height}:-2` : `scale=-2:${q.height}`;
-        const crfVal = Number(q.crf || 0);
-        const maxrateVal = String(q.maxrate || q.bitrate || '3500k');
-        const bufsizeVal = String(q.bufsize || '5000k');
-        const encPreset = payload.isLiveArchive ? 'veryfast' : (q.preset || 'fast');
-        const h264Level = (q.height || 720) > 1080 ? '4.2' : '4.1';
+        const vfScale = isVertical ? `scale=${safeHeight}:-2` : `scale=-2:${safeHeight}`;
+        const crfVal = Math.max(0, Math.min(40, Number(q.crf || 0)));
+        const validRate = (v, fb) => (/^\d{2,6}[kKmM]?$/.test(String(v || '')) ? String(v) : fb);
+        const maxrateVal = validRate(q.maxrate || q.bitrate, '3500k');
+        const bufsizeVal = validRate(q.bufsize, '5000k');
+        const bitrateVal = validRate(q.bitrate, maxrateVal);
+        const encPreset = payload.isLiveArchive ? 'veryfast' : (ALLOWED_FFMPEG_PRESETS.has(String(q.preset || '')) ? String(q.preset) : 'fast');
+        const h264Level = safeHeight > 1080 ? '4.2' : '4.1';
         const audioOpts = hasAudioStream
             ? (payload.loudnorm
                 ? ['-c:a', 'aac', '-af', 'loudnorm=I=-16:TP=-1.5:LRA=11', '-ac', '2', '-ar', '48000', '-b:a', '128k']
@@ -674,14 +732,14 @@ async function executeRemoteTranscodeJob(job, payload) {
                 vOpts = [
                     '-c:v', useHevc ? 'hevc_amf' : 'h264_amf',
                     '-quality', 'balanced',
-                    '-b:v', String(q.bitrate || maxrateVal),
+                    '-b:v', bitrateVal,
                     '-maxrate', maxrateVal, '-bufsize', bufsizeVal,
                     '-vf', vfScale, '-pix_fmt', 'yuv420p'
                 ];
             } else if (hwMode === 'videotoolbox') {
                 vOpts = [
                     '-c:v', useHevc ? 'hevc_videotoolbox' : 'h264_videotoolbox',
-                    '-b:v', String(q.bitrate || maxrateVal),
+                    '-b:v', bitrateVal,
                     '-maxrate', maxrateVal, '-bufsize', bufsizeVal,
                     '-vf', vfScale, '-pix_fmt', 'yuv420p'
                 ];
@@ -693,7 +751,7 @@ async function executeRemoteTranscodeJob(job, payload) {
                     '-vf', vfScale,
                     ...(crfVal > 0
                         ? ['-crf', String(crfVal), '-maxrate', maxrateVal, '-bufsize', bufsizeVal]
-                        : ['-b:v', String(q.bitrate || maxrateVal), '-maxrate', maxrateVal, '-bufsize', bufsizeVal]),
+                        : ['-b:v', bitrateVal, '-maxrate', maxrateVal, '-bufsize', bufsizeVal]),
                     '-preset', encPreset
                 ];
             }
@@ -892,7 +950,9 @@ async function executeRemoteWhisperJob(job, payload) {
     fs.mkdirSync(cacheDir, { recursive: true });
 
     const safeLang = payload.lang === 'auto' ? 'auto' : (String(payload.lang || 'ja').replace(/[^a-zA-Z-]/g, '').slice(0, 8) || 'ja');
-    const safeModel = ['tiny', 'base', 'small', 'medium'].includes(payload.model) ? payload.model : 'small';
+    const rawModel = String(payload.model || '').trim().toLowerCase();
+    const mappedModel = (rawModel === 'high' || rawModel === 'turbo') ? 'large-v3-turbo' : (rawModel === 'large' ? 'large-v3' : rawModel);
+    const safeModel = ['tiny', 'base', 'small', 'medium', 'large-v2', 'large-v3-turbo', 'large-v3'].includes(mappedModel) ? mappedModel : 'small';
     const outVttName = `${safeLang}_whisper.vtt`;
     const outVtt = path.join(outDir, outVttName);
     job.outputRelPrefix = `_work/${job.jobId}/out`;
@@ -910,23 +970,34 @@ async function executeRemoteWhisperJob(job, payload) {
 
     // 以前の hf-xet で中断された一時ファイルを整理 (標準HTTPS DLへスムーズ切替)
     try {
-        const blobsDir = path.join(cacheDir, `models--Systran--faster-whisper-${safeModel}`, 'blobs');
-        if (fs.existsSync(blobsDir)) {
-            for (const f of fs.readdirSync(blobsDir)) {
-                if (/\.[0-9a-f]{8}\.incomplete$/i.test(f)) {
-                    try { fs.unlinkSync(path.join(blobsDir, f)); } catch (e) {}
+        const candidateDirs = [
+            `models--Systran--faster-whisper-${safeModel}`,
+            `models--mobiuslabsgmbh--faster-whisper-${safeModel}`,
+            `models--deepdml--faster-whisper-${safeModel}-ct2`
+        ];
+        for (const dirName of candidateDirs) {
+            const blobsDir = path.join(cacheDir, dirName, 'blobs');
+            if (fs.existsSync(blobsDir)) {
+                for (const f of fs.readdirSync(blobsDir)) {
+                    if (/\.[0-9a-f]{8}\.incomplete$/i.test(f)) {
+                        try { fs.unlinkSync(path.join(blobsDir, f)); } catch (e) {}
+                    }
                 }
             }
         }
     } catch (e) {}
 
     if (computeCaps.whisper.type === 'faster-whisper') {
-        const cpuThreads = Math.min(8, Math.max(2, Math.floor(DEFAULT_CPU_CORES / 2)));
+        const cpuThreads = Math.min(12, Math.max(4, Math.floor(DEFAULT_CPU_CORES * 0.75)));
         const device = computeCaps.whisper.cuda ? 'cuda' : 'cpu';
-        const computeType = computeCaps.whisper.cuda ? 'float16' : 'int8';
+        const computeType = computeCaps.whisper.cuda ? 'int8_float16' : 'int8';
         const pyCode = [
             'import sys, subprocess, numpy as np',
             'from faster_whisper import WhisperModel',
+            'try:',
+            '    from faster_whisper import BatchedInferencePipeline',
+            'except Exception:',
+            '    BatchedInferencePipeline = None',
             'audio_path, out_vtt, lang, model_name, cache_dir, ff_bin, dev, ctype, threads = sys.argv[1:10]',
             'print("STAGE decoding_audio", flush=True)',
             'ff = subprocess.run([ff_bin, "-v", "error", "-i", audio_path, "-vn", "-ar", "16000", "-ac", "1", "-f", "f32le", "pipe:1"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)',
@@ -935,34 +1006,68 @@ async function executeRemoteWhisperJob(job, payload) {
             'audio = np.frombuffer(ff.stdout, dtype=np.float32)',
             'dur = len(audio) / 16000.0',
             'print(f"DURATION {dur:.1f}", flush=True)',
-            'print(f"STAGE loading_model {model_name} ({dev})", flush=True)',
+            'print(f"STAGE loading_model {model_name} ({dev}/{ctype})", flush=True)',
+            'def _load_fw(mname, d, ct):',
+            '    try:',
+            '        return WhisperModel(mname, device=d, compute_type=ct, cpu_threads=int(threads), download_root=cache_dir)',
+            '    except ValueError:',
+            '        if mname in ("large-v3-turbo", "turbo"):',
+            '            return WhisperModel("deepdml/faster-whisper-large-v3-turbo-ct2", device=d, compute_type=ct, cpu_threads=int(threads), download_root=cache_dir)',
+            '        raise',
+            'used_dev = dev',
             'try:',
-            '    m = WhisperModel(model_name, device=dev, compute_type=ctype, cpu_threads=int(threads), download_root=cache_dir)',
-            'except Exception as e:',
+            '    m = _load_fw(model_name, dev, ctype)',
+            'except Exception:',
             '    if dev == "cuda":',
-            '        print("STAGE fallback_cpu", flush=True)',
-            '        m = WhisperModel(model_name, device="cpu", compute_type="int8", cpu_threads=int(threads), download_root=cache_dir)',
+            '        try:',
+            '            m = _load_fw(model_name, "cuda", "float16")',
+            '        except Exception:',
+            '            print("STAGE fallback_cpu", flush=True)',
+            '            used_dev = "cpu"',
+            '            m = _load_fw(model_name, "cpu", "int8")',
             '    else:',
             '        raise',
             'print("STAGE transcribing", flush=True)',
             'lang_arg = None if (not lang or lang == "auto") else lang',
-            'segs, info = m.transcribe(audio, language=lang_arg, beam_size=1, vad_filter=True, condition_on_previous_text=False)',
+            'batch_sz = 16 if used_dev == "cuda" else 8',
+            'vad_opts = dict(min_silence_duration_ms=350, speech_pad_ms=150)',
+            'segs = None',
+            'info = None',
+            'if BatchedInferencePipeline is not None:',
+            '    try:',
+            '        bp = BatchedInferencePipeline(model=m)',
+            '        segs, info = bp.transcribe(audio, language=lang_arg, batch_size=batch_sz, beam_size=1, best_of=1, vad_filter=True, vad_parameters=vad_opts, condition_on_previous_text=False)',
+            '    except Exception:',
+            '        segs = None',
+            'if segs is None:',
+            '    try:',
+            '        segs, info = m.transcribe(audio, language=lang_arg, beam_size=1, best_of=1, vad_filter=True, vad_parameters=vad_opts, hallucination_silence_threshold=1.5, condition_on_previous_text=False)',
+            '    except TypeError:',
+            '        segs, info = m.transcribe(audio, language=lang_arg, beam_size=1, vad_filter=True, condition_on_previous_text=False)',
             'def fmt(t):',
+            '    t = max(0.0, float(t))',
             '    h = int(t // 3600)',
             '    mn = int((t % 3600) // 60)',
             '    s = t % 60',
             '    return f"{h:02d}:{mn:02d}:{s:06.3f}"',
+            'def split_tight_cues(sg):',
+            '    txt = (sg.text or "").strip()',
+            '    if not txt: return []',
+            '    st, en = float(sg.start), float(sg.end)',
+            '    max_d = max(2.0, min(6.5, len(txt) * 0.24 + 1.3))',
+            '    if (en - st) > max_d + 1.8: st = max(st, en - max_d)',
+            '    return [(max(0.0, st), max(st + 0.4, en), txt)]',
             'cnt = 0',
             'with open(out_vtt, "w", encoding="utf-8") as f:',
             '    f.write("WEBVTT\\n\\n")',
             '    f.flush()',
             '    for sg in segs:',
-            '        txt = sg.text.strip()',
-            '        if txt:',
-            '            f.write(f"{fmt(sg.start)} --> {fmt(sg.end)}\\n{txt}\\n\\n")',
+            '        for st, en, txt in split_tight_cues(sg):',
+            '            if en <= st: en = st + 0.4',
+            '            f.write(f"{fmt(st)} --> {fmt(en)}\\n{txt}\\n\\n")',
             '            f.flush()',
             '            cnt += 1',
-            '            print(f"PROGRESS {sg.end:.1f} {cnt} {txt[:40]}", flush=True)',
+            '            print(f"PROGRESS {en:.1f} {cnt} {txt[:40]}", flush=True)',
             'print(f"DONE {cnt}", flush=True)'
         ].join('\n');
 
@@ -1122,18 +1227,66 @@ setInterval(() => {
     }
 }, 30 * 60 * 1000).unref();
 
-const server = http.createServer((req, res) => {
-    const urlObj = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
-    const pathname = urlObj.pathname;
+const authFailByIp = new Map(); // ip -> { count, resetAt, bannedUntil }
+function getRemoteClientIp(req) {
+    const rawRem = String((req.socket && req.socket.remoteAddress) || 'unknown').replace(/^::ffff:/i, '');
+    if (rawRem === '127.0.0.1' || rawRem === '::1') {
+        const xff = String(req.headers['x-forwarded-for'] || '').trim();
+        if (xff) return xff.split(',').pop().trim().replace(/^::ffff:/i, '');
+    }
+    return rawRem;
+}
+setInterval(() => {
+    const now = Date.now();
+    for (const [ip, rec] of authFailByIp.entries()) {
+        if (now > rec.resetAt && now > (rec.bannedUntil || 0)) authFailByIp.delete(ip);
+    }
+}, 5 * 60 * 1000).unref();
 
-    // 公開ヘルスチェック以外は必須認証 (Funnel公開URLからの不正アクセスを遮断)
+const server = http.createServer((req, res) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+
+    const rawUrl = String(req.url || '');
+    if (rawUrl.length > 2048 || rawUrl.includes('\0')) {
+        return sendJson(res, 400, { error: 'Bad Request' });
+    }
+    let urlObj;
+    try {
+        urlObj = new URL(rawUrl, 'http://localhost');
+    } catch (e) {
+        return sendJson(res, 400, { error: 'Malformed URL' });
+    }
+    const pathname = urlObj.pathname;
+    const clientIp = getRemoteClientIp(req);
+
+    // 公開ヘルスチェック以外は必須認証 (Funnel公開URLからの総当たり攻撃・不正アクセスを自動遮断)
     if (pathname === '/' && req.method === 'GET') {
-        return sendJson(res, 200, { service: 'StreamCast Expansion ROM & Compute Node', status: 'online', version: 2 });
+        return sendJson(res, 200, { status: 'ok' });
+    }
+
+    const nowMs = Date.now();
+    const failRec = authFailByIp.get(clientIp);
+    if (failRec && failRec.bannedUntil && nowMs < failRec.bannedUntil) {
+        return sendJson(res, 429, { error: 'Too Many Failed Attempts' });
     }
 
     if (!checkAuth(req)) {
-        return sendJson(res, 401, { error: 'Unauthorized: Invalid X-Storage-Token' });
+        const nextRec = (failRec && nowMs < failRec.resetAt) ? failRec : { count: 0, resetAt: nowMs + 10 * 60 * 1000, bannedUntil: 0 };
+        nextRec.count++;
+        if (nextRec.count >= 10) {
+            nextRec.bannedUntil = nowMs + 30 * 60 * 1000;
+            console.warn(`[Security] Banned IP ${clientIp} for 30m after ${nextRec.count} failed auth attempts`);
+        }
+        if (authFailByIp.size > 5000) {
+            const oldest = authFailByIp.keys().next().value;
+            if (oldest) authFailByIp.delete(oldest);
+        }
+        authFailByIp.set(clientIp, nextRec);
+        return sendJson(res, 401, { error: 'Unauthorized' });
     }
+    if (failRec) authFailByIp.delete(clientIp);
 
     if (pathname === '/health' && req.method === 'GET') {
         const disk = getDiskStats();
@@ -1405,12 +1558,13 @@ const server = http.createServer((req, res) => {
     // /files/:videoId/... -> ファイル保存・取得 (Range対応)・削除
     if (pathname.startsWith('/files/')) {
         const rel = pathname.slice('/files/'.length);
-        const targetPath = safeResolvePath(rel);
-        if (!targetPath) return sendJson(res, 400, { error: 'Invalid path' });
+        const isWriteOp = req.method === 'PUT' || req.method === 'DELETE';
+        const targetPath = safeResolvePath(rel, { allowRoot: false, forWrite: req.method === 'PUT' });
+        if (!targetPath) return sendJson(res, 400, { error: 'Invalid or forbidden path' });
 
         if (req.method === 'PUT') {
             fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-            const tmpPath = `${targetPath}.uploading_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+            const tmpPath = `${targetPath}.uploading_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
             const ws = fs.createWriteStream(tmpPath, { highWaterMark: 512 * 1024 });
             const hash = crypto.createHash('sha256');
             let received = 0;
@@ -1428,23 +1582,26 @@ const server = http.createServer((req, res) => {
                     const finalSize = fs.statSync(targetPath).size;
                     sendJson(res, 200, { ok: true, path: rel, size: finalSize, received, sha256: actualSha });
                 } catch (err) {
-                    sendJson(res, 500, { error: err.message });
+                    sendJson(res, 500, { error: 'Write failed' });
                 }
             });
-            ws.on('error', err => {
+            ws.on('error', () => {
                 try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch (e) {}
-                sendJson(res, 500, { error: err.message });
+                sendJson(res, 500, { error: 'Write stream error' });
             });
             return;
         }
 
         if (req.method === 'DELETE') {
+            if (targetPath === ROOT_DIR || targetPath === WORK_ROOT) {
+                return sendJson(res, 403, { error: 'Cannot delete root directory' });
+            }
             if (!fs.existsSync(targetPath)) return sendJson(res, 200, { ok: true, deleted: false });
             try {
                 fs.rmSync(targetPath, { recursive: true, force: true });
                 return sendJson(res, 200, { ok: true, deleted: true });
             } catch (e) {
-                return sendJson(res, 500, { error: e.message });
+                return sendJson(res, 500, { error: 'Delete failed' });
             }
         }
 
@@ -1492,8 +1649,15 @@ const server = http.createServer((req, res) => {
     if (pathname.startsWith('/chunk-upload/') && req.method === 'PUT') {
         const parts = pathname.slice('/chunk-upload/'.length).split('/');
         if (parts.length !== 3) return sendJson(res, 400, { error: 'Invalid chunk path' });
-        const [videoId, uploadId, partIdx] = parts.map(decodeURIComponent);
-        if (!/^\d+$/.test(partIdx)) return sendJson(res, 400, { error: 'Invalid part index' });
+        const decoded = parts.map(safeDecodeURIComponent);
+        if (decoded.some(x => x === null)) return sendJson(res, 400, { error: 'Malformed URI component' });
+        const [videoId, uploadId, partIdx] = decoded;
+        if (!/^[a-zA-Z0-9_-]{1,80}$/.test(videoId) || !/^[a-zA-Z0-9_-]{1,80}$/.test(uploadId)) {
+            return sendJson(res, 400, { error: 'Invalid chunk identifiers' });
+        }
+        if (!/^\d{1,4}$/.test(partIdx) || parseInt(partIdx, 10) > 2500) {
+            return sendJson(res, 400, { error: 'Invalid part index' });
+        }
         const partDir = safeResolvePath(`_chunks/${videoId}_${uploadId}`);
         if (!partDir) return sendJson(res, 400, { error: 'Invalid chunk dir' });
         fs.mkdirSync(partDir, { recursive: true });
@@ -1501,7 +1665,7 @@ const server = http.createServer((req, res) => {
         const ws = fs.createWriteStream(partFile, { highWaterMark: 512 * 1024 });
         req.pipe(ws);
         ws.on('finish', () => sendJson(res, 200, { ok: true, partIdx: parseInt(partIdx, 10) }));
-        ws.on('error', err => sendJson(res, 500, { error: err.message }));
+        ws.on('error', () => sendJson(res, 500, { error: 'Chunk write failed' }));
         return;
     }
 
@@ -1509,18 +1673,20 @@ const server = http.createServer((req, res) => {
     if (pathname.startsWith('/chunk-commit/') && req.method === 'POST') {
         const parts = pathname.slice('/chunk-commit/'.length).split('/');
         if (parts.length !== 2) return sendJson(res, 400, { error: 'Invalid commit path' });
-        const [videoId, uploadId] = parts.map(decodeURIComponent);
-        const bodyChunks = [];
-        req.on('data', c => bodyChunks.push(c));
-        req.on('end', async () => {
+        const decoded = parts.map(safeDecodeURIComponent);
+        if (decoded.some(x => x === null)) return sendJson(res, 400, { error: 'Malformed URI component' });
+        const [videoId, uploadId] = decoded;
+        if (!/^[a-zA-Z0-9_-]{1,80}$/.test(videoId) || !/^[a-zA-Z0-9_-]{1,80}$/.test(uploadId)) {
+            return sendJson(res, 400, { error: 'Invalid commit identifiers' });
+        }
+        readJsonBody(req, 1024 * 1024).then(async (payload) => {
             try {
-                const payload = JSON.parse(Buffer.concat(bodyChunks).toString('utf8'));
                 const relPath = String(payload.relPath || '').replace(/^\/+/, '');
                 const totalParts = parseInt(payload.totalParts, 10);
                 const expectedSha = String(payload.expectedSha256 || '').trim().toLowerCase();
-                const targetPath = safeResolvePath(`${videoId}/${relPath}`);
+                const targetPath = safeResolvePath(`${videoId}/${relPath}`, { allowRoot: false, forWrite: true });
                 const partDir = safeResolvePath(`_chunks/${videoId}_${uploadId}`);
-                if (!targetPath || !partDir || !totalParts || totalParts <= 0) {
+                if (!targetPath || !partDir || !totalParts || totalParts <= 0 || totalParts > 2500) {
                     return sendJson(res, 400, { error: 'Invalid commit parameters' });
                 }
                 fs.mkdirSync(path.dirname(targetPath), { recursive: true });
@@ -1560,9 +1726,9 @@ const server = http.createServer((req, res) => {
                 try { fs.rmSync(partDir, { recursive: true, force: true }); } catch (e) {}
                 return sendJson(res, 200, { ok: true, size: fs.statSync(targetPath).size, sha256: actualSha });
             } catch (err) {
-                return sendJson(res, 500, { error: err.message });
+                return sendJson(res, 500, { error: 'Commit failed' });
             }
-        });
+        }).catch(err => sendJson(res, 400, { error: err.message }));
         return;
     }
 
@@ -1571,7 +1737,8 @@ const server = http.createServer((req, res) => {
 
 server.keepAliveTimeout = 60000;
 server.requestTimeout = 0;
-server.headersTimeout = 0;
+server.headersTimeout = 30000;
+server.maxHeadersCount = 50;
 
 probeComputeCapabilities().finally(() => {
     server.listen(config.port, config.host, () => {

@@ -4,7 +4,10 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>プレイリスト - StreamCast</title>
-    <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22 fill=%22%2300a8e1%22>▶</text></svg>">
+    <link rel="icon" type="image/svg+xml" href="/video/favicon.svg">
+    <link rel="icon" type="image/png" sizes="32x32" href="/video/favicon-32x32.png">
+    <link rel="shortcut icon" href="/video/favicon.ico">
+    <link rel="apple-touch-icon" sizes="180x180" href="/video/apple-touch-icon.png">
     <link rel="manifest" href="/video/manifest.json">
     <meta name="theme-color" content="#00a8e1">
     
@@ -12,7 +15,7 @@
     <link rel="preconnect" href="https://cdnjs.cloudflare.com" crossorigin>
     <script src="https://cdn.tailwindcss.com"></script>
     <script src="/video/ui-dialog.js"></script>
-    <script src="/video/common.js"></script>
+    <script src="/video/common.js?v=15"></script>
     <script>
         tailwind.config = {
             darkMode: 'class',
@@ -33,43 +36,48 @@
     </script>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
     <style>
-        @import url('https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@300;400;500;700;900&display=swap');
         body {
             font-family: 'Noto Sans JP', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
             background-color: #090d16;
             color: #ffffff;
         }
     </style>
+    <link rel="preconnect" href="https://fonts.googleapis.com" crossorigin>
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@300;400;500;700;900&display=swap" media="print" onload="this.media='all'">
 </head>
-<body class="bg-[#090d16] text-white min-h-screen flex flex-col">
+<body class="bg-[#070b14] text-white min-h-screen flex flex-col">
 
     <!-- ヘッダー -->
-    <header class="fixed top-0 w-full h-16 bg-[#090d16]/95 border-b border-white/10 backdrop-blur-md flex items-center justify-between px-4 md:px-8 z-50 gap-4">
-        <a href="/video/" class="flex items-center gap-1.5 text-xl font-black tracking-tight text-white flex-shrink-0">
-            <i class="fas fa-play-circle text-[#00a8e1] mr-1"></i><span>Stream</span><span class="text-[#00a8e1]">Cast</span>
+    <header class="fixed top-0 w-full h-14 sm:h-16 bg-[#070b14]/95 border-b border-white/10 backdrop-blur-xl flex items-center justify-between px-3 sm:px-6 lg:px-8 z-50 gap-2 sm:gap-4">
+        <a href="/video/" class="flex items-center gap-1 text-[17px] sm:text-xl font-black tracking-tight text-white shrink-0 whitespace-nowrap">
+            <i class="fas fa-play-circle text-[#00a8e1] mr-0.5 sm:mr-1"></i><span>Stream</span><span class="text-[#00a8e1]">Cast</span>
         </a>
 
         <!-- 検索バー -->
-        <div class="flex-1 max-w-xl relative hidden sm:block">
+        <div class="flex-1 min-w-0 max-w-xl relative hidden sm:block">
             <form onsubmit="handleHeaderSearch(event)" class="relative flex items-center">
                 <input type="text" id="header-search-input" placeholder="検索..."
-                    class="w-full bg-[#161f30] border border-white/10 rounded-full py-2 pl-10 pr-10 text-xs text-white placeholder-gray-400 focus:outline-none focus:border-[#00a8e1] transition-all">
+                    class="w-full bg-[#0f1625] border border-white/12 rounded-full py-2 pl-10 pr-10 text-xs text-white placeholder-gray-400 focus:outline-none focus:border-[#00a8e1] transition-all">
                 <i class="fas fa-search absolute left-3.5 text-gray-400 text-xs"></i>
             </form>
         </div>
 
-        <div class="flex items-center gap-2.5 flex-shrink-0">
-            <a href="/video/search.html" class="sm:hidden text-gray-300 hover:text-white p-2">
+        <div class="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <a href="/video/search.html" class="sm:hidden w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-gray-200 text-xs">
                 <i class="fas fa-search"></i>
             </a>
-            <a href="/video/" class="text-xs font-bold text-gray-300 hover:text-white px-3 py-1.5 rounded-full bg-white/5 hover:bg-white/10 transition-colors flex items-center gap-1.5">
-                <i class="fas fa-home"></i> <span class="hidden sm:inline">ホーム</span>
+            <a href="/video/" class="inline-flex text-xs font-bold text-gray-300 hover:text-white px-2.5 py-1.5 rounded-lg hover:bg-white/10 transition-colors items-center gap-1.5 whitespace-nowrap shrink-0">
+                <i class="fas fa-home text-[#00a8e1]"></i> <span class="hidden sm:inline">ホーム</span>
             </a>
-            <a href="/video/manage.html" id="nav-studio-btn" class="hidden text-xs font-bold text-white px-3.5 py-1.5 rounded-full bg-[#00a8e1]/20 hover:bg-[#00a8e1]/30 text-[#00a8e1] border border-[#00a8e1]/30 transition-colors flex items-center gap-1.5">
+            <a href="/video/shorts.html" class="hidden md:inline-flex text-xs font-bold text-gray-300 hover:text-white px-2.5 py-1.5 rounded-lg hover:bg-white/10 transition-colors items-center gap-1.5 whitespace-nowrap shrink-0">
+                <i class="fas fa-bolt text-[#00a8e1]"></i> <span>ショート</span>
+            </a>
+            <a href="/video/manage.html" id="nav-studio-btn" class="hidden text-xs font-bold px-3 py-1.5 rounded-full bg-[#00a8e1]/15 hover:bg-[#00a8e1]/25 text-[#00a8e1] border border-[#00a8e1]/30 transition-colors items-center gap-1.5 whitespace-nowrap shrink-0">
                 <i class="fas fa-sliders-h"></i> <span>Studio</span>
             </a>
-            <div id="user-area" class="flex items-center">
-                <a href="/video/login.html" id="btn-login" class="bg-[#00a8e1] hover:bg-[#1a98ff] text-white px-4 py-1.5 rounded-full text-xs font-bold shadow-md transition-colors">ログイン</a>
+            <div id="user-area" class="flex items-center shrink-0">
+                <a href="/video/login.html" id="btn-login" class="bg-[#00a8e1] hover:bg-[#1a98ff] text-white px-3.5 py-1.5 rounded-full text-xs font-bold shadow-md transition-colors whitespace-nowrap">ログイン</a>
                 <a href="#" id="user-profile-link" class="hidden flex items-center gap-2">
                     <div id="user-avatar" class="w-8 h-8 rounded-full bg-[#00a8e1] flex items-center justify-center text-xs font-bold text-white bg-cover bg-center border border-white/20">?</div>
                 </a>
@@ -78,7 +86,7 @@
     </header>
 
     <!-- メインコンテンツ -->
-    <main class="flex-1 max-w-[1500px] w-full mx-auto px-4 md:px-8 pt-24 pb-16">
+    <main class="flex-1 max-w-[1500px] w-full mx-auto px-4 md:px-8 pt-[68px] sm:pt-20 pb-8">
 
         <!-- ========================================== -->
         <!-- VIEW 1: プレイリスト詳細画面 (?id=... がある場合) -->
@@ -164,7 +172,7 @@
                         </div>
                         <div class="grid grid-cols-2 gap-2">
                             <button id="btn-anilist-enrich" type="button" onclick="enrichPlaylistFromAniList()" class="bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/30 text-sky-300 font-bold py-2 px-2.5 rounded-xl text-[11px] flex items-center justify-center gap-1.5 transition-colors" title="AniList公式APIから制作会社・ジャンル・次回放送日・ポスターを取得">
-                                <i class="fas fa-wand-magic-sparkles"></i> <span>公式情報取得</span>
+                                <i class="fas fa-magnifying-glass"></i> <span>公式情報取得</span>
                             </button>
                             <button id="btn-detect-intros" type="button" onclick="detectSeasonIntrosNow()" class="bg-purple-500/15 hover:bg-purple-500/25 border border-purple-500/30 text-purple-300 font-bold py-2 px-2.5 rounded-xl text-[11px] flex items-center justify-center gap-1.5 transition-colors" title="話数間の音声相関解析でOP/ED区間を自動検出しスキップボタンを有効化">
                                 <i class="fas fa-forward"></i> <span>OP/ED自動検出</span>
@@ -207,7 +215,7 @@
                         <div class="flex flex-wrap items-center justify-between gap-2">
                             <div class="flex items-center gap-2.5 min-w-0">
                                 <span id="detail-intro-icon" class="w-7 h-7 rounded-lg bg-sky-500/15 text-sky-400 flex items-center justify-center shrink-0">
-                                    <i class="fas fa-magic"></i>
+                                    <i class="fas fa-scissors"></i>
                                 </span>
                                 <div class="min-w-0">
                                     <div class="flex items-center gap-2 flex-wrap">
@@ -228,7 +236,7 @@
                             </div>
                         </div>
                         <div id="detail-intro-bar-wrap" class="w-full h-2 rounded-full bg-black/50 overflow-hidden border border-white/5">
-                            <div id="detail-intro-progress-bar" class="h-full bg-gradient-to-r from-sky-500 to-cyan-400 transition-all duration-300" style="width:0%"></div>
+                            <div id="detail-intro-progress-bar" class="h-full bg-[#00a8e1] transition-all duration-300" style="width:0%"></div>
                         </div>
                         <div id="detail-intro-counts" class="flex flex-wrap items-center gap-3 text-[11px] text-gray-300"></div>
                         <div id="detail-intro-details-list" class="hidden max-h-64 overflow-y-auto divide-y divide-white/5 bg-black/25 rounded-xl border border-white/5 px-3 py-1"></div>
@@ -347,7 +355,7 @@
     </div>
 
     <!-- フッター -->
-    <footer class="mt-auto border-t border-white/10 bg-[#090d16] py-8 pb-24 md:pb-8 text-center text-xs text-gray-500">
+    <footer class="mt-auto border-t border-white/10 bg-[#070b14] py-6 pb-20 md:pb-6 text-center text-xs text-gray-500">
         <div class="flex items-center justify-center gap-1.5 text-base font-black text-white mb-2">
             <i class="fas fa-play-circle text-[#00a8e1]"></i><span>Stream</span><span class="text-[#00a8e1]">Cast</span>
         </div>
@@ -355,29 +363,33 @@
     </footer>
 
     <!-- モバイル用 ボトムナビゲーションバー -->
-    <nav class="md:hidden fixed bottom-0 left-0 right-0 h-16 bg-[#00050d]/95 backdrop-blur-xl border-t border-white/10 z-50 flex items-center justify-around px-2 text-[10px] font-bold">
-        <a href="/video/" class="flex flex-col items-center gap-1 text-gray-400 hover:text-white transition-colors">
-            <i class="fas fa-home text-base"></i>
-            <span>ホーム</span>
+    <nav class="md:hidden fixed bottom-0 left-0 right-0 h-16 bg-[#00050d]/95 backdrop-blur-xl border-t border-white/10 z-50 flex items-center justify-around px-1 text-[9.5px] font-bold">
+        <a href="/video/" class="flex-1 min-w-0 flex flex-col items-center justify-center gap-1 text-gray-400 hover:text-white transition-colors">
+            <i class="fas fa-home text-[15px]"></i>
+            <span class="truncate">ホーム</span>
         </a>
-        <a href="/video/search.html" class="flex flex-col items-center gap-1 text-gray-400 hover:text-white transition-colors">
-            <i class="fas fa-search text-base"></i>
-            <span>検索</span>
+        <a href="/video/shorts.html" class="flex-1 min-w-0 flex flex-col items-center justify-center gap-1 text-gray-400 hover:text-white transition-colors">
+            <i class="fas fa-bolt text-[15px]"></i>
+            <span class="truncate">ショート</span>
         </a>
-        <a href="/video/playlist.html" class="flex flex-col items-center gap-1 text-[#00a8e1]">
-            <i class="fas fa-list text-base"></i>
-            <span>リスト</span>
+        <a href="/video/search.html" class="flex-1 min-w-0 flex flex-col items-center justify-center gap-1 text-gray-400 hover:text-white transition-colors">
+            <i class="fas fa-search text-[15px]"></i>
+            <span class="truncate">検索</span>
         </a>
-        <a href="/video/live.html" class="flex flex-col items-center gap-1 text-gray-400 hover:text-white transition-colors">
+        <a href="/video/playlist.html" class="flex-1 min-w-0 flex flex-col items-center justify-center gap-1 text-[#00a8e1]">
+            <i class="fas fa-list text-[15px]"></i>
+            <span class="truncate">リスト</span>
+        </a>
+        <a href="/video/live.html" class="flex-1 min-w-0 flex flex-col items-center justify-center gap-1 text-gray-400 hover:text-white transition-colors">
             <span class="relative">
-                <i class="fas fa-broadcast-tower text-base"></i>
-                <span class="absolute -top-1 -right-1 w-2 h-2 rounded-full bg-red-500 animate-pulse"></span>
+                <i class="fas fa-broadcast-tower text-[15px]"></i>
+                <span class="absolute -top-1 -right-1 w-1.5 h-1.5 rounded-full bg-red-500"></span>
             </span>
-            <span>ライブTV</span>
+            <span class="truncate">ライブ</span>
         </a>
-        <a href="/video/login.html" id="mobile-bottom-user-link" class="flex flex-col items-center gap-1 text-gray-400 hover:text-white transition-colors">
-            <i class="fas fa-user-circle text-base"></i>
-            <span>マイページ</span>
+        <a href="/video/login.html" id="mobile-bottom-user-link" class="flex-1 min-w-0 flex flex-col items-center justify-center gap-1 text-gray-400 hover:text-white transition-colors">
+            <i class="fas fa-user-circle text-[15px]"></i>
+            <span class="truncate">マイページ</span>
         </a>
     </nav>
 
@@ -495,7 +507,7 @@
             if (autoSyncSel) autoSyncSel.value = String(pl.auto_sync_interval_hours || 0);
 
             const visBadge = document.getElementById('detail-vis-badge');
-            visBadge.textContent = pl.visibility === 'private' ? '🔒 非公開' : '🌐 公開';
+            visBadge.textContent = pl.visibility === 'private' ? '非公開' : '公開';
 
             const allVideos = pl.videos || [];
             const seasons = Array.isArray(pl.seasons) && pl.seasons.length > 0
@@ -545,10 +557,11 @@
             const activeSeasonObj = seasons.find(s => Number(s.season_number) === Number(activeDetailSeason)) || seasons[0];
             const resolveThumbSrc = (t, fallbackVid, fallbackThumb) => {
                 if (t) {
-                    if (t.startsWith('/') || t.startsWith('http')) return t;
-                    return `/video/stream/${encodeURIComponent(t)}/thumbnail.jpg`;
+                    const s = String(t).trim();
+                    if (s.startsWith('/') || /^https?:\/\//i.test(s)) return escapeHtml(s);
+                    return `/video/stream/${encodeURIComponent(s)}/thumbnail.jpg`;
                 }
-                return (fallbackVid && fallbackThumb) ? `/video/stream/${fallbackVid}/${fallbackThumb}` : '/video/default_thumb.jpg';
+                return (fallbackVid && fallbackThumb) ? `/video/stream/${encodeURIComponent(fallbackVid)}/${encodeURIComponent(fallbackThumb)}` : '/video/default_thumb.jpg';
             };
             const coverThumb = pl.thumbnail
                 ? pl.thumbnail
@@ -707,7 +720,7 @@
             }
 
             listContainer.innerHTML = displayList.map(({ v, epNum }) => {
-                const thumb = v.thumbnail ? `/video/stream/${v.video_id}/${v.thumbnail}` : '/video/default_thumb.jpg';
+                const thumb = v.thumbnail ? `/video/stream/${encodeURIComponent(v.video_id)}/${encodeURIComponent(v.thumbnail)}` : '/video/default_thumb.jpg';
                 const dur = Number(v.duration) || 0;
                 const pos = Number(v.watch_position) || 0;
                 const pct = dur > 0 ? Math.min(100, Math.round((pos / dur) * 100)) : 0;
@@ -927,7 +940,7 @@
                 const ex = data && data.existingSummary;
                 if (btn) {
                     btn.disabled = false;
-                    btn.innerHTML = '<i class="fas fa-magic"></i><span>OP/ED自動検出</span>';
+                    btn.innerHTML = '<i class="fas fa-scissors"></i><span>OP/ED自動検出</span>';
                 }
                 if (ex && (ex.withOp > 0 || ex.withEd > 0) && introPanelDismissedKey !== key) {
                     panel.classList.remove('hidden');
@@ -975,7 +988,7 @@
                 pctEl.textContent = `${pct}%`;
                 barWrap.classList.remove('hidden');
                 barEl.style.width = `${pct}%`;
-                barEl.className = 'h-full bg-gradient-to-r from-sky-500 to-cyan-400 transition-all duration-300';
+                barEl.className = 'h-full bg-[#00a8e1] transition-all duration-300';
                 const epProg = data.totalEpisodes > 0 ? `<span><i class="fas fa-film text-sky-400 mr-1"></i>進捗: <strong class="text-white">${data.currentIndex || 0} / ${data.totalEpisodes}話</strong></span>` : '';
                 countsEl.innerHTML = `${epProg}<span class="text-gray-400">ページを閉じても処理は継続します</span>`;
                 dismissBtn.classList.add('hidden');
@@ -996,7 +1009,7 @@
                 pctEl.textContent = '100%';
                 barWrap.classList.remove('hidden');
                 barEl.style.width = '100%';
-                barEl.className = 'h-full bg-gradient-to-r from-emerald-500 to-teal-400 transition-all duration-300';
+                barEl.className = 'h-full bg-emerald-500 transition-all duration-300';
                 const opCl = data.opClusters > 1 ? ` (${data.opClusters}パターン)` : '';
                 const edCl = data.edClusters > 1 ? ` (${data.edClusters}パターン)` : '';
                 countsEl.innerHTML = `
@@ -1007,7 +1020,7 @@
                 renderIntroDetailsRows(data.details || []);
                 if (btn) {
                     btn.disabled = false;
-                    btn.innerHTML = '<i class="fas fa-magic"></i><span>OP/ED再検出</span>';
+                    btn.innerHTML = '<i class="fas fa-scissors"></i><span>OP/ED再検出</span>';
                 }
             } else if (data.status === 'error') {
                 panel.className = 'mb-4 rounded-2xl bg-[#161f30] border border-red-500/30 p-4 space-y-2.5 shadow-lg';
@@ -1025,7 +1038,7 @@
                 document.getElementById('detail-intro-details-list').classList.add('hidden');
                 if (btn) {
                     btn.disabled = false;
-                    btn.innerHTML = '<i class="fas fa-magic"></i><span>OP/ED自動検出</span>';
+                    btn.innerHTML = '<i class="fas fa-scissors"></i><span>OP/ED自動検出</span>';
                 }
             }
         }
@@ -1104,7 +1117,7 @@
             });
             if (r.aborted) return;
             if (!r.ok) {
-                if (btn) { btn.disabled = false; btn.innerHTML = '<i class="fas fa-magic"></i><span>OP/ED自動検出</span>'; }
+                if (btn) { btn.disabled = false; btn.innerHTML = '<i class="fas fa-scissors"></i><span>OP/ED自動検出</span>'; }
                 return await uiAlert(r.error || '解析を開始できませんでした', 'エラー');
             }
             if (typeof uiToast === 'function') uiToast(r.data.message || `シーズン${seasonNum}のOP/ED検出を開始しました`, 'info', 4000);
@@ -1162,10 +1175,10 @@
                 empty.classList.add('hidden');
                 grid.innerHTML = playlists.map(pl => {
                     const thumbUrl = (pl.first_thumbnail && pl.first_video_id) 
-                        ? `/video/stream/${pl.first_video_id}/${pl.first_thumbnail}` 
+                        ? `/video/stream/${encodeURIComponent(pl.first_video_id)}/${encodeURIComponent(pl.first_thumbnail)}` 
                         : '/video/default_thumb.jpg';
                     return `
-                        <div onclick="window.location.href='/video/playlist.html?id=${pl.id}'" class="bg-[#161f30] border border-white/10 hover:border-[#00a8e1]/40 rounded-2xl overflow-hidden group cursor-pointer shadow-xl transition-all hover:scale-[1.02]">
+                        <div onclick="window.location.href='/video/playlist.html?id=${encodeURIComponent(pl.id)}'" class="bg-[#161f30] border border-white/10 hover:border-[#00a8e1]/40 rounded-2xl overflow-hidden group cursor-pointer shadow-xl transition-all hover:scale-[1.02]">
                             <div class="relative aspect-video bg-black">
                                 <img src="${thumbUrl}" loading="lazy" decoding="async" class="w-full h-full object-cover">
                                 <div class="absolute inset-y-0 right-0 w-2/5 bg-black/80 backdrop-blur-sm flex flex-col items-center justify-center text-white">

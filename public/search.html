@@ -4,14 +4,17 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>検索 - StreamCast</title>
-    <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22 fill=%22%2300a8e1%22>▶</text></svg>">
+    <link rel="icon" type="image/svg+xml" href="/video/favicon.svg">
+    <link rel="icon" type="image/png" sizes="32x32" href="/video/favicon-32x32.png">
+    <link rel="shortcut icon" href="/video/favicon.ico">
+    <link rel="apple-touch-icon" sizes="180x180" href="/video/apple-touch-icon.png">
     <link rel="manifest" href="/video/manifest.json">
     <meta name="theme-color" content="#00a8e1">
     
     <link rel="preconnect" href="https://cdn.tailwindcss.com" crossorigin>
     <link rel="preconnect" href="https://cdnjs.cloudflare.com" crossorigin>
     <script src="https://cdn.tailwindcss.com"></script>
-    <script src="/video/common.js"></script>
+    <script src="/video/common.js?v=15"></script>
     <script src="/video/ui-dialog.js"></script>
     <script>
         tailwind.config = {
@@ -33,7 +36,6 @@
     </script>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
     <style>
-        @import url('https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@300;400;500;700;900&display=swap');
         body {
             font-family: 'Noto Sans JP', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
             background-color: #090d16;
@@ -44,50 +46,53 @@
         .custom-scroll::-webkit-scrollbar-thumb { background: #1f2d47; border-radius: 3px; }
         .custom-scroll::-webkit-scrollbar-thumb:hover { background: #00a8e1; }
     </style>
+    <link rel="preconnect" href="https://fonts.googleapis.com" crossorigin>
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@300;400;500;700;900&display=swap" media="print" onload="this.media='all'">
 </head>
-<body class="bg-[#090d16] text-white min-h-screen flex flex-col">
+<body class="bg-[#070b14] text-white min-h-screen flex flex-col">
 
     <!-- ヘッダー -->
-    <header class="fixed top-0 w-full h-16 bg-[#090d16]/95 border-b border-white/10 backdrop-blur-md flex items-center justify-between px-4 md:px-8 z-50 gap-4">
+    <header class="fixed top-0 w-full h-14 sm:h-16 bg-[#070b14]/95 border-b border-white/10 backdrop-blur-xl flex items-center justify-between px-3 sm:px-6 lg:px-8 z-50 gap-2 sm:gap-4">
         <!-- ロゴ -->
-        <a href="/video/" class="flex items-center gap-1.5 text-xl font-black tracking-tight text-white flex-shrink-0">
-            <i class="fas fa-play-circle text-[#00a8e1] text-2xl sm:text-xl"></i>
+        <a href="/video/" class="flex items-center gap-1 text-lg sm:text-xl font-black tracking-tight text-white shrink-0 whitespace-nowrap">
+            <i class="fas fa-play-circle text-[#00a8e1] text-lg sm:text-xl mr-0.5"></i>
             <span class="hidden sm:inline">Stream</span><span class="hidden sm:inline text-[#00a8e1]">Cast</span>
         </a>
 
         <!-- 検索バー -->
-        <div class="flex-1 max-w-2xl relative">
+        <div class="flex-1 min-w-0 max-w-2xl relative">
             <form onsubmit="handleSearchSubmit(event)" class="relative flex items-center">
-                <input type="text" id="search-input" placeholder="タイトル、タグ、チャンネル、キーワードで検索..."
+                <input type="text" id="search-input" placeholder="タイトル・タグ・セリフで検索..."
                     autocomplete="off"
-                    class="w-full bg-[#161f30] border border-white/10 rounded-full py-2.5 pl-11 pr-24 text-sm text-white placeholder-gray-400 focus:outline-none focus:border-[#00a8e1] transition-all">
-                <i class="fas fa-search absolute left-4 text-gray-400 text-sm"></i>
-                <button type="button" id="clear-search-btn" onclick="clearSearch()" class="hidden absolute right-14 text-gray-400 hover:text-white text-xs p-1">
+                    class="w-full min-w-0 bg-[#0f1625] border border-white/12 rounded-full py-2 sm:py-2.5 pl-9 sm:pl-11 pr-16 sm:pr-20 text-xs sm:text-sm text-white placeholder-gray-400 focus:outline-none focus:border-[#00a8e1] transition-all">
+                <i class="fas fa-search absolute left-3 sm:left-4 text-gray-400 text-xs sm:text-sm pointer-events-none"></i>
+                <button type="button" id="clear-search-btn" onclick="clearSearch()" class="hidden absolute right-14 sm:right-16 text-gray-400 hover:text-white text-xs p-1">
                     <i class="fas fa-times-circle"></i>
                 </button>
-                <button type="submit" class="absolute right-1.5 bg-[#00a8e1] hover:bg-[#1a98ff] text-white px-3.5 py-1.5 rounded-full text-xs font-bold transition-colors">
+                <button type="submit" class="absolute right-1 sm:right-1.5 bg-[#00a8e1] hover:bg-[#1a98ff] text-white px-3 sm:px-3.5 py-1 sm:py-1.5 rounded-full text-[11px] sm:text-xs font-bold transition-colors whitespace-nowrap">
                     検索
                 </button>
             </form>
-            <!-- オートサジェスト ドロップダウン -->
-            <div id="search-suggestions" class="hidden absolute top-12 left-0 w-full bg-[#161f30] border border-white/15 rounded-2xl shadow-2xl overflow-hidden z-50 divide-y divide-white/5">
-                <!-- JS動的挿入 -->
-            </div>
+            <div id="search-suggestions" class="hidden absolute top-12 left-0 w-full bg-[#111827] border border-white/15 rounded-2xl shadow-2xl overflow-hidden z-50 divide-y divide-white/5"></div>
         </div>
 
         <!-- 右側メニュー -->
-        <div class="flex items-center gap-2.5 flex-shrink-0">
-            <a href="/video/" class="hidden sm:flex text-xs font-bold text-gray-300 hover:text-white px-3 py-1.5 rounded-full bg-white/5 hover:bg-white/10 transition-colors items-center gap-1.5">
-                <i class="fas fa-home"></i> <span>ホーム</span>
+        <div class="hidden sm:flex items-center gap-1.5 lg:gap-2 shrink-0">
+            <a href="/video/" class="inline-flex text-xs font-bold text-gray-300 hover:text-white px-2.5 py-1.5 rounded-lg hover:bg-white/10 transition-colors items-center gap-1.5 whitespace-nowrap shrink-0">
+                <i class="fas fa-home text-[#00a8e1]"></i> <span>ホーム</span>
             </a>
-            <a href="/video/playlist.html" class="hidden sm:flex text-xs font-bold text-gray-300 hover:text-white px-3 py-1.5 rounded-full bg-white/5 hover:bg-white/10 transition-colors items-center gap-1.5">
-                <i class="fas fa-list"></i> <span>プレイリスト</span>
+            <a href="/video/playlist.html" class="hidden lg:inline-flex text-xs font-bold text-gray-300 hover:text-white px-2.5 py-1.5 rounded-lg hover:bg-white/10 transition-colors items-center gap-1.5 whitespace-nowrap shrink-0">
+                <i class="fas fa-list text-[#00a8e1]"></i> <span>プレイリスト</span>
             </a>
-            <a href="/video/manage.html" id="nav-studio-btn" class="hidden text-xs font-bold text-white px-3.5 py-1.5 rounded-full bg-[#00a8e1]/20 hover:bg-[#00a8e1]/30 text-[#00a8e1] border border-[#00a8e1]/30 transition-colors flex items-center gap-1.5">
+            <a href="/video/shorts.html" class="hidden xl:inline-flex text-xs font-bold text-gray-300 hover:text-white px-2.5 py-1.5 rounded-lg hover:bg-white/10 transition-colors items-center gap-1.5 whitespace-nowrap shrink-0">
+                <i class="fas fa-bolt text-[#00a8e1]"></i> <span>ショート</span>
+            </a>
+            <a href="/video/manage.html" id="nav-studio-btn" class="hidden text-xs font-bold px-3 py-1.5 rounded-full bg-[#00a8e1]/15 hover:bg-[#00a8e1]/25 text-[#00a8e1] border border-[#00a8e1]/30 transition-colors items-center gap-1.5 whitespace-nowrap shrink-0">
                 <i class="fas fa-sliders-h"></i> <span>Studio</span>
             </a>
-            <div id="user-area" class="flex items-center">
-                <a href="/video/login.html" id="btn-login" class="bg-[#00a8e1] hover:bg-[#1a98ff] text-white px-4 py-1.5 rounded-full text-xs font-bold shadow-md transition-colors">ログイン</a>
+            <div id="user-area" class="flex items-center shrink-0">
+                <a href="/video/login.html" id="btn-login" class="bg-[#00a8e1] hover:bg-[#1a98ff] text-white px-3.5 py-1.5 rounded-full text-xs font-bold shadow-md transition-colors whitespace-nowrap">ログイン</a>
                 <a href="#" id="user-profile-link" class="hidden flex items-center gap-2">
                     <div id="user-avatar" class="w-8 h-8 rounded-full bg-[#00a8e1] flex items-center justify-center text-xs font-bold text-white bg-cover bg-center border border-white/20">?</div>
                 </a>
@@ -96,7 +101,7 @@
     </header>
 
     <!-- メインコンテンツ -->
-    <main class="flex-1 max-w-[1500px] w-full mx-auto px-4 md:px-8 pt-24 pb-16">
+    <main class="flex-1 max-w-[1500px] w-full mx-auto px-4 md:px-8 pt-[68px] sm:pt-20 pb-8">
 
         <!-- 検索結果サマリー & フィルタートグル -->
         <div class="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-6 pb-4 border-b border-white/10">
@@ -110,6 +115,10 @@
 
             <!-- フィルター開閉ボタン & ビュー切替 -->
             <div class="flex items-center gap-2 self-start md:self-auto">
+                <button type="button" onclick="runAiSmartSearch()" id="btn-ai-smart-search" class="hidden px-3.5 py-2 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/35 text-xs font-bold text-sky-300 flex items-center gap-1.5 transition-colors">
+                    <i class="fas fa-sparkles"></i>
+                    <span>AI スマート検索</span>
+                </button>
                 <button onclick="toggleFilterDrawer()" id="btn-toggle-filter" class="px-3.5 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-bold text-gray-300 flex items-center gap-2 transition-colors">
                     <i class="fas fa-filter text-[#00a8e1]"></i>
                     <span>フィルター</span>
@@ -189,7 +198,7 @@
         <div class="flex items-center gap-2 overflow-x-auto pb-4 mb-6 custom-scroll">
             <button onclick="setFilter('type', 'all')" id="pill-type-all" class="type-pill px-4 py-1.5 rounded-full text-xs font-bold bg-[#00a8e1] text-white whitespace-nowrap transition-colors">すべて</button>
             <button onclick="setFilter('type', 'video')" id="pill-type-video" class="type-pill px-4 py-1.5 rounded-full text-xs font-bold bg-white/5 hover:bg-white/10 text-gray-300 whitespace-nowrap transition-colors">動画</button>
-            <button onclick="setFilter('type', 'live')" id="pill-type-live" class="type-pill px-4 py-1.5 rounded-full text-xs font-bold bg-white/5 hover:bg-white/10 text-gray-300 whitespace-nowrap transition-colors">🔴 ライブ配信</button>
+            <button onclick="setFilter('type', 'live')" id="pill-type-live" class="type-pill px-4 py-1.5 rounded-full text-xs font-bold bg-white/5 hover:bg-white/10 text-gray-300 whitespace-nowrap transition-colors">ライブ配信</button>
             <button onclick="setFilter('type', 'channel')" id="pill-type-channel" class="type-pill px-4 py-1.5 rounded-full text-xs font-bold bg-white/5 hover:bg-white/10 text-gray-300 whitespace-nowrap transition-colors">チャンネル</button>
             <button onclick="setFilter('type', 'playlist')" id="pill-type-playlist" class="type-pill px-4 py-1.5 rounded-full text-xs font-bold bg-white/5 hover:bg-white/10 text-gray-300 whitespace-nowrap transition-colors">プレイリスト</button>
             <button onclick="setFilter('type', 'transcript')" id="pill-type-transcript" class="type-pill px-4 py-1.5 rounded-full text-xs font-bold bg-white/5 hover:bg-white/10 text-gray-300 whitespace-nowrap transition-colors"><i class="fas fa-closed-captioning mr-1"></i>セリフ検索</button>
@@ -204,10 +213,21 @@
 
         <!-- 検索結果コンテンツ -->
         <div id="search-results-area" class="space-y-8">
+            <!-- Gemini AI スマート検索結果 (AIスマート検索実行時のみ表示) -->
+            <div id="section-ai-smart-search" class="hidden bg-[#121b2d] border border-sky-500/30 rounded-2xl p-4 sm:p-5 space-y-3">
+                <div class="flex items-center justify-between gap-2">
+                    <h2 id="ai-smart-search-title" class="text-xs sm:text-sm font-bold text-sky-300 flex items-center gap-2">
+                        <i class="fas fa-sparkles"></i> <span>AI スマート検索結果</span>
+                    </h2>
+                    <button type="button" onclick="closeAiSmartSearch()" class="text-xs text-gray-400 hover:text-white px-2 py-1 rounded-lg hover:bg-white/10">閉じる</button>
+                </div>
+                <div id="ai-smart-search-body" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4"></div>
+            </div>
+
             <!-- ライブ配信セクション -->
             <div id="section-lives" class="hidden space-y-4">
                 <h2 class="text-sm font-bold text-red-400 uppercase tracking-wider flex items-center gap-2">
-                    <span class="w-2.5 h-2.5 rounded-full bg-red-500 animate-pulse"></span>
+                    <span class="w-2.5 h-2.5 rounded-full bg-red-500"></span>
                     <span>開催中のライブ配信</span>
                 </h2>
                 <div id="lives-container" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6"></div>
@@ -260,7 +280,7 @@
     </main>
 
     <!-- フッター -->
-    <footer class="mt-auto border-t border-white/10 bg-[#090d16] py-8 pb-24 md:pb-8 text-center text-xs text-gray-500">
+    <footer class="mt-auto border-t border-white/10 bg-[#070b14] py-6 pb-20 md:pb-6 text-center text-xs text-gray-500">
         <div class="flex items-center justify-center gap-1.5 text-base font-black text-white mb-2">
             <i class="fas fa-play-circle text-[#00a8e1]"></i><span>Stream</span><span class="text-[#00a8e1]">Cast</span>
         </div>
@@ -268,29 +288,33 @@
     </footer>
 
     <!-- モバイル用 ボトムナビゲーションバー -->
-    <nav class="md:hidden fixed bottom-0 left-0 right-0 h-16 bg-[#00050d]/95 backdrop-blur-xl border-t border-white/10 z-50 flex items-center justify-around px-2 text-[10px] font-bold">
-        <a href="/video/" class="flex flex-col items-center gap-1 text-gray-400 hover:text-white transition-colors">
-            <i class="fas fa-home text-base"></i>
-            <span>ホーム</span>
+    <nav class="md:hidden fixed bottom-0 left-0 right-0 h-16 bg-[#00050d]/95 backdrop-blur-xl border-t border-white/10 z-50 flex items-center justify-around px-1 text-[9.5px] font-bold">
+        <a href="/video/" class="flex-1 min-w-0 flex flex-col items-center justify-center gap-1 text-gray-400 hover:text-white transition-colors">
+            <i class="fas fa-home text-[15px]"></i>
+            <span class="truncate">ホーム</span>
         </a>
-        <a href="/video/search.html" class="flex flex-col items-center gap-1 text-[#00a8e1]">
-            <i class="fas fa-search text-base"></i>
-            <span>検索</span>
+        <a href="/video/shorts.html" class="flex-1 min-w-0 flex flex-col items-center justify-center gap-1 text-gray-400 hover:text-white transition-colors">
+            <i class="fas fa-bolt text-[15px]"></i>
+            <span class="truncate">ショート</span>
         </a>
-        <a href="/video/playlist.html" class="flex flex-col items-center gap-1 text-gray-400 hover:text-white transition-colors">
-            <i class="fas fa-list text-base"></i>
-            <span>リスト</span>
+        <a href="/video/search.html" class="flex-1 min-w-0 flex flex-col items-center justify-center gap-1 text-[#00a8e1]">
+            <i class="fas fa-search text-[15px]"></i>
+            <span class="truncate">検索</span>
         </a>
-        <a href="/video/live.html" class="flex flex-col items-center gap-1 text-gray-400 hover:text-white transition-colors">
+        <a href="/video/playlist.html" class="flex-1 min-w-0 flex flex-col items-center justify-center gap-1 text-gray-400 hover:text-white transition-colors">
+            <i class="fas fa-list text-[15px]"></i>
+            <span class="truncate">リスト</span>
+        </a>
+        <a href="/video/live.html" class="flex-1 min-w-0 flex flex-col items-center justify-center gap-1 text-gray-400 hover:text-white transition-colors">
             <span class="relative">
-                <i class="fas fa-broadcast-tower text-base"></i>
-                <span class="absolute -top-1 -right-1 w-2 h-2 rounded-full bg-red-500 animate-pulse"></span>
+                <i class="fas fa-broadcast-tower text-[15px]"></i>
+                <span class="absolute -top-1 -right-1 w-1.5 h-1.5 rounded-full bg-red-500"></span>
             </span>
-            <span>ライブTV</span>
+            <span class="truncate">ライブ</span>
         </a>
-        <a href="/video/login.html" id="mobile-bottom-user-link" class="flex flex-col items-center gap-1 text-gray-400 hover:text-white transition-colors">
-            <i class="fas fa-user-circle text-base"></i>
-            <span>マイページ</span>
+        <a href="/video/login.html" id="mobile-bottom-user-link" class="flex-1 min-w-0 flex flex-col items-center justify-center gap-1 text-gray-400 hover:text-white transition-colors">
+            <i class="fas fa-user-circle text-[15px]"></i>
+            <span class="truncate">マイページ</span>
         </a>
     </nav>
 
@@ -314,6 +338,7 @@
             currentSort = params.get('sort') || 'relevance';
             currentDuration = params.get('duration') || 'all';
             currentDate = params.get('date') || 'all';
+            window.currentCategory = params.get('category') || 'all';
 
             document.getElementById('search-input').value = currentQuery;
             if (currentQuery) {
@@ -488,7 +513,19 @@
         async function runSearch() {
             const countText = document.getElementById('search-count-text');
             const qText = document.getElementById('search-query-text');
-            qText.textContent = currentQuery ? `「${currentQuery}」の検索結果` : 'すべてのコンテンツ';
+            const cat = window.currentCategory || 'all';
+            const catLabels = { movie: '映画', anime: 'アニメ・TVシリーズ', music: '音楽・ライブ' };
+            if (currentQuery) {
+                qText.textContent = `「${currentQuery}」の検索結果`;
+            } else if (cat !== 'all') {
+                qText.textContent = catLabels[cat] || cat;
+            } else if (currentSort === 'newest') {
+                qText.textContent = '新着タイトル';
+            } else if (currentSort === 'views') {
+                qText.textContent = '人気のタイトル';
+            } else {
+                qText.textContent = 'すべてのコンテンツ';
+            }
             countText.textContent = '検索中...';
             if (currentQuery) saveRecentSearch(currentQuery);
             renderRecentSearches();
@@ -498,7 +535,8 @@
                 type: currentType,
                 sort: currentSort,
                 duration: currentDuration,
-                date: currentDate
+                date: currentDate,
+                category: cat
             });
 
             try {
@@ -572,14 +610,14 @@
                     livesSec.classList.remove('hidden');
                     livesContainer.innerHTML = data.lives.map(l => {
                         const thumbUrl = l.thumbnail 
-                            ? `/video/uploads/live/${l.thumbnail}` 
-                            : (l.uploader_icon ? `/video/uploads/users/${l.uploader_icon}` : '/video/default_thumb.jpg');
+                            ? `/video/uploads/live/${encodeURIComponent(l.thumbnail)}` 
+                            : (l.uploader_icon ? `/video/uploads/users/${encodeURIComponent(l.uploader_icon)}` : '/video/default_thumb.jpg');
                         return `
-                        <div onclick="window.location.href='/video/watch.html?id=${l.id}&live=1'" class="bg-[#161f30] border border-red-500/30 hover:border-red-500 rounded-2xl overflow-hidden group cursor-pointer shadow-xl transition-all hover:scale-[1.02]">
+                        <div onclick="window.location.href='/video/watch.html?id=${encodeURIComponent(l.id)}&live=1'" class="bg-[#161f30] border border-red-500/30 hover:border-red-500 rounded-2xl overflow-hidden group cursor-pointer shadow-xl transition-all hover:scale-[1.02]">
                             <div class="relative aspect-video bg-black flex items-center justify-center overflow-hidden">
                                 <img src="${thumbUrl}" loading="lazy" decoding="async" onerror="this.src='/video/default_thumb.jpg'" class="w-full h-full object-cover">
                                 <div class="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-black/20"></div>
-                                <div class="absolute top-3 left-3 bg-red-600 text-white font-black text-[10px] px-2.5 py-1 rounded-md uppercase tracking-wider flex items-center gap-1.5 shadow-lg animate-pulse">
+                                <div class="absolute top-3 left-3 bg-red-600 text-white font-black text-[10px] px-2.5 py-1 rounded-md uppercase tracking-wider flex items-center gap-1.5 shadow-lg">
                                     <span class="w-2 h-2 rounded-full bg-white"></span> LIVE
                                 </div>
                                 <div class="absolute bottom-3 right-3 bg-black/70 backdrop-blur-md text-white font-bold text-[11px] px-2 py-0.5 rounded flex items-center gap-1">
@@ -607,7 +645,7 @@
                     chanContainer.innerHTML = data.channels.map(c => `
                         <div onclick="window.location.href='/video/channel.html?id=${c.id}'" class="bg-[#161f30] hover:bg-[#1a253a] border border-white/10 hover:border-[#00a8e1]/40 rounded-2xl p-4 flex items-center gap-4 cursor-pointer transition-all shadow-lg group">
                             <div class="w-14 h-14 rounded-full bg-[#00a8e1] flex items-center justify-center text-xl font-black text-white bg-cover bg-center border-2 border-white/10 flex-shrink-0"
-                                style="${c.icon ? `background-image:url('/video/uploads/users/${c.icon}')` : ''}">
+                                style="${c.icon ? `background-image:url('/video/uploads/users/${encodeURIComponent(c.icon)}')` : ''}">
                                 ${c.icon ? '' : scEscapeHtml((c.display_name || c.username || '?').charAt(0).toUpperCase())}
                             </div>
                             <div class="flex-1 min-w-0">
@@ -635,10 +673,10 @@
                     plSec.classList.remove('hidden');
                     plContainer.innerHTML = data.playlists.map(pl => {
                         const thumbUrl = (pl.first_thumbnail && pl.first_video_id) 
-                            ? `/video/stream/${pl.first_video_id}/${pl.first_thumbnail}` 
+                            ? `/video/stream/${encodeURIComponent(pl.first_video_id)}/${encodeURIComponent(pl.first_thumbnail)}` 
                             : '/video/default_thumb.jpg';
                         return `
-                            <div onclick="window.location.href='/video/playlist.html?id=${pl.id}'" class="bg-[#161f30] border border-white/10 hover:border-[#00a8e1]/40 rounded-2xl overflow-hidden group cursor-pointer shadow-xl transition-all hover:scale-[1.02]">
+                            <div onclick="window.location.href='/video/playlist.html?id=${encodeURIComponent(pl.id)}'" class="bg-[#161f30] border border-white/10 hover:border-[#00a8e1]/40 rounded-2xl overflow-hidden group cursor-pointer shadow-xl transition-all hover:scale-[1.02]">
                                 <div class="relative aspect-video bg-black">
                                     <img src="${thumbUrl}" loading="lazy" decoding="async" class="w-full h-full object-cover">
                                     <div class="absolute inset-y-0 right-0 w-2/5 bg-black/80 backdrop-blur-sm flex flex-col items-center justify-center text-white">
@@ -685,9 +723,9 @@
             if (viewMode === 'grid') {
                 vContainer.className = 'grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-6';
                 vContainer.innerHTML = videos.map(v => {
-                    const thumbUrl = v.thumbnail ? `/video/stream/${v.id}/${v.thumbnail}` : '/video/default_thumb.jpg';
+                    const thumbUrl = v.thumbnail ? `/video/stream/${encodeURIComponent(v.id)}/${encodeURIComponent(v.thumbnail)}` : '/video/default_thumb.jpg';
                     return `
-                        <div onclick="window.location.href='/video/watch.html?id=${v.id}'" class="bg-[#161f30] border border-white/10 hover:border-[#00a8e1]/40 rounded-2xl overflow-hidden group cursor-pointer shadow-xl transition-all hover:scale-[1.02]">
+                        <div onclick="window.location.href='/video/watch.html?id=${encodeURIComponent(v.id)}'" class="bg-[#161f30] border border-white/10 hover:border-[#00a8e1]/40 rounded-2xl overflow-hidden group cursor-pointer shadow-xl transition-all hover:scale-[1.02]">
                             <div class="relative aspect-video bg-black">
                                 <img src="${thumbUrl}" loading="lazy" decoding="async" class="w-full h-full object-cover">
                                 <div class="absolute bottom-2 right-2 bg-black/80 text-white font-mono font-bold text-[10px] px-1.5 py-0.5 rounded">
@@ -695,9 +733,9 @@
                                 </div>
                             </div>
                             <div class="p-3.5 flex gap-3">
-                                <a href="/video/channel.html?id=${v.uploader_id}" onclick="event.stopPropagation()" class="flex-shrink-0">
+                                <a href="/video/channel.html?id=${encodeURIComponent(v.uploader_id)}" onclick="event.stopPropagation()" class="flex-shrink-0">
                                     <div class="w-8 h-8 rounded-full bg-[#00a8e1] flex items-center justify-center text-xs font-bold text-white bg-cover bg-center border border-white/10"
-                                        style="${v.uploader_icon ? `background-image:url('/video/uploads/users/${v.uploader_icon}')` : ''}">
+                                        style="${v.uploader_icon ? `background-image:url('/video/uploads/users/${encodeURIComponent(v.uploader_icon)}')` : ''}">
                                         ${v.uploader_icon ? '' : scEscapeHtml((v.uploader_name || '?').charAt(0).toUpperCase())}
                                     </div>
                                 </a>
@@ -718,9 +756,9 @@
                 // リスト表示 (YouTube風ワイドカード)
                 vContainer.className = 'space-y-4';
                 vContainer.innerHTML = videos.map(v => {
-                    const thumbUrl = v.thumbnail ? `/video/stream/${v.id}/${v.thumbnail}` : '/video/default_thumb.jpg';
+                    const thumbUrl = v.thumbnail ? `/video/stream/${encodeURIComponent(v.id)}/${encodeURIComponent(v.thumbnail)}` : '/video/default_thumb.jpg';
                     return `
-                        <div onclick="window.location.href='/video/watch.html?id=${v.id}'" class="bg-[#161f30] hover:bg-[#1a253a] border border-white/10 hover:border-[#00a8e1]/40 rounded-2xl overflow-hidden group cursor-pointer transition-all shadow-xl flex flex-col sm:flex-row gap-4 p-3 md:p-4">
+                        <div onclick="window.location.href='/video/watch.html?id=${encodeURIComponent(v.id)}'" class="bg-[#161f30] hover:bg-[#1a253a] border border-white/10 hover:border-[#00a8e1]/40 rounded-2xl overflow-hidden group cursor-pointer transition-all shadow-xl flex flex-col sm:flex-row gap-4 p-3 md:p-4">
                             <!-- サムネイル -->
                             <div class="relative sm:w-64 md:w-80 aspect-video bg-black rounded-xl overflow-hidden flex-shrink-0">
                                 <img src="${thumbUrl}" loading="lazy" decoding="async" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300">
@@ -742,9 +780,9 @@
                                     </p>
                                     <!-- 投稿者 -->
                                     <div class="flex items-center gap-2 mb-3">
-                                        <a href="/video/channel.html?id=${v.uploader_id}" onclick="event.stopPropagation()" class="flex-shrink-0">
+                                        <a href="/video/channel.html?id=${encodeURIComponent(v.uploader_id)}" onclick="event.stopPropagation()" class="flex-shrink-0">
                                             <div class="w-6 h-6 rounded-full bg-[#00a8e1] flex items-center justify-center text-[10px] font-bold text-white bg-cover bg-center"
-                                                style="${v.uploader_icon ? `background-image:url('/video/uploads/users/${v.uploader_icon}')` : ''}">
+                                                style="${v.uploader_icon ? `background-image:url('/video/uploads/users/${encodeURIComponent(v.uploader_icon)}')` : ''}">
                                                 ${v.uploader_icon ? '' : scEscapeHtml((v.uploader_name || '?').charAt(0).toUpperCase())}
                                             </div>
                                         </a>
@@ -797,15 +835,20 @@
                     hideSuggestions();
                     return;
                 }
-                box.innerHTML = items.map(it => `
-                    <div onclick="selectSuggestion('${escapeJs(it.title)}')" class="px-4 py-2.5 hover:bg-white/10 cursor-pointer flex items-center justify-between transition-colors">
+                box.innerHTML = '';
+                items.forEach(it => {
+                    const row = document.createElement('div');
+                    row.className = 'px-4 py-2.5 hover:bg-white/10 cursor-pointer flex items-center justify-between transition-colors';
+                    row.innerHTML = `
                         <div class="flex items-center gap-3 truncate">
                             <i class="fas fa-search text-gray-400 text-xs"></i>
                             <span class="text-xs text-white truncate font-medium">${escapeHtml(it.title)}</span>
                         </div>
                         <span class="text-[10px] text-gray-400 bg-white/5 px-2 py-0.5 rounded font-mono uppercase">${escapeHtml(it.category || 'video')}</span>
-                    </div>
-                `).join('');
+                    `;
+                    row.addEventListener('click', () => selectSuggestion(String(it.title || '')));
+                    box.appendChild(row);
+                });
                 box.classList.remove('hidden');
             } catch(e) {}
         }
@@ -880,6 +923,79 @@
             localStorage.removeItem('sc_recent_searches');
             renderRecentSearches();
             if (typeof uiToast === 'function') uiToast('検索履歴を消去しました');
+        }
+
+        // ─── Gemini AI スマート検索 (管理者かつプラグイン ON 時のみ表示) ───
+        function applySearchPluginUi(cfg) {
+            const btn = document.getElementById('btn-ai-smart-search');
+            const show = Boolean(cfg && cfg.isAdmin && cfg.gemini && cfg.gemini.enabled && cfg.gemini.smartSearch);
+            if (btn) btn.classList.toggle('hidden', !show);
+        }
+        window.addEventListener('sc:plugins-ready', (e) => applySearchPluginUi(e && e.detail));
+        if (window.__scPluginConfig) applySearchPluginUi(window.__scPluginConfig);
+
+        function closeAiSmartSearch() {
+            const sec = document.getElementById('section-ai-smart-search');
+            if (sec) sec.classList.add('hidden');
+        }
+
+        async function runAiSmartSearch() {
+            const inp = document.getElementById('search-input');
+            const q = ((inp && inp.value) || currentQuery || '').trim();
+            if (!q) {
+                if (typeof uiToast === 'function') uiToast('検索ボックスに探したい内容を入力してください');
+                if (inp) inp.focus();
+                return;
+            }
+            const btn = document.getElementById('btn-ai-smart-search');
+            const sec = document.getElementById('section-ai-smart-search');
+            const title = document.getElementById('ai-smart-search-title');
+            const body = document.getElementById('ai-smart-search-body');
+            if (!sec || !body) return;
+            if (btn) btn.disabled = true;
+            sec.classList.remove('hidden');
+            if (title) title.innerHTML = `<i class="fas fa-sparkles"></i> <span>「${escapeHtml(q)}」を AI で検索中...</span>`;
+            body.innerHTML = '<div class="col-span-full text-xs text-gray-400 py-4">カタログから関連する動画を探しています...</div>';
+            try {
+                const res = await fetch('/video/api/plugins/gemini/smart-search', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    credentials: 'same-origin',
+                    body: JSON.stringify({ query: q })
+                });
+                const d = await res.json().catch(() => ({}));
+                if (!res.ok) {
+                    if (title) title.innerHTML = '<i class="fas fa-sparkles"></i> <span>AI スマート検索</span>';
+                    body.innerHTML = `<div class="col-span-full text-xs text-red-300">${escapeHtml(d.error || 'AI 検索に失敗しました')}</div>`;
+                    return;
+                }
+                const list = Array.isArray(d.results) ? d.results : [];
+                if (title) title.innerHTML = `<i class="fas fa-sparkles"></i> <span>AI スマート検索: 「${escapeHtml(q)}」 (${list.length}件)</span>`;
+                if (!list.length) {
+                    body.innerHTML = '<div class="col-span-full text-xs text-gray-400 py-2">条件に合う動画が見つかりませんでした。</div>';
+                    return;
+                }
+                body.innerHTML = list.map(v => {
+                    const thumb = v.thumbnail
+                        ? `/video/stream/${encodeURIComponent(v.id)}/${encodeURIComponent(v.thumbnail)}`
+                        : '/video/default_thumb.jpg';
+                    return `
+                        <a href="/video/watch.html?id=${encodeURIComponent(v.id)}" class="group block bg-black/35 border border-white/10 hover:border-sky-400/50 rounded-xl overflow-hidden transition-colors">
+                            <div class="aspect-video bg-black relative overflow-hidden">
+                                <img src="${thumb}" alt="" loading="lazy" class="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200">
+                            </div>
+                            <div class="p-2.5 space-y-1">
+                                <div class="text-xs font-bold text-white line-clamp-2 group-hover:text-sky-300">${escapeHtml(v.title || '')}</div>
+                                ${v.aiReason ? `<div class="text-[11px] text-sky-300/90 line-clamp-2">${escapeHtml(v.aiReason)}</div>` : ''}
+                            </div>
+                        </a>
+                    `;
+                }).join('');
+            } catch (e) {
+                body.innerHTML = '<div class="col-span-full text-xs text-red-300">通信エラーが発生しました</div>';
+            } finally {
+                if (btn) btn.disabled = false;
+            }
         }
     </script>
 </body>

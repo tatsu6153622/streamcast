@@ -4,10 +4,13 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>処理モニター - StreamCast</title>
-    <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22 fill=%22%2300a8e1%22>▶</text></svg>">
+    <link rel="icon" type="image/svg+xml" href="/video/favicon.svg">
+    <link rel="icon" type="image/png" sizes="32x32" href="/video/favicon-32x32.png">
+    <link rel="shortcut icon" href="/video/favicon.ico">
+    <link rel="apple-touch-icon" sizes="180x180" href="/video/apple-touch-icon.png">
     <script src="https://cdn.tailwindcss.com"></script>
     <script src="/video/ui-dialog.js"></script>
-    <script src="/video/common.js"></script>
+    <script src="/video/common.js?v=15"></script>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
     <style>
         body {
@@ -19,7 +22,7 @@
 </head>
 <body class="min-h-screen flex flex-col opacity-0 transition-opacity duration-200">
 
-    <header class="sticky top-0 z-40 h-14 sm:h-16 bg-[#0e1626]/95 backdrop-blur-md border-b border-white/10">
+    <header class="sticky top-0 z-40 h-14 sm:h-16 bg-[#070b14]/95 backdrop-blur-xl border-b border-white/10">
         <div class="max-w-[1680px] mx-auto h-full px-3.5 sm:px-6 flex items-center justify-between gap-2">
             <div class="flex items-center gap-2.5 min-w-0">
                 <a href="/video/manage.html" class="px-2.5 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-gray-300 hover:text-white text-xs font-bold flex items-center gap-1.5 shrink-0">
@@ -143,7 +146,7 @@
         <section id="sec-intros" class="task-section bg-[#141e33] border border-white/10 rounded-2xl p-4 sm:p-5 space-y-3">
             <div class="flex items-center justify-between gap-2 border-b border-white/10 pb-3">
                 <div class="flex items-center gap-2 text-sm font-bold text-white">
-                    <i class="fas fa-magic text-cyan-400"></i>
+                    <i class="fas fa-scissors text-cyan-400"></i>
                     <span>OP/ED 検出</span>
                 </div>
             </div>
@@ -528,7 +531,7 @@
                         </div>
                         <div class="flex items-center gap-2">
                             <div class="flex-1 h-2 rounded-full bg-white/10 overflow-hidden">
-                                <div class="h-full ${item.paused ? 'bg-amber-400/70' : 'bg-sky-400'} ${!item.paused && pct === 0 ? 'animate-pulse' : ''} transition-all duration-300" style="width:${barW}%"></div>
+                                <div class="h-full ${item.paused ? 'bg-amber-400/70' : 'bg-sky-400'} transition-all duration-300" style="width:${barW}%"></div>
                             </div>
                             <span class="font-mono text-[11px] font-bold text-sky-200 min-w-[46px] text-right">${pctLabel}</span>
                         </div>
@@ -649,7 +652,7 @@
                             ${renderActiveControls('transcode', item.id, item.paused, item.node || 'local')}
                         </div>
                         <div class="flex items-center gap-2">
-                            <div class="flex-1 h-2 rounded-full bg-white/10 overflow-hidden"><div class="h-full ${barCls} ${!item.paused && displayPct === 0 ? 'animate-pulse' : ''} transition-all duration-300" style="width:${barW}%"></div></div>
+                            <div class="flex-1 h-2 rounded-full bg-white/10 overflow-hidden"><div class="h-full ${barCls} transition-all duration-300" style="width:${barW}%"></div></div>
                             <span class="font-mono text-[11px] font-bold text-gray-200 min-w-[54px] text-right">${pctLabel}</span>
                         </div>
                     </div>
@@ -761,7 +764,7 @@
                             ${renderActiveControls('whisper', j.videoId, j.paused, j.node || 'local')}
                         </div>
                         <div class="flex items-center gap-2">
-                            <div class="flex-1 h-2 rounded-full bg-white/10 overflow-hidden"><div class="h-full ${barColor} ${!j.paused && barVal === 0 ? 'animate-pulse' : ''} transition-all duration-300" style="width:${barW}%"></div></div>
+                            <div class="flex-1 h-2 rounded-full bg-white/10 overflow-hidden"><div class="h-full ${barColor} transition-all duration-300" style="width:${barW}%"></div></div>
                             <span class="font-mono text-[11px] font-bold text-gray-200 min-w-[54px] text-right">${pctLabel}</span>
                         </div>
                         ${hasLogs ? `<pre id="task-log-${scEscapeHtml(logKey)}" class="${logOpen ? '' : 'hidden'} bg-black/60 border border-white/10 rounded-lg p-2 text-[10px] font-mono text-gray-300 overflow-x-auto whitespace-pre-wrap max-h-36 overflow-y-auto">${scEscapeHtml(j.logs.slice(-12).join('\n'))}</pre>` : ''}

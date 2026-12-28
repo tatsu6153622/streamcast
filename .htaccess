@@ -1,0 +1,15 @@
+# StreamCast Defense-in-Depth: Block direct web access to server internals, secrets, DBs, and logs
+Options -Indexes
+
+<FilesMatch "^\.">
+    Require all denied
+</FilesMatch>
+
+<FilesMatch "\.(env|sqlite|sqlite-wal|sqlite-shm|db|log|js|mjs|cjs|json|lock|txt|sh|ps1|bat|md|bak)$">
+    Require all denied
+</FilesMatch>
+
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+    RewriteRule ^(cookies|cookies_legacy[^/]*|data|lib|log|logs|node_modules|remote-storage-node|tests|uploads|vendor)/ - [F,L]
+</IfModule>

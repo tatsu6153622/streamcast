@@ -4,13 +4,16 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>ログイン - StreamCast</title>
-    <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22 fill=%22%2300a8e1%22>▶</text></svg>">
-    
+    <link rel="icon" type="image/svg+xml" href="/video/favicon.svg">
+    <link rel="icon" type="image/png" sizes="32x32" href="/video/favicon-32x32.png">
+    <link rel="shortcut icon" href="/video/favicon.ico">
+    <link rel="apple-touch-icon" sizes="180x180" href="/video/apple-touch-icon.png">
+
     <link rel="preconnect" href="https://cdn.tailwindcss.com" crossorigin>
     <link rel="preconnect" href="https://cdnjs.cloudflare.com" crossorigin>
     <script src="https://cdn.tailwindcss.com"></script>
     <script src="/video/ui-dialog.js"></script>
-    <script src="/video/common.js"></script>
+    <script src="/video/common.js?v=15"></script>
     <script>
         tailwind.config = {
             darkMode: 'class',
@@ -31,45 +34,121 @@
     </script>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
     <style>
-        @import url('https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@300;400;500;700;900&display=swap');
         body {
             font-family: 'Noto Sans JP', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
             background-color: #090d16;
             color: #ffffff;
         }
+        /* Google Identity Services ボタンの白枠・色浮きを完全に消し、StreamCast ダークUIへ馴染ませる */
+        .sc-google-shell {
+            position: relative;
+            overflow: hidden;
+            border-radius: 0.5rem;
+        }
+        .sc-google-shell:hover .sc-google-visual {
+            background-color: rgba(255, 255, 255, 0.15);
+            border-color: rgba(0, 168, 225, 0.45);
+        }
+        .sc-google-overlay {
+            position: absolute;
+            inset: 0;
+            z-index: 2;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            opacity: 0.001;
+            color-scheme: light;
+            overflow: hidden;
+            cursor: pointer;
+        }
+        .sc-google-overlay > div,
+        .sc-google-overlay iframe {
+            transform: scale(1.18);
+            transform-origin: center;
+            cursor: pointer !important;
+        }
     </style>
+    <link rel="preconnect" href="https://fonts.googleapis.com" crossorigin>
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@300;400;500;700;900&display=swap" media="print" onload="this.media='all'">
 </head>
-<body class="bg-[#090d16] text-white flex flex-col items-center justify-center min-h-screen p-4 select-none">
-    
+<body class="bg-[#070b14] text-white flex flex-col items-center justify-center min-h-screen p-4 select-none">
+
     <!-- StreamCast ロゴ -->
-    <div class="mb-8 text-center">
+    <div class="mb-7 text-center">
         <a href="/video/" class="inline-flex items-center gap-1 text-3xl font-black tracking-tight text-white">
             <i class="fas fa-play-circle text-[#00a8e1] mr-1"></i><span>Stream</span><span class="text-[#00a8e1]">Cast</span>
         </a>
     </div>
 
+    <!-- アプリ連携ログイン完了画面 -->
+    <div id="bridge-done-card" class="hidden bg-[#171a22] border border-emerald-500/40 p-8 rounded-xl shadow-2xl w-full max-w-md text-center space-y-4">
+        <div class="w-12 h-12 rounded-full bg-emerald-500/20 text-emerald-400 flex items-center justify-center mx-auto text-xl">
+            <i class="fas fa-check"></i>
+        </div>
+        <h1 class="text-lg font-bold text-white">アプリへのログインが完了しました</h1>
+        <p class="text-xs text-gray-400">自動で StreamCast アプリへ戻ります。切り替わらない場合は下のボタンを押してください。</p>
+        <div class="flex flex-col gap-2.5 pt-1">
+            <a id="bridge-open-app-btn" href="streamcast://auth-done" class="inline-block bg-[#00a8e1] hover:bg-[#1a98ff] text-[#050a14] px-5 py-2.5 rounded-lg text-sm font-bold">StreamCast アプリへ戻る</a>
+            <a href="/video/?web=1" class="inline-block bg-white/10 hover:bg-white/15 text-white px-5 py-2 rounded-lg text-xs font-semibold">Web版のまま開く</a>
+        </div>
+    </div>
+
     <!-- ログインフォームカード -->
-    <div class="bg-[#171a22] border border-white/10 p-8 sm:p-10 rounded-xl shadow-2xl w-full max-w-md">
+    <div id="login-card" class="bg-[#171a22] border border-white/10 p-7 sm:p-9 rounded-xl shadow-2xl w-full max-w-md">
+        <div id="bridge-banner" class="hidden mb-4 bg-sky-500/15 border border-sky-500/35 text-sky-300 rounded-lg px-3.5 py-2.5 text-xs flex items-center gap-2">
+            <i class="fas fa-mobile-alt"></i>
+            <span>StreamCast アプリへのログイン連携中です</span>
+        </div>
+
         <h1 class="text-xl font-bold mb-1.5 text-white">ログイン</h1>
         <p class="text-xs text-gray-400 mb-6">アカウントでサインインしてください</p>
-        
+
+        <!-- パスキー / 生体認証 & Google ログイン -->
+        <div id="alt-auth-section" class="space-y-2.5 mb-5">
+            <button id="btn-passkey-login" type="button" onclick="loginWithPasskey()" class="hidden w-full flex items-center justify-center gap-2.5 bg-white/10 hover:bg-white/15 border border-white/15 text-white py-2.5 px-4 rounded-lg font-bold text-sm transition-colors">
+                <i class="fas fa-fingerprint text-[#00a8e1] text-base"></i>
+                <span>生体認証 / パスキーでログイン</span>
+            </button>
+
+            <div id="google-btn-wrap" class="hidden w-full sc-google-shell">
+                <div class="sc-google-visual w-full flex items-center justify-center gap-2.5 bg-white/10 border border-white/15 text-white py-2.5 px-4 rounded-lg font-bold text-sm transition-colors pointer-events-none select-none">
+                    <svg viewBox="0 0 24 24" class="w-4 h-4 shrink-0" aria-hidden="true">
+                        <path fill="#4285F4" d="M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.51h6.44c-.28 1.48-1.12 2.74-2.39 3.58v2.98h3.87c2.26-2.08 3.57-5.15 3.57-8.8z"/>
+                        <path fill="#34A853" d="M12 24c3.24 0 5.95-1.07 7.93-2.91l-3.87-2.98c-1.07.72-2.45 1.15-4.06 1.15-3.12 0-5.77-2.11-6.72-4.95H1.28v3.08C3.25 21.3 7.31 24 12 24z"/>
+                        <path fill="#FBBC05" d="M5.28 14.31A7.22 7.22 0 0 1 4.9 12c0-.8.14-1.58.38-2.31V6.61H1.28A11.98 11.98 0 0 0 0 12c0 1.94.46 3.77 1.28 5.39l4-3.08z"/>
+                        <path fill="#EA4335" d="M12 4.75c1.76 0 3.34.61 4.59 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0 7.31 0 3.25 2.7 1.28 6.61l4 3.08C6.23 6.86 8.88 4.75 12 4.75z"/>
+                    </svg>
+                    <span>Google アカウントでログイン</span>
+                </div>
+                <div id="google-signin-btn" class="sc-google-overlay" aria-label="Google アカウントでログイン"></div>
+            </div>
+
+            <div id="alt-auth-divider" class="hidden relative flex items-center justify-center py-2">
+                <div class="border-t border-white/10 w-full"></div>
+                <span class="bg-[#171a22] px-3 text-[11px] text-gray-500 font-semibold absolute">または ID・パスワード</span>
+            </div>
+        </div>
+
         <div class="space-y-4 mb-6">
             <div>
                 <label class="block text-xs font-bold text-gray-300 mb-1">ユーザー名</label>
-                <input id="username" type="text" placeholder="ユーザー名を入力" class="w-full bg-black/40 border border-white/10 rounded-lg p-3 text-sm text-white focus:outline-none focus:border-[#00a8e1] transition-colors">
+                <input id="username" type="text" autocomplete="username webauthn" placeholder="ユーザー名を入力" class="w-full bg-black/40 border border-white/10 rounded-lg p-3 text-sm text-white focus:outline-none focus:border-[#00a8e1] transition-colors">
             </div>
 
             <div>
                 <label class="block text-xs font-bold text-gray-300 mb-1">パスワード</label>
-                <input id="password" type="password" onkeydown="if(event.key==='Enter') login()" placeholder="パスワードを入力" class="w-full bg-black/40 border border-white/10 rounded-lg p-3 text-sm text-white focus:outline-none focus:border-[#00a8e1] transition-colors">
+                <input id="password" type="password" autocomplete="current-password" onkeydown="if(event.key==='Enter') login()" placeholder="パスワードを入力" class="w-full bg-black/40 border border-white/10 rounded-lg p-3 text-sm text-white focus:outline-none focus:border-[#00a8e1] transition-colors">
             </div>
 
             <div id="totp-box" class="hidden">
                 <label class="block text-xs font-bold text-cyan-300 mb-1">二段階認証コード (6桁)</label>
                 <input id="totp-code" type="text" inputmode="numeric" maxlength="6" onkeydown="if(event.key==='Enter') login()" placeholder="123456" class="w-full bg-black/40 border border-[#0ea5e9]/60 rounded-lg p-3 text-sm text-white font-mono tracking-widest text-center focus:outline-none focus:border-[#00a8e1]">
             </div>
+
+            <div id="cf-turnstile-wrap" class="hidden flex justify-center pt-1"></div>
         </div>
-        
+
         <div class="space-y-4">
             <button onclick="login()" class="w-full bg-[#0ea5e9] hover:bg-[#0284c7] text-white p-3 rounded-lg font-bold text-sm transition-colors">
                 ログイン
@@ -87,21 +166,245 @@
     </div>
 
     <p class="text-[11px] text-gray-500 mt-8 text-center">
-        続行することにより、StreamCast 利用規約およびプライバシー規約に同意したものとみなされます。
+        続行することにより、StreamCast <a href="/video/terms.html" class="text-gray-300 hover:text-[#00a8e1] underline">利用規約</a> および <a href="/video/privacy.html" class="text-gray-300 hover:text-[#00a8e1] underline">プライバシーポリシー</a> に同意したものとみなされます。
     </p>
 
     <script>
-        (function initRegisterLink() {
-            const params = new URLSearchParams(window.location.search);
-            const redir = params.get('redirect');
+        const urlParams = new URLSearchParams(window.location.search);
+        const nativeBridgeCode = (urlParams.get('native_bridge') || '').trim();
+
+        (function initPageParams() {
+            const redir = urlParams.get('redirect');
             if (redir) {
                 const link = document.getElementById('register-link');
                 if (link) link.href = '/video/register.html?redirect=' + encodeURIComponent(redir);
+            }
+            if (nativeBridgeCode) {
+                document.getElementById('bridge-banner')?.classList.remove('hidden');
             }
         })();
 
         function showAlert(msg) {
             return window.uiAlert(msg, 'お知らせ');
+        }
+
+        function b64urlToUint8(str) {
+            let s = String(str || '').replace(/-/g, '+').replace(/_/g, '/');
+            while (s.length % 4 !== 0) s += '=';
+            const bin = atob(s);
+            const out = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+            return out;
+        }
+
+        function bufToB64url(buf) {
+            const bytes = new Uint8Array(buf);
+            let bin = '';
+            for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+            return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+        }
+
+        function finishLoginSuccess(data) {
+            localStorage.setItem('token', 'cookie-session');
+            if (nativeBridgeCode && data && data.bridgeCompleted) {
+                document.getElementById('login-card')?.classList.add('hidden');
+                document.getElementById('bridge-done-card')?.classList.remove('hidden');
+                const returnUri = 'streamcast://auth-done?code=' + encodeURIComponent(nativeBridgeCode);
+                const appBtn = document.getElementById('bridge-open-app-btn');
+                if (appBtn) appBtn.href = returnUri;
+                // ?noapp=1 / ?web=1 等が付いていない場合のみ自動で Android / Windows アプリへ戻す
+                if (!(typeof window.scIsWebStayMode === 'function' && window.scIsWebStayMode())) {
+                    setTimeout(() => {
+                        try { window.location.href = returnUri; } catch (e) {}
+                    }, 120);
+                }
+                return;
+            }
+            const redir = urlParams.get('redirect');
+            let safeDest = '/video/';
+            if (redir && !redir.includes('\\') && !redir.startsWith('//')) {
+                try {
+                    const u = new URL(redir, window.location.origin);
+                    if (u.origin === window.location.origin && (u.protocol === 'http:' || u.protocol === 'https:') && u.pathname.startsWith('/video/')) {
+                        safeDest = u.pathname + u.search + u.hash;
+                    }
+                } catch (e) {}
+            }
+            window.location.href = safeDest;
+        }
+
+        async function initAuthProviders() {
+            let hasAlt = false;
+            if (window.PublicKeyCredential && navigator.credentials) {
+                document.getElementById('btn-passkey-login')?.classList.remove('hidden');
+                hasAlt = true;
+            }
+            try {
+                const res = await fetch('/video/api/auth/providers', { cache: 'no-store' });
+                if (res.ok) {
+                    const cfg = await res.json();
+                    if (cfg && cfg.googleEnabled && cfg.googleClientId) {
+                        hasAlt = true;
+                        loadGoogleIdentityButton(cfg.googleClientId);
+                    }
+                }
+            } catch (e) {}
+            if (hasAlt) {
+                document.getElementById('alt-auth-divider')?.classList.remove('hidden');
+            }
+        }
+
+        function loadGoogleIdentityButton(clientId) {
+            const wrap = document.getElementById('google-btn-wrap');
+            const target = document.getElementById('google-signin-btn');
+            if (!wrap || !target) return;
+            wrap.classList.remove('hidden');
+            const renderBtn = () => {
+                if (!window.google || !google.accounts || !google.accounts.id) return;
+                google.accounts.id.initialize({
+                    client_id: clientId,
+                    callback: handleGoogleCredentialResponse,
+                    ux_mode: 'popup'
+                });
+                google.accounts.id.renderButton(target, {
+                    theme: 'filled_black',
+                    size: 'large',
+                    shape: 'rectangular',
+                    text: 'signin_with',
+                    width: Math.min(400, Math.max(260, wrap.clientWidth || 370)),
+                    locale: 'ja'
+                });
+            };
+            if (window.google && google.accounts && google.accounts.id) {
+                renderBtn();
+                return;
+            }
+            const sc = document.createElement('script');
+            sc.src = 'https://accounts.google.com/gsi/client';
+            sc.async = true;
+            sc.defer = true;
+            sc.onload = renderBtn;
+            document.head.appendChild(sc);
+        }
+
+        async function handleGoogleCredentialResponse(resp) {
+            if (!resp || !resp.credential) return showAlert('Google 認証情報を取得できませんでした');
+            try {
+                const res = await fetch('/video/api/auth/google', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    credentials: 'same-origin',
+                    body: JSON.stringify({
+                        idToken: resp.credential,
+                        nativeBridgeCode: nativeBridgeCode || undefined
+                    })
+                });
+                const data = await res.json();
+                if (res.ok && (data.authenticated || data.token)) {
+                    finishLoginSuccess(data);
+                } else {
+                    showAlert(data.error || 'Google ログインに失敗しました');
+                }
+            } catch (e) {
+                showAlert('通信エラーが発生しました');
+            }
+        }
+
+        async function loginWithPasskey() {
+            if (!window.PublicKeyCredential || !navigator.credentials) {
+                return showAlert('このブラウザは生体認証・パスキーに対応していません');
+            }
+            const btn = document.getElementById('btn-passkey-login');
+            if (btn) btn.disabled = true;
+            try {
+                const username = (document.getElementById('username')?.value || '').trim();
+                const optRes = await fetch('/video/api/auth/passkey/login-options', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    credentials: 'same-origin',
+                    body: JSON.stringify({ username: username || undefined })
+                });
+                const opts = await optRes.json();
+                if (!optRes.ok || !opts.challenge) {
+                    throw new Error(opts.error || '認証準備に失敗しました');
+                }
+
+                const publicKey = {
+                    challenge: b64urlToUint8(opts.challenge),
+                    rpId: opts.rpId,
+                    timeout: opts.timeout || 60000,
+                    userVerification: opts.userVerification || 'preferred',
+                    allowCredentials: (opts.allowCredentials || []).map((c) => ({
+                        type: 'public-key',
+                        id: b64urlToUint8(c.id),
+                        ...(c.transports ? { transports: c.transports } : {})
+                    }))
+                };
+                const assertion = await navigator.credentials.get({ publicKey });
+                if (!assertion || !assertion.response) throw new Error('生体認証がキャンセルされました');
+
+                const verRes = await fetch('/video/api/auth/passkey/login-verify', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    credentials: 'same-origin',
+                    body: JSON.stringify({
+                        id: assertion.id,
+                        nativeBridgeCode: nativeBridgeCode || undefined,
+                        response: {
+                            clientDataJSON: bufToB64url(assertion.response.clientDataJSON),
+                            authenticatorData: bufToB64url(assertion.response.authenticatorData),
+                            signature: bufToB64url(assertion.response.signature),
+                            userHandle: assertion.response.userHandle ? bufToB64url(assertion.response.userHandle) : null
+                        }
+                    })
+                });
+                const data = await verRes.json();
+                if (verRes.ok && (data.authenticated || data.token)) {
+                    finishLoginSuccess(data);
+                } else {
+                    showAlert(data.error || '生体認証ログインに失敗しました');
+                }
+            } catch (e) {
+                if (e && e.name === 'NotAllowedError') {
+                    // ユーザーキャンセル時は静かに戻す
+                } else {
+                    showAlert((e && e.message) || '生体認証ログインに失敗しました');
+                }
+            } finally {
+                if (btn) btn.disabled = false;
+            }
+        }
+
+        let loginTurnstileToken = '';
+        let loginTurnstileWidgetId = null;
+        async function initLoginTurnstile() {
+            try {
+                const r = await fetch('/video/api/plugins/public-config', { cache: 'no-store' });
+                if (!r.ok) return;
+                const cfg = await r.json();
+                const cf = cfg && cfg.cloudflare;
+                if (!cf || !cf.turnstileEnabled || !cf.turnstileSiteKey) return;
+                const box = document.getElementById('cf-turnstile-wrap');
+                if (!box) return;
+                box.classList.remove('hidden');
+                const renderTs = () => {
+                    if (!window.turnstile) return;
+                    loginTurnstileWidgetId = window.turnstile.render(box, {
+                        sitekey: cf.turnstileSiteKey,
+                        action: 'login',
+                        theme: 'dark',
+                        callback: (tok) => { loginTurnstileToken = tok || ''; },
+                        'expired-callback': () => { loginTurnstileToken = ''; }
+                    });
+                };
+                if (window.turnstile) return renderTs();
+                const s = document.createElement('script');
+                s.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+                s.async = true;
+                s.defer = true;
+                s.onload = renderTs;
+                document.head.appendChild(s);
+            } catch (e) {}
         }
 
         async function login() {
@@ -118,9 +421,19 @@
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     credentials: 'same-origin',
-                    body: JSON.stringify({ username, password, totp: totp || undefined })
+                    body: JSON.stringify({
+                        username,
+                        password,
+                        totp: totp || undefined,
+                        turnstileToken: loginTurnstileToken || undefined,
+                        nativeBridgeCode: nativeBridgeCode || undefined
+                    })
                 });
                 const data = await res.json();
+                if (!res.ok && window.turnstile && loginTurnstileWidgetId !== null) {
+                    loginTurnstileToken = '';
+                    try { window.turnstile.reset(loginTurnstileWidgetId); } catch (e) {}
+                }
                 if (data && data.requireTotp && !data.token) {
                     const box = document.getElementById('totp-box');
                     if (box) {
@@ -130,15 +443,8 @@
                     if (!res.ok) showAlert(data.error || '二段階認証コードを確認してください');
                     return;
                 }
-                if (res.ok && data.token) {
-                    localStorage.setItem('token', data.token);
-                    const params = new URLSearchParams(window.location.search);
-                    const redir = params.get('redirect');
-                    if (redir && redir.startsWith('/') && !redir.startsWith('//')) {
-                        window.location.href = redir;
-                    } else {
-                        window.location.href = '/video/';
-                    }
+                if (res.ok && (data.authenticated || data.token)) {
+                    finishLoginSuccess(data);
                 } else {
                     showAlert(data.error || 'ログインに失敗しました');
                 }
@@ -146,6 +452,9 @@
                 showAlert('通信エラーが発生しました');
             }
         }
+
+        initAuthProviders();
+        initLoginTurnstile();
     </script>
 </body>
 </html>

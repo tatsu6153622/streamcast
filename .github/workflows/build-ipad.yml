@@ -1,0 +1,24 @@
+name: Build iPadOS App (.ipa)
+on:
+  workflow_dispatch:
+jobs:
+  build-ipad:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Generate Xcode Project
+        working-directory: ipad-app
+        run: xcodegen generate
+      - name: Build Unsigned iPadOS IPA
+        working-directory: ipad-app
+        run: |
+          xcodebuild -project StreamCastiPad.xcodeproj -scheme StreamCastiPad -sdk iphoneos -configuration Release CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO -derivedDataPath build
+          mkdir -p Payload
+          cp -r build/Build/Products/Release-iphoneos/StreamCastiPad.app Payload/
+          zip -r StreamCast-iPad-unsigned.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: StreamCast-iPad-IPA
+          path: ipad-app/StreamCast-iPad-unsigned.ipa

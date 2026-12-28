@@ -1,0 +1,1598 @@
+const { app, BrowserWindow, ipcMain, Menu, Tray, globalShortcut, nativeImage, clipboard, dialog, shell, safeStorage, screen } = require('electron');
+const path = require('path');
+const fs = require('fs');
+const os = require('os');
+const http = require('http');
+const https = require('https');
+const crypto = require('crypto');
+const { spawn } = require('child_process');
+const { pathToFileURL } = require('url');
+const WebSocket = require('ws');
+let QRCode = null;
+try { QRCode = require('qrcode'); } catch (e) { console.error('[StreamCast] qrcode load failed:', e && e.message); }
+
+const APP_UA = 'StreamCastDesktop/2.0.0';
+const PROXY_SECRET = crypto.randomBytes(16).toString('hex');
+
+const DEFAULT_CONFIG = {
+    serverUrl: 'https://marumaru.tailbef534.ts.net',
+    authToken: '',
+    cachedUser: null,
+    remoteTargetDeviceId: '',
+    remoteGrantToken: '',
+    tvDeviceId: '',
+    startInTvMode: false,
+    minimizeToTray: false,
+    maxQualityHeight: 0,
+    defaultSpeed: 1.0,
+    seekSeconds: 10,
+    autoPlayNext: true,
+    autoSkipIntro: false,
+    defaultSubtitles: true,
+    offlineQuality: '720p',
+    alwaysOnTop: false
+};
+
+let mainWin = null;
+let bgAudioWin = null;
+let tray = null;
+let isQuitting = false;
+let pendingDeepLinkUrl = '';
+let isMiniPiPMode = false;
+let savedPreMiniBounds = null;
+let savedPreMiniMaximized = false;
+
+function extractDeepLinkFromArgv(argv) {
+    if (!Array.isArray(argv)) return '';
+    for (const arg of argv) {
+        const s = String(arg || '').trim().replace(/^["']|["']$/g, '');
+        if (/^streamcast:\/\//i.test(s)) return s;
+    }
+    return '';
+}
+
+function bringMainWindowToFront() {
+    if (!mainWin || mainWin.isDestroyed()) return;
+    if (mainWin.isMinimized()) mainWin.restore();
+    mainWin.show();
+    const wasTop = mainWin.isAlwaysOnTop();
+    if (!wasTop) {
+        try {
+            mainWin.setAlwaysOnTop(true);
+            mainWin.focus();
+            setTimeout(() => {
+                if (mainWin && !mainWin.isDestroyed()) mainWin.setAlwaysOnTop(false);
+            }, 180);
+        } catch {
+            mainWin.focus();
+        }
+    } else {
+        mainWin.focus();
+    }
+}
+
+function dispatchDeepLinkToRenderer(rawUrl) {
+    const u = String(rawUrl || '').trim();
+    if (!u) return;
+    pendingDeepLinkUrl = u;
+    if (mainWin && !mainWin.isDestroyed() && !mainWin.webContents.isLoading()) {
+        pendingDeepLinkUrl = '';
+        mainWin.webContents.send('app:deep-link', u);
+    }
+}
+
+pendingDeepLinkUrl = extractDeepLinkFromArgv(process.argv);
+
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+    app.quit();
+} else {
+    app.on('second-instance', (_ev, argv) => {
+        bringMainWindowToFront();
+        const dl = extractDeepLinkFromArgv(argv);
+        if (dl) dispatchDeepLinkToRenderer(dl);
+    });
+}
+
+// Node側 TVレシーバー WebSocket (Origin: file:// を送らずサーバーのセキュリティチェックを正規通過)
+let tvWs = null;
+let tvWsActive = false;
+let tvWsPingTimer = null;
+let tvWsReconnTimer = null;
+let tvWsCurrentPin = '------';
+
+let wpWs = null;
+let wpWsActive = false;
+let wpWsReconnTimer = null;
+let wpWsReconnAttempts = 0;
+
+let streamProxyServer = null;
+let streamProxyPort = 0;
+let activeStreamHeaders = {};
+let activeAudioHeaders = {};
+let currentBgAudio = {
+    active: false, playing: false, videoId: '', title: '', artist: '',
+    thumbnailUrl: '', currentTime: 0, duration: 0, volume: 1
+};
+
+function configPath() {
+    return path.join(app.getPath('userData'), 'streamcast-desktop-config.json');
+}
+
+function offlineBaseDir() {
+    const dir = path.join(app.getPath('userData'), 'offline');
+    fs.mkdirSync(dir, { recursive: true });
+    return dir;
+}
+
+function offlineIndexPath() {
+    return path.join(offlineBaseDir(), 'index.json');
+}
+
+function loadOfflineIndex() {
+    try { return JSON.parse(fs.readFileSync(offlineIndexPath(), 'utf8')) || []; } catch { return []; }
+}
+
+function saveOfflineIndex(items) {
+    fs.writeFileSync(offlineIndexPath(), JSON.stringify(items, null, 2), 'utf8');
+    if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('offline:updated', items);
+}
+
+function upsertOfflineItem(item) {
+    const list = loadOfflineIndex().filter(x => x.videoId !== item.videoId);
+    list.unshift(item);
+    saveOfflineIndex(list);
+}
+
+function cleanToken(tok) {
+    const t = String(tok || '').trim();
+    return (!t || t === 'cookie-session' || t === 'cookie' || t === 'null' || t === 'undefined') ? '' : t;
+}
+
+function compareSemver(a, b) {
+    const pa = String(a || '0.0.0').replace(/^v/i, '').split('.').map(n => parseInt(n, 10) || 0);
+    const pb = String(b || '0.0.0').replace(/^v/i, '').split('.').map(n => parseInt(n, 10) || 0);
+    for (let i = 0; i < 3; i++) {
+        if ((pa[i] || 0) > (pb[i] || 0)) return 1;
+        if ((pa[i] || 0) < (pb[i] || 0)) return -1;
+    }
+    return 0;
+}
+
+function loadConfig() {
+    try {
+        const raw = fs.readFileSync(configPath(), 'utf8');
+        const parsed = { ...DEFAULT_CONFIG, ...JSON.parse(raw) };
+        parsed.authToken = cleanToken(parsed.authToken);
+        return parsed;
+    } catch {
+        return { ...DEFAULT_CONFIG };
+    }
+}
+
+function saveConfig(cfg) {
+    const merged = { ...loadConfig(), ...cfg };
+    merged.authToken = cleanToken(merged.authToken);
+    fs.mkdirSync(path.dirname(configPath()), { recursive: true });
+    fs.writeFileSync(configPath(), JSON.stringify(merged, null, 2), 'utf8');
+    return merged;
+}
+
+const APP_SESSION_ID = 'winsess_' + crypto.randomBytes(6).toString('hex');
+
+function getOrCreateWinDeviceId(cfg) {
+    const cur = cfg && String(cfg.desktopDeviceId || '').trim();
+    if (cur) return cur;
+    const created = 'win_' + crypto.randomBytes(6).toString('hex');
+    try { saveConfig({ desktopDeviceId: created }); } catch {}
+    return created;
+}
+
+function authHeaders(cfg, extra = {}) {
+    const devId = getOrCreateWinDeviceId(cfg);
+    const h = {
+        'User-Agent': APP_UA,
+        'X-SC-Client': 'native_app',
+        'X-SC-Device-Id': devId,
+        'X-SC-Session-Id': APP_SESSION_ID,
+        ...extra
+    };
+    const tok = cleanToken(cfg.authToken);
+    if (tok) {
+        h['Authorization'] = `Bearer ${tok}`;
+        h['Cookie'] = `sc_auth=${tok}`;
+    }
+    return h;
+}
+
+function extractScAuthCookie(setCookieHeaders) {
+    const arr = Array.isArray(setCookieHeaders) ? setCookieHeaders : (setCookieHeaders ? [setCookieHeaders] : []);
+    for (const sc of arr) {
+        const m = String(sc).match(/(?:^|;\s*)sc_auth=([^;]+)/);
+        if (m && m[1]) {
+            try { return decodeURIComponent(m[1]).trim(); } catch { return m[1].trim(); }
+        }
+    }
+    return '';
+}
+
+function fetchJson(urlStr, method = 'GET', headers = {}, bodyObj = null) {
+    return new Promise((resolve, reject) => {
+        const u = new URL(urlStr);
+        const mod = u.protocol === 'https:' ? https : http;
+        const payload = bodyObj !== null && bodyObj !== undefined ? Buffer.from(JSON.stringify(bodyObj), 'utf8') : null;
+        const req = mod.request({
+            hostname: u.hostname,
+            port: u.port || (u.protocol === 'https:' ? 443 : 80),
+            path: u.pathname + u.search,
+            method,
+            headers: {
+                'User-Agent': APP_UA,
+                ...(payload ? { 'Content-Type': 'application/json', 'Content-Length': payload.length } : {}),
+                ...headers
+            }
+        }, (res) => {
+            const chunks = [];
+            res.on('data', c => chunks.push(c));
+            res.on('end', () => {
+                const raw = Buffer.concat(chunks).toString('utf8');
+                let data = raw;
+                try { data = JSON.parse(raw); } catch {}
+                resolve({ ok: res.statusCode >= 200 && res.statusCode < 300, status: res.statusCode, headers: res.headers, data });
+            });
+        });
+        req.on('error', reject);
+        if (payload) req.write(payload);
+        req.end();
+    });
+}
+
+function downloadFileToDisk(urlStr, headers, destPath, onProgress) {
+    return new Promise((resolve, reject) => {
+        const u = new URL(urlStr);
+        const mod = u.protocol === 'https:' ? https : http;
+        const req = mod.get({
+            hostname: u.hostname,
+            port: u.port || (u.protocol === 'https:' ? 443 : 80),
+            path: u.pathname + u.search,
+            headers: { 'User-Agent': APP_UA, ...headers }
+        }, (res) => {
+            if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+                res.resume();
+                return downloadFileToDisk(new URL(res.headers.location, urlStr).toString(), headers, destPath, onProgress).then(resolve, reject);
+            }
+            if (res.statusCode < 200 || res.statusCode >= 300) {
+                res.resume();
+                return reject(new Error(`HTTP ${res.statusCode}`));
+            }
+            const total = Number(res.headers['content-length'] || 0);
+            const tmp = `${destPath}.part`;
+            const ws = fs.createWriteStream(tmp);
+            let readBytes = 0;
+            res.on('data', (chunk) => {
+                readBytes += chunk.length;
+                if (onProgress) onProgress(readBytes, total);
+            });
+            res.pipe(ws);
+            ws.on('finish', () => {
+                ws.close(() => {
+                    if (readBytes <= 0) {
+                        try { fs.unlinkSync(tmp); } catch {}
+                        return reject(new Error('0バイトのデータでした'));
+                    }
+                    try { if (fs.existsSync(destPath)) fs.unlinkSync(destPath); } catch {}
+                    fs.renameSync(tmp, destPath);
+                    resolve(readBytes);
+                });
+            });
+            ws.on('error', (err) => { try { fs.unlinkSync(tmp); } catch {} reject(err); });
+        });
+        req.on('error', reject);
+    });
+}
+
+/**
+ * ローカル 127.0.0.1 専用ストリームエンジンプロキシ
+ * Electron (file://) からの Sec-Fetch-Site: cross-site を一切送らず、
+ * playback-bundle と完全一致する User-Agent + StreamGuard native_app ヘッダーで
+ * HLS (.m3u8 / .ts / .m4s)・字幕 (.vtt)・音声 (audio.m4a)・ライブHLSを安定配信します。
+ */
+function startLocalStreamProxy() {
+    return new Promise((resolve) => {
+        if (streamProxyServer && streamProxyPort > 0) return resolve(streamProxyPort);
+        streamProxyServer = http.createServer((req, res) => {
+            res.setHeader('Access-Control-Allow-Origin', '*');
+            res.setHeader('Access-Control-Allow-Headers', '*');
+            res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
+            if (req.method === 'OPTIONS') { res.writeHead(204); res.end(); return; }
+
+            const videoPrefix = `/p/${PROXY_SECRET}`;
+            const audioPrefix = `/a/${PROXY_SECRET}`;
+            let isAudio = false;
+            let upstreamPath = '';
+            if (req.url.startsWith(videoPrefix)) {
+                upstreamPath = req.url.slice(videoPrefix.length);
+            } else if (req.url.startsWith(audioPrefix)) {
+                isAudio = true;
+                upstreamPath = req.url.slice(audioPrefix.length);
+            } else {
+                res.writeHead(403); res.end('Forbidden'); return;
+            }
+
+            const cfg = loadConfig();
+            let initialUrl;
+            try { initialUrl = new URL(upstreamPath, cfg.serverUrl); } catch { res.writeHead(400); res.end(); return; }
+
+            const isStaticImage = /\.(?:jpg|jpeg|png|webp|gif|svg|ico)$/i.test(initialUrl.pathname)
+                || /^\/video\/(?:uploads\/|default_thumb\.jpg)/i.test(initialUrl.pathname);
+
+            let activeUpReq = null;
+            req.on('close', () => { try { if (activeUpReq) activeUpReq.destroy(); } catch {} });
+
+            const forward = (targetUrl, hopsLeft, triedThumbFallback) => {
+                const mod = targetUrl.protocol === 'https:' ? https : http;
+                // 画像・サムネイルには動画再生用の X-SC-Stream-Key 等を付与しない（別動画キーによる403/不整合を防止）
+                const extraHdrs = isStaticImage ? {} : (isAudio ? activeAudioHeaders : activeStreamHeaders);
+                const upHdrs = authHeaders(cfg, extraHdrs);
+                if (req.headers.range && !isStaticImage) upHdrs['Range'] = req.headers.range;
+
+                const upReq = mod.request({
+                    hostname: targetUrl.hostname,
+                    port: targetUrl.port || (targetUrl.protocol === 'https:' ? 443 : 80),
+                    path: targetUrl.pathname + targetUrl.search,
+                    method: req.method,
+                    headers: upHdrs,
+                    family: 4,
+                    timeout: isStaticImage ? 12000 : 30000
+                }, (upRes) => {
+                    const code = upRes.statusCode || 502;
+                    // 301/302/307/308 リダイレクト追従
+                    if ([301, 302, 307, 308].includes(code) && upRes.headers.location && hopsLeft > 0) {
+                        upRes.resume();
+                        try {
+                            const nextUrl = new URL(upRes.headers.location, targetUrl);
+                            return forward(nextUrl, hopsLeft - 1, triedThumbFallback);
+                        } catch {}
+                    }
+                    // thumb_sm.webp が未生成(404)の場合は自動で thumbnail.jpg へフォールバック
+                    if (isStaticImage && code === 404 && !triedThumbFallback && /\/thumb_sm\.webp$/i.test(targetUrl.pathname)) {
+                        upRes.resume();
+                        try {
+                            const fbUrl = new URL(targetUrl.href);
+                            fbUrl.pathname = fbUrl.pathname.replace(/\/thumb_sm\.webp$/i, '/thumbnail.jpg');
+                            return forward(fbUrl, hopsLeft, true);
+                        } catch {}
+                    }
+                    const outHdrs = { ...upRes.headers, 'access-control-allow-origin': '*' };
+                    delete outHdrs['set-cookie'];
+                    delete outHdrs['cross-origin-resource-policy'];
+                    if (isStaticImage && code === 200 && !outHdrs['cache-control']) {
+                        outHdrs['cache-control'] = 'private, max-age=300';
+                    }
+                    if (!res.headersSent) res.writeHead(code, outHdrs);
+                    upRes.pipe(res);
+                });
+                activeUpReq = upReq;
+                upReq.on('timeout', () => {
+                    try { upReq.destroy(new Error('timeout')); } catch {}
+                });
+                upReq.on('error', () => {
+                    if (!res.headersSent) res.writeHead(502);
+                    res.end();
+                });
+                upReq.end();
+            };
+
+            forward(initialUrl, 3, false);
+        });
+        streamProxyServer.listen(0, '127.0.0.1', () => {
+            streamProxyPort = streamProxyServer.address().port;
+            resolve(streamProxyPort);
+        });
+    });
+}
+
+function toProxiedUrl(upstreamUrl, isAudio = false) {
+    if (!upstreamUrl || !streamProxyPort) return upstreamUrl || '';
+    try {
+        const u = new URL(upstreamUrl, loadConfig().serverUrl);
+        const prefix = isAudio ? `/a/${PROXY_SECRET}` : `/p/${PROXY_SECRET}`;
+        return `http://127.0.0.1:${streamProxyPort}${prefix}${u.pathname}${u.search}`;
+    } catch {
+        return upstreamUrl;
+    }
+}
+
+function getAppIcon() {
+    const icoPath = path.join(__dirname, 'assets', 'icon.ico');
+    const pngPath = path.join(__dirname, 'assets', 'icon.png');
+    if (process.platform === 'win32' && fs.existsSync(icoPath)) {
+        const img = nativeImage.createFromPath(icoPath);
+        if (!img.isEmpty()) return img;
+    }
+    if (fs.existsSync(pngPath)) {
+        const img = nativeImage.createFromPath(pngPath);
+        if (!img.isEmpty()) return img;
+    }
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32"><circle cx="16" cy="16" r="14" fill="#00a8e1"/><polygon points="13,10 23,16 13,22" fill="#090d16"/></svg>`;
+    return nativeImage.createFromDataURL('data:image/svg+xml;base64,' + Buffer.from(svg).toString('base64'));
+}
+
+function rebuildTrayMenu() {
+    if (!tray) return;
+    const cfg = loadConfig();
+    const audioLine = currentBgAudio.active
+        ? `${currentBgAudio.playing ? '再生中' : '一時停止'}: ${currentBgAudio.title.slice(0, 28)}`
+        : 'バックグラウンド音声: 停止中';
+    const menu = Menu.buildFromTemplate([
+        { label: audioLine, enabled: false },
+        {
+            label: currentBgAudio.playing ? '音声を一時停止' : '音声を再生',
+            enabled: currentBgAudio.active,
+            click: () => { if (bgAudioWin && !bgAudioWin.isDestroyed()) bgAudioWin.webContents.send('bg-audio-toggle'); }
+        },
+        {
+            label: 'バックグラウンド音声を停止',
+            enabled: currentBgAudio.active,
+            click: () => { if (bgAudioWin && !bgAudioWin.isDestroyed()) bgAudioWin.webContents.send('bg-audio-stop'); }
+        },
+        { type: 'separator' },
+        { label: 'ウィンドウを表示', click: () => { if (mainWin) { mainWin.show(); mainWin.focus(); } } },
+        {
+            label: 'TVモード切替 (F11)',
+            click: () => {
+                if (mainWin && !mainWin.isDestroyed()) {
+                    mainWin.show(); mainWin.focus();
+                    mainWin.webContents.send('app:toggle-tv-mode');
+                }
+            }
+        },
+        {
+            label: '最前面ミニモード切替 (Ctrl+Shift+M)',
+            type: 'checkbox',
+            checked: Boolean(isMiniPiPMode),
+            click: () => toggleMiniAlwaysOnTop()
+        },
+        {
+            label: 'アプリ設定を開く',
+            click: () => {
+                if (mainWin) {
+                    mainWin.show(); mainWin.focus();
+                    mainWin.webContents.send('app:open-settings-view');
+                }
+            }
+        },
+        { type: 'separator' },
+        { label: '終了', click: () => { isQuitting = true; app.quit(); } }
+    ]);
+    tray.setContextMenu(menu);
+    tray.setToolTip(currentBgAudio.active ? `StreamCast - ${currentBgAudio.title}` : 'StreamCast');
+}
+
+function toggleMiniAlwaysOnTop(forceState = null) {
+    if (!mainWin || mainWin.isDestroyed()) return;
+    const next = typeof forceState === 'boolean' ? forceState : !isMiniPiPMode;
+    isMiniPiPMode = next;
+
+    const applyMiniGeometry = () => {
+        if (!mainWin || mainWin.isDestroyed()) return;
+        const curBounds = mainWin.getBounds();
+        const disp = screen.getDisplayMatching(curBounds) || screen.getPrimaryDisplay();
+        const wa = disp.workArea || { x: 0, y: 0, width: 1280, height: 720 };
+        const miniW = Math.min(480, Math.max(360, Math.round(wa.width * 0.28)));
+        const miniH = Math.round((miniW * 9) / 16) + 28; // 28px ミニタイトルバー + 16:9 映像
+        const x = Math.max(wa.x + 8, wa.x + wa.width - miniW - 20);
+        const y = Math.max(wa.y + 8, wa.y + wa.height - miniH - 20);
+        mainWin.setMinimumSize(320, 208);
+        mainWin.setBounds({ x, y, width: miniW, height: miniH }, false);
+        mainWin.setAlwaysOnTop(true, 'floating');
+        mainWin.show();
+    };
+
+    if (next) {
+        savedPreMiniMaximized = mainWin.isMaximized();
+        if (!savedPreMiniMaximized && !mainWin.isFullScreen()) {
+            savedPreMiniBounds = mainWin.getBounds();
+        } else if (!savedPreMiniBounds) {
+            savedPreMiniBounds = { width: 1340, height: 860 };
+        }
+        if (mainWin.isFullScreen()) {
+            mainWin.setFullScreen(false);
+        }
+        if (mainWin.isMaximized()) {
+            mainWin.unmaximize();
+            setTimeout(applyMiniGeometry, 60);
+        } else {
+            applyMiniGeometry();
+        }
+    } else {
+        mainWin.setAlwaysOnTop(false);
+        mainWin.setMinimumSize(440, 300);
+        const restore = savedPreMiniBounds || { width: 1340, height: 860 };
+        if (typeof restore.x === 'number' && typeof restore.y === 'number') {
+            mainWin.setBounds(restore, false);
+        } else {
+            mainWin.setSize(restore.width || 1340, restore.height || 860);
+            mainWin.center();
+        }
+        if (savedPreMiniMaximized) {
+            setTimeout(() => {
+                if (mainWin && !mainWin.isDestroyed() && !isMiniPiPMode) mainWin.maximize();
+            }, 40);
+        }
+    }
+    // 再起動時に常に最前面へ固定され続けないよう、設定ファイルには永続化しない
+    saveConfig({ alwaysOnTop: false });
+    mainWin.webContents.send('app:mini-changed', next);
+    rebuildTrayMenu();
+}
+
+function createBgAudioWindow() {
+    if (bgAudioWin && !bgAudioWin.isDestroyed()) return;
+    bgAudioWin = new BrowserWindow({
+        show: false,
+        width: 300,
+        height: 120,
+        webPreferences: {
+            preload: path.join(__dirname, 'preload-audio.js'),
+            contextIsolation: true,
+            nodeIntegration: false,
+            backgroundThrottling: false
+        }
+    });
+    bgAudioWin.loadFile(path.join(__dirname, 'bg-audio.html'));
+}
+
+function createMainWindow() {
+    const cfg = loadConfig();
+    if (cfg.alwaysOnTop) {
+        saveConfig({ alwaysOnTop: false });
+    }
+    mainWin = new BrowserWindow({
+        width: 1340,
+        height: 860,
+        minWidth: 440,
+        minHeight: 300,
+        frame: false,
+        backgroundColor: '#05080f',
+        title: 'StreamCast',
+        icon: getAppIcon(),
+        alwaysOnTop: false,
+        webPreferences: {
+            preload: path.join(__dirname, 'preload-app.js'),
+            contextIsolation: true,
+            nodeIntegration: false,
+            spellcheck: false
+        }
+    });
+    mainWin.setAlwaysOnTop(false);
+
+    Menu.setApplicationMenu(null);
+    mainWin.on('close', (e) => {
+        const curCfg = loadConfig();
+        if (!isQuitting && curCfg.minimizeToTray) {
+            e.preventDefault();
+            try { mainWin.webContents.send('app:stop-video-on-hide'); } catch {}
+            mainWin.hide();
+            return;
+        }
+        isQuitting = true;
+        try { mainWin.webContents.send('app:stop-video-on-hide'); } catch {}
+        if (bgAudioWin && !bgAudioWin.isDestroyed()) {
+            try { bgAudioWin.webContents.send('bg-audio-stop'); } catch {}
+            try { bgAudioWin.destroy(); } catch {}
+            bgAudioWin = null;
+        }
+        app.quit();
+    });
+
+    mainWin.loadFile(path.join(__dirname, 'app.html'));
+}
+
+// ─── Native App REST API Proxy ───
+ipcMain.handle('app:api', async (_ev, { method = 'GET', path: apiPath = '', body = null, headers: extraHdrs = null }) => {
+    try {
+        const cfg = loadConfig();
+        const url = `${cfg.serverUrl}/video${apiPath}`;
+        const resp = await fetchJson(url, method, authHeaders(cfg, extraHdrs || {}), body);
+        if (apiPath === '/api/login' && resp.ok && resp.data && !resp.data.requireTotp) {
+            const jwtFromBody = cleanToken(resp.data && resp.data.accessToken);
+            const jwtFromCookie = cleanToken(extractScAuthCookie(resp.headers && resp.headers['set-cookie']));
+            const jwt = jwtFromBody || jwtFromCookie || cleanToken(resp.data && resp.data.token);
+            if (jwt) saveConfig({ authToken: jwt });
+        }
+        if (apiPath === '/api/users/me/password' && resp.ok) {
+            const newJwt = cleanToken(extractScAuthCookie(resp.headers && resp.headers['set-cookie']));
+            if (newJwt) saveConfig({ authToken: newJwt });
+        }
+        return { ok: resp.ok, status: resp.status, data: resp.data };
+    } catch (e) {
+        return { ok: false, status: 0, error: e.message };
+    }
+});
+
+ipcMain.handle('app:get-proxy-base', async () => {
+    await startLocalStreamProxy();
+    return `http://127.0.0.1:${streamProxyPort}/p/${PROXY_SECRET}`;
+});
+
+ipcMain.handle('app:get-version', () => app.getVersion());
+
+ipcMain.handle('app:check-update', async () => {
+    try {
+        const cfg = loadConfig();
+        const resp = await fetchJson(`${cfg.serverUrl}/video/api/app/updates/latest`, 'GET', authHeaders(cfg));
+        if (!resp.ok || !resp.data || !resp.data.windows) {
+            return { ok: false, hasUpdate: false, currentVersion: app.getVersion(), error: '更新情報を取得できませんでした' };
+        }
+        const win = resp.data.windows;
+        const currentVersion = app.getVersion();
+        const latestVersion = String(win.version || '').trim();
+        const isPortable = Boolean(process.env.PORTABLE_EXECUTABLE_FILE);
+        const dlUrl = (isPortable && win.portableUrl) ? win.portableUrl : (win.downloadUrl || '');
+        const hasUpdate = Boolean(latestVersion && dlUrl && compareSemver(latestVersion, currentVersion) > 0);
+        return {
+            ok: true,
+            hasUpdate,
+            isPortable,
+            currentVersion,
+            latestVersion,
+            downloadUrl: dlUrl,
+            notes: resp.data.notes || ''
+        };
+    } catch (e) {
+        return { ok: false, hasUpdate: false, currentVersion: app.getVersion(), error: e.message };
+    }
+});
+
+function verifyDownloadedExe(filePath) {
+    if (!fs.existsSync(filePath)) return { ok: false, error: '更新ファイルが見つかりません' };
+    const st = fs.statSync(filePath);
+    if (st.size < 10 * 1024 * 1024) {
+        return { ok: false, error: `ダウンロードサイズが異常です (${(st.size / (1024 * 1024)).toFixed(1)} MB)` };
+    }
+    const fd = fs.openSync(filePath, 'r');
+    try {
+        const hdr = Buffer.alloc(2);
+        fs.readSync(fd, hdr, 0, 2, 0);
+        if (hdr[0] !== 0x4D || hdr[1] !== 0x5A) {
+            return { ok: false, error: '更新ファイルの署名が不正です (PEヘッダ不一致)' };
+        }
+    } finally {
+        fs.closeSync(fd);
+    }
+    return { ok: true, size: st.size };
+}
+
+function psSingleQuote(s) {
+    return "'" + String(s || '').replace(/'/g, "''") + "'";
+}
+
+ipcMain.handle('app:download-and-install-update', async (_ev, { downloadUrl, version, isPortable }) => {
+    try {
+        if (!downloadUrl) return { ok: false, error: 'ダウンロードURLが不正です' };
+        const cfg = loadConfig();
+        const safeVer = String(version || 'latest').replace(/[^0-9A-Za-z._-]/g, '');
+        const portableExe = process.env.PORTABLE_EXECUTABLE_FILE || '';
+        const portableMode = Boolean(isPortable || portableExe);
+        const dest = portableMode
+            ? path.join(os.tmpdir(), `StreamCast-Portable-${safeVer}-x64.exe`)
+            : path.join(os.tmpdir(), `StreamCast-Setup-${safeVer}-x64.exe`);
+
+        const emitProgress = (payload) => {
+            if (mainWin && !mainWin.isDestroyed()) {
+                mainWin.webContents.send('app:update-progress', payload);
+            }
+        };
+
+        let lastEmit = 0;
+        let lastBytes = 0;
+        let lastTs = Date.now();
+        emitProgress({ stage: 'downloading', pct: 1, readBytes: 0, totalBytes: 0, speedBps: 0 });
+        await downloadFileToDisk(downloadUrl, authHeaders(cfg), dest, (readBytes, totalBytes) => {
+            const now = Date.now();
+            if (now - lastEmit < 160 && readBytes < totalBytes) return;
+            const dtSec = Math.max(0.05, (now - lastTs) / 1000);
+            const speedBps = Math.max(0, Math.round((readBytes - lastBytes) / dtSec));
+            lastEmit = now;
+            lastBytes = readBytes;
+            lastTs = now;
+            const pct = totalBytes > 0 ? Math.min(88, Math.round((readBytes * 88) / totalBytes)) : 45;
+            emitProgress({ stage: 'downloading', pct, readBytes, totalBytes, speedBps });
+        });
+
+        emitProgress({ stage: 'verifying', pct: 92, readBytes: 1, totalBytes: 1, speedBps: 0 });
+        const check = verifyDownloadedExe(dest);
+        if (!check.ok) {
+            try { fs.unlinkSync(dest); } catch {}
+            return { ok: false, error: check.error };
+        }
+
+        emitProgress({ stage: 'applying', pct: 97, readBytes: check.size, totalBytes: check.size, speedBps: 0 });
+        const currentPid = process.pid;
+        const currentExe = app.getPath('exe');
+        const stamp = `${Date.now()}_${currentPid}`;
+        const ps1Self = path.join(os.tmpdir(), `sc_upd_${stamp}.ps1`);
+        const vbsSelf = path.join(os.tmpdir(), `sc_upd_${stamp}.vbs`);
+
+        if (portableExe && fs.existsSync(portableExe)) {
+            // ポータブル版: 外部ウィンドウ一切なしで現在のEXEをその場で置換＆自動再起動
+            const psScript = [
+                `$ErrorActionPreference = 'SilentlyContinue'`,
+                `$oldPid = ${currentPid}`,
+                `$dlExe = ${psSingleQuote(dest)}`,
+                `$targetExe = ${psSingleQuote(portableExe)}`,
+                `$vbsSelf = ${psSingleQuote(vbsSelf)}`,
+                `for ($i = 0; $i -lt 40; $i++) {`,
+                `  if (-not (Get-Process -Id $oldPid -ErrorAction SilentlyContinue)) { break }`,
+                `  Start-Sleep -Milliseconds 250`,
+                `}`,
+                `if (Get-Process -Id $oldPid -ErrorAction SilentlyContinue) { Stop-Process -Id $oldPid -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 400 }`,
+                `Start-Sleep -Milliseconds 400`,
+                `$replaced = $false`,
+                `for ($r = 0; $r -lt 20; $r++) {`,
+                `  try {`,
+                `    Copy-Item -LiteralPath $dlExe -Destination $targetExe -Force -ErrorAction Stop`,
+                `    $replaced = $true`,
+                `    break`,
+                `  } catch {`,
+                `    Start-Sleep -Milliseconds 350`,
+                `  }`,
+                `}`,
+                `if ($replaced) {`,
+                `  Remove-Item -LiteralPath $dlExe -Force -ErrorAction SilentlyContinue`,
+                `  Start-Process -FilePath $targetExe`,
+                `} else {`,
+                `  $fallbackExe = Join-Path (Split-Path -Parent $targetExe) ('StreamCast-Portable-' + ${psSingleQuote(safeVer)} + '-x64.exe')`,
+                `  Copy-Item -LiteralPath $dlExe -Destination $fallbackExe -Force -ErrorAction SilentlyContinue`,
+                `  if (Test-Path -LiteralPath $fallbackExe) { Start-Process -FilePath $fallbackExe } else { Start-Process -FilePath $dlExe }`,
+                `}`,
+                `Remove-Item -LiteralPath $vbsSelf -Force -ErrorAction SilentlyContinue`,
+                `Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue`
+            ].join('\r\n');
+            fs.writeFileSync(ps1Self, '\uFEFF' + psScript, 'utf8');
+            const vbsCmd = `powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File ""${ps1Self}""`;
+            fs.writeFileSync(vbsSelf, `CreateObject("WScript.Shell").Run "${vbsCmd}", 0, False\r\n`, 'utf8');
+            const wscriptExe = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'wscript.exe');
+            const child = spawn(wscriptExe, ['//B', '//Nologo', vbsSelf], { detached: true, stdio: 'ignore', windowsHide: true });
+            child.unref();
+        } else {
+            // インストール版: 外部ウィザード画面を一切表示せず NSIS サイレント更新 (/S) で完全自動更新＆再起動
+            const psScript = [
+                `$ErrorActionPreference = 'SilentlyContinue'`,
+                `$oldPid = ${currentPid}`,
+                `$dlExe = ${psSingleQuote(dest)}`,
+                `$launchExe = ${psSingleQuote(currentExe)}`,
+                `$vbsSelf = ${psSingleQuote(vbsSelf)}`,
+                `for ($i = 0; $i -lt 40; $i++) {`,
+                `  if (-not (Get-Process -Id $oldPid -ErrorAction SilentlyContinue)) { break }`,
+                `  Start-Sleep -Milliseconds 250`,
+                `}`,
+                `if (Get-Process -Id $oldPid -ErrorAction SilentlyContinue) { Stop-Process -Id $oldPid -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 500 }`,
+                `Start-Sleep -Milliseconds 400`,
+                `$proc = Start-Process -FilePath $dlExe -ArgumentList '/S' -WindowStyle Hidden -PassThru -Wait`,
+                `Start-Sleep -Milliseconds 900`,
+                `$alreadyRunning = Get-Process -Name 'StreamCast' -ErrorAction SilentlyContinue`,
+                `if (-not $alreadyRunning) {`,
+                `  if (Test-Path -LiteralPath $launchExe) {`,
+                `    Start-Process -FilePath $launchExe`,
+                `  } else {`,
+                `    $defExe = Join-Path $env:LOCALAPPDATA 'Programs\\StreamCast\\StreamCast.exe'`,
+                `    if (Test-Path -LiteralPath $defExe) { Start-Process -FilePath $defExe }`,
+                `  }`,
+                `}`,
+                `Remove-Item -LiteralPath $dlExe -Force -ErrorAction SilentlyContinue`,
+                `Remove-Item -LiteralPath $vbsSelf -Force -ErrorAction SilentlyContinue`,
+                `Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue`
+            ].join('\r\n');
+            fs.writeFileSync(ps1Self, '\uFEFF' + psScript, 'utf8');
+            const vbsCmd = `powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File ""${ps1Self}""`;
+            fs.writeFileSync(vbsSelf, `CreateObject("WScript.Shell").Run "${vbsCmd}", 0, False\r\n`, 'utf8');
+            const wscriptExe = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'wscript.exe');
+            const child = spawn(wscriptExe, ['//B', '//Nologo', vbsSelf], { detached: true, stdio: 'ignore', windowsHide: true });
+            child.unref();
+        }
+
+        emitProgress({ stage: 'restarting', pct: 100, readBytes: check.size, totalBytes: check.size, speedBps: 0 });
+        isQuitting = true;
+        setTimeout(() => {
+            try { stopMainTvWs(); } catch {}
+            try { stopWatchPartyWs(); } catch {}
+            try { if (streamProxyServer) streamProxyServer.close(); } catch {}
+            try { if (tray) { tray.destroy(); tray = null; } } catch {}
+            try { if (bgAudioWin && !bgAudioWin.isDestroyed()) bgAudioWin.destroy(); } catch {}
+            try { if (mainWin && !mainWin.isDestroyed()) mainWin.destroy(); } catch {}
+            app.exit(0);
+        }, 650);
+        return { ok: true };
+    } catch (e) {
+        return { ok: false, error: e.message };
+    }
+});
+
+ipcMain.handle('app:test-connection', async (_ev, urlOverride) => {
+    try {
+        const base = String(urlOverride || loadConfig().serverUrl).trim().replace(/\/+$/, '');
+        const resp = await fetchJson(`${base}/video/api/app/bootstrap`, 'GET', { 'X-SC-Client': 'native_app' });
+        return resp.ok ? { ok: true, message: `接続成功 (HTTP ${resp.status})` } : { ok: false, message: `応答エラー (HTTP ${resp.status})` };
+    } catch (e) {
+        return { ok: false, message: `接続失敗: ${e.message}` };
+    }
+});
+
+ipcMain.handle('app:prepare-stream-proxy', async (_ev, { streamHeaders, upstreamUrl }) => {
+    await startLocalStreamProxy();
+    activeStreamHeaders = { 'X-SC-Client': 'native_app', ...(streamHeaders || {}) };
+    return toProxiedUrl(upstreamUrl, false);
+});
+
+ipcMain.handle('app:proxy-url', async (_ev, upstreamUrl) => {
+    await startLocalStreamProxy();
+    return toProxiedUrl(upstreamUrl, false);
+});
+
+// ─── Native Studio Video File Picker & Multipart Upload ───
+ipcMain.handle('studio:pick-video', async () => {
+    const res = await dialog.showOpenDialog(mainWin, {
+        title: 'アップロードする動画ファイルを選択',
+        properties: ['openFile'],
+        filters: [{ name: '動画ファイル', extensions: ['mp4', 'mkv', 'mov', 'webm', 'avi', 'm4v', 'ts'] }, { name: 'すべてのファイル', extensions: ['*'] }]
+    });
+    if (res.canceled || !res.filePaths || !res.filePaths[0]) return null;
+    const fp = res.filePaths[0];
+    const st = fs.statSync(fp);
+    return { path: fp, name: path.basename(fp), size: st.size };
+});
+
+ipcMain.handle('studio:upload-video', async (_ev, payload) => {
+    const { filePath, title, description, visibility, category, rating } = payload || {};
+    if (!filePath || !fs.existsSync(filePath)) return { ok: false, error: 'ファイルが見つかりません' };
+    const cfg = loadConfig();
+    const boundary = '----StreamCastBoundary' + crypto.randomBytes(8).toString('hex');
+    const filename = path.basename(filePath);
+    const fileSize = fs.statSync(filePath).size;
+
+    const fields = {
+        title: title || path.parse(filename).name,
+        description: description || '',
+        visibility: visibility || 'public',
+        category: category || 'movie',
+        rating: rating || 'G'
+    };
+
+    const headChunks = [];
+    for (const [k, v] of Object.entries(fields)) {
+        headChunks.push(Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="${k}"\r\n\r\n${v}\r\n`, 'utf8'));
+    }
+    headChunks.push(Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="video"; filename="${filename.replace(/"/g, '_')}"\r\nContent-Type: application/octet-stream\r\n\r\n`, 'utf8'));
+    const headBuf = Buffer.concat(headChunks);
+    const tailBuf = Buffer.from(`\r\n--${boundary}--\r\n`, 'utf8');
+    const totalLen = headBuf.length + fileSize + tailBuf.length;
+
+    return new Promise((resolve) => {
+        const u = new URL(`${cfg.serverUrl}/video/api/upload`);
+        const mod = u.protocol === 'https:' ? https : http;
+        const req = mod.request({
+            hostname: u.hostname,
+            port: u.port || (u.protocol === 'https:' ? 443 : 80),
+            path: u.pathname + u.search,
+            method: 'POST',
+            headers: {
+                ...authHeaders(cfg),
+                'Content-Type': `multipart/form-data; boundary=${boundary}`,
+                'Content-Length': totalLen
+            }
+        }, (res) => {
+            const chunks = [];
+            res.on('data', c => chunks.push(c));
+            res.on('end', () => {
+                const raw = Buffer.concat(chunks).toString('utf8');
+                let data = {};
+                try { data = JSON.parse(raw); } catch {}
+                resolve({ ok: res.statusCode >= 200 && res.statusCode < 300, status: res.statusCode, data, error: data.error });
+            });
+        });
+        req.on('error', (err) => resolve({ ok: false, error: err.message }));
+
+        req.write(headBuf);
+        const rs = fs.createReadStream(filePath, { highWaterMark: 256 * 1024 });
+        let sent = 0;
+        let lastEmit = 0;
+        rs.on('data', (chunk) => {
+            sent += chunk.length;
+            const now = Date.now();
+            if (now - lastEmit > 250 || sent >= fileSize) {
+                lastEmit = now;
+                const pct = fileSize > 0 ? Math.min(99, Math.round((sent * 100) / fileSize)) : 50;
+                if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('studio:upload-progress', { pct, sent, total: fileSize });
+            }
+        });
+        rs.on('end', () => {
+            req.write(tailBuf);
+            req.end();
+        });
+        rs.on('error', (err) => { req.destroy(); resolve({ ok: false, error: err.message }); });
+        rs.pipe(req, { end: false });
+    });
+});
+
+// ─── PC オフライン保存・再生マネージャー ───
+ipcMain.handle('offline:list', () => loadOfflineIndex());
+
+ipcMain.handle('offline:get-paths', (_ev, videoId) => {
+    const dir = path.join(offlineBaseDir(), String(videoId || ''));
+    const videoFile = path.join(dir, 'video.mp4');
+    const audioFile = path.join(dir, 'audio.m4a');
+    const thumbFile = path.join(dir, 'thumb.jpg');
+    const item = loadOfflineIndex().find(x => x.videoId === videoId) || null;
+    const subs = (item && Array.isArray(item.subtitleFiles) ? item.subtitleFiles : [])
+        .map(fn => ({ filename: fn, url: pathToFileURL(path.join(dir, fn)).href }))
+        .filter(s => fs.existsSync(path.join(dir, s.filename)));
+    return {
+        item,
+        videoUrl: fs.existsSync(videoFile) ? pathToFileURL(videoFile).href : '',
+        audioUrl: fs.existsSync(audioFile) ? pathToFileURL(audioFile).href : '',
+        thumbUrl: fs.existsSync(thumbFile) ? pathToFileURL(thumbFile).href : '',
+        subtitles: subs
+    };
+});
+
+ipcMain.handle('offline:delete', (_ev, videoId) => {
+    const dir = path.join(offlineBaseDir(), String(videoId || ''));
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+    saveOfflineIndex(loadOfflineIndex().filter(x => x.videoId !== videoId));
+    return { ok: true };
+});
+
+ipcMain.handle('offline:clear-all', () => {
+    try { fs.rmSync(offlineBaseDir(), { recursive: true, force: true }); offlineBaseDir(); } catch {}
+    saveOfflineIndex([]);
+    return { ok: true };
+});
+
+ipcMain.handle('offline:download', async (_ev, payload) => {
+    const { videoId, title, uploaderName, thumbUrl, durationSec } = payload || {};
+    if (!videoId) return { ok: false, message: '動画IDが不正です' };
+    const cfg = loadConfig();
+    const quality = cfg.offlineQuality || '720p';
+    const dir = path.join(offlineBaseDir(), videoId);
+    fs.mkdirSync(dir, { recursive: true });
+
+    upsertOfflineItem({
+        videoId, title: title || videoId, uploaderName: uploaderName || '',
+        durationSec: Number(durationSec || 0), quality, status: 'downloading',
+        progress: 2, sizeBytes: 0, subtitleFiles: [], savedAt: Date.now()
+    });
+
+    (async () => {
+        try {
+            const pkgResp = await fetchJson(
+                `${cfg.serverUrl}/video/api/app/videos/${encodeURIComponent(videoId)}/offline-package?q=${encodeURIComponent(quality)}`,
+                'GET',
+                authHeaders(cfg)
+            );
+            if (!pkgResp.ok || !pkgResp.data) {
+                const msg = (pkgResp.data && pkgResp.data.error) || `HTTP ${pkgResp.status}`;
+                throw new Error(pkgResp.status === 401 ? 'ログインが必要です' : msg);
+            }
+            const pkg = pkgResp.data;
+            const dlHeaders = authHeaders(cfg, pkg.headers || {});
+            let totalSize = 0;
+
+            if (thumbUrl) {
+                try { await downloadFileToDisk(thumbUrl, authHeaders(cfg), path.join(dir, 'thumb.jpg')); } catch {}
+            }
+            const savedSubs = [];
+            for (const s of (pkg.subtitles || [])) {
+                if (s && s.url && s.filename) {
+                    try { await downloadFileToDisk(s.url, dlHeaders, path.join(dir, s.filename)); savedSubs.push(s.filename); } catch {}
+                }
+            }
+            if (pkg.audioDownloadUrl) {
+                try { totalSize += await downloadFileToDisk(pkg.audioDownloadUrl, dlHeaders, path.join(dir, 'audio.m4a')); } catch {}
+            }
+            upsertOfflineItem({
+                videoId, title: title || videoId, uploaderName: uploaderName || '',
+                durationSec: Number(durationSec || 0), quality, status: 'downloading',
+                progress: 15, sizeBytes: totalSize, subtitleFiles: savedSubs, savedAt: Date.now()
+            });
+
+            if (!pkg.videoDownloadUrl) throw new Error('動画ダウンロードURLが空です');
+            let lastEmit = 0;
+            totalSize += await downloadFileToDisk(pkg.videoDownloadUrl, dlHeaders, path.join(dir, 'video.mp4'), (readB, totalB) => {
+                const now = Date.now();
+                if (now - lastEmit < 500) return;
+                lastEmit = now;
+                const pct = totalB > 0 ? Math.min(99, 15 + Math.floor((readB * 84) / totalB)) : Math.min(95, 15 + Math.floor(readB / (1024 * 1024)));
+                upsertOfflineItem({
+                    videoId, title: title || videoId, uploaderName: uploaderName || '',
+                    durationSec: Number(durationSec || 0), quality, status: 'downloading',
+                    progress: pct, sizeBytes: totalSize + readB, subtitleFiles: savedSubs, savedAt: Date.now()
+                });
+            });
+
+            upsertOfflineItem({
+                videoId, title: title || videoId, uploaderName: uploaderName || '',
+                durationSec: Number(durationSec || 0), quality, status: 'done',
+                progress: 100, sizeBytes: totalSize, subtitleFiles: savedSubs, savedAt: Date.now()
+            });
+        } catch (err) {
+            upsertOfflineItem({
+                videoId, title: title || videoId, uploaderName: uploaderName || '',
+                durationSec: Number(durationSec || 0), quality, status: 'error',
+                error: err.message || 'エラー', progress: 0, sizeBytes: 0, subtitleFiles: [], savedAt: Date.now()
+            });
+        }
+    })();
+
+    return { ok: true, message: `オフライン保存を開始しました (${quality})` };
+});
+
+ipcMain.on('app:copy-text', (_ev, txt) => clipboard.writeText(String(txt || '')));
+ipcMain.handle('app:open-external', async (_ev, rawUrl) => {
+    try {
+        const u = new URL(String(rawUrl || '').trim());
+        if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+            return { ok: false, error: 'http / https 以外のリンクは開けません' };
+        }
+        await shell.openExternal(u.href);
+        return { ok: true };
+    } catch (e) {
+        return { ok: false, error: e.message || '無効なURLです' };
+    }
+});
+ipcMain.on('win:minimize', () => { if (mainWin) mainWin.minimize(); });
+ipcMain.on('win:toggle-max', () => {
+    if (!mainWin) return;
+    if (mainWin.isMaximized()) mainWin.unmaximize(); else mainWin.maximize();
+});
+ipcMain.on('win:close', () => { if (mainWin) mainWin.close(); });
+
+ipcMain.on('shell:audio-toggle', () => { if (bgAudioWin && !bgAudioWin.isDestroyed()) bgAudioWin.webContents.send('bg-audio-toggle'); });
+ipcMain.on('shell:audio-stop', () => { if (bgAudioWin && !bgAudioWin.isDestroyed()) bgAudioWin.webContents.send('bg-audio-stop'); });
+ipcMain.on('shell:audio-seek', (_ev, sec) => { if (bgAudioWin && !bgAudioWin.isDestroyed()) bgAudioWin.webContents.send('bg-audio-seek', Number(sec)); });
+ipcMain.on('shell:audio-volume', (_ev, vol) => { if (bgAudioWin && !bgAudioWin.isDestroyed()) bgAudioWin.webContents.send('bg-audio-volume', Number(vol)); });
+
+// ─── Background Audio (audio.m4a ONLY — オフライン優先 + ローカルプロキシ経由) ───
+ipcMain.handle('desktop:start-bg-audio', async (_ev, payloadIn) => {
+    try {
+        const p = typeof payloadIn === 'string' ? JSON.parse(payloadIn) : payloadIn;
+        if (!p || !p.videoId) return { ok: false };
+        const cfg = loadConfig();
+
+        const localAudio = path.join(offlineBaseDir(), p.videoId, 'audio.m4a');
+        const localThumb = path.join(offlineBaseDir(), p.videoId, 'thumb.jpg');
+        if (fs.existsSync(localAudio) && fs.statSync(localAudio).size > 1024) {
+            createBgAudioWindow();
+            currentBgAudio = {
+                ...currentBgAudio, active: true, playing: true, videoId: p.videoId,
+                title: p.title || '音声再生', artist: `${p.artist || 'StreamCast'} (オフライン)`,
+                thumbnailUrl: fs.existsSync(localThumb) ? pathToFileURL(localThumb).href : (p.thumbnailUrl || '')
+            };
+            bgAudioWin.webContents.send('bg-audio-play', {
+                videoId: p.videoId, audioUrl: pathToFileURL(localAudio).href,
+                title: currentBgAudio.title, artist: currentBgAudio.artist,
+                thumbnailUrl: currentBgAudio.thumbnailUrl, positionSec: Number(p.positionSec || 0)
+            });
+            if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('shell:audio-state', currentBgAudio);
+            rebuildTrayMenu();
+            return { ok: true, offline: true };
+        }
+
+        const resp = await fetchJson(
+            `${cfg.serverUrl}/video/api/app/videos/${encodeURIComponent(p.videoId)}/playback-bundle`,
+            'POST',
+            authHeaders(cfg),
+            { deviceId: getOrCreateWinDeviceId(cfg) }
+        );
+        const pb = resp && resp.data && resp.data.playback;
+        if (!pb || !pb.audioOnlyUrl) return { ok: false };
+
+        await startLocalStreamProxy();
+        activeAudioHeaders = { 'X-SC-Client': 'native_app', ...(pb.headers || {}) };
+        const proxiedAudioUrl = toProxiedUrl(pb.audioOnlyUrl, true);
+        createBgAudioWindow();
+        currentBgAudio = {
+            ...currentBgAudio, active: true, playing: true, videoId: p.videoId,
+            title: p.title || '音声再生', artist: p.artist || 'StreamCast',
+            thumbnailUrl: p.thumbnailUrl || ''
+        };
+        bgAudioWin.webContents.send('bg-audio-play', {
+            videoId: p.videoId, audioUrl: proxiedAudioUrl,
+            title: currentBgAudio.title, artist: currentBgAudio.artist,
+            thumbnailUrl: currentBgAudio.thumbnailUrl, positionSec: Number(p.positionSec || 0)
+        });
+        if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('shell:audio-state', currentBgAudio);
+        rebuildTrayMenu();
+        return { ok: true };
+    } catch (e) {
+        return { ok: false, error: e.message };
+    }
+});
+
+ipcMain.on('bg-audio-state', (_ev, st) => {
+    currentBgAudio = { ...currentBgAudio, ...st };
+    if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('shell:audio-state', currentBgAudio);
+    rebuildTrayMenu();
+});
+
+ipcMain.handle('desktop:get-config', () => loadConfig());
+ipcMain.handle('desktop:save-config', (_ev, next) => {
+    const saved = saveConfig(next);
+    if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('app:config-updated', saved);
+    rebuildTrayMenu();
+    return saved;
+});
+function getOrCreateTvDeviceInfo() {
+    const cfg = loadConfig();
+    let tvId = cfg.tvDeviceId;
+    if (!tvId) {
+        tvId = 'wintv_' + crypto.randomBytes(6).toString('hex');
+        saveConfig({ tvDeviceId: tvId });
+    }
+    return {
+        deviceId: tvId,
+        deviceName: `StreamCast Windows TV (${os.hostname()})`,
+        startInTvMode: Boolean(cfg.startInTvMode || process.argv.includes('--tv'))
+    };
+}
+
+function emitTvPinState(payload) {
+    if (mainWin && !mainWin.isDestroyed()) {
+        mainWin.webContents.send('tv:pin-state', payload);
+    }
+}
+
+function stopMainTvWs() {
+    tvWsActive = false;
+    clearInterval(tvWsPingTimer); tvWsPingTimer = null;
+    clearTimeout(tvWsReconnTimer); tvWsReconnTimer = null;
+    if (tvWs) {
+        const ws = tvWs;
+        tvWs = null;
+        try {
+            if (ws.readyState === WebSocket.OPEN) {
+                const cfg = loadConfig();
+                const info = getOrCreateTvDeviceInfo();
+                ws.send(JSON.stringify({
+                    type: 'device_unregister',
+                    deviceId: info.deviceId,
+                    ...(cfg.authToken ? { token: cfg.authToken } : {})
+                }));
+            }
+            ws.close();
+        } catch {}
+    }
+}
+
+function startMainTvWs() {
+    tvWsActive = true;
+    clearTimeout(tvWsReconnTimer); tvWsReconnTimer = null;
+    const cfg = loadConfig();
+    const tok = cleanToken(cfg.authToken);
+    if (!tok) {
+        emitTvPinState({ online: false, pin: '------', needLogin: true, error: 'ログインすると6桁PINが表示されます' });
+        return { ok: false, needLogin: true };
+    }
+    if (tvWs && (tvWs.readyState === WebSocket.OPEN || tvWs.readyState === WebSocket.CONNECTING)) {
+        if (tvWs.readyState === WebSocket.OPEN && tvWsCurrentPin !== '------') {
+            emitTvPinState({ online: true, pin: tvWsCurrentPin, needLogin: false });
+        }
+        return { ok: true };
+    }
+    emitTvPinState({ online: false, pin: tvWsCurrentPin, needLogin: false });
+
+    const info = getOrCreateTvDeviceInfo();
+    const wsUrl = `${cfg.serverUrl.replace(/^https:/i, 'wss:').replace(/^http:/i, 'ws:')}/video/ws`;
+    const ws = new WebSocket(wsUrl, {
+        headers: authHeaders(cfg)
+    });
+    tvWs = ws;
+
+    ws.on('open', () => {
+        if (!tvWsActive || tvWs !== ws) return;
+        ws.send(JSON.stringify({
+            type: 'device_register',
+            deviceId: info.deviceId,
+            name: info.deviceName,
+            deviceType: 'windows_tv',
+            platform: 'windows',
+            appVersion: app.getVersion(),
+            token: tok
+        }));
+        clearInterval(tvWsPingTimer);
+        tvWsPingTimer = setInterval(() => {
+            if (tvWs && tvWs.readyState === WebSocket.OPEN) {
+                const c = loadConfig();
+                tvWs.send(JSON.stringify({
+                    type: 'device_ping',
+                    deviceId: info.deviceId,
+                    ...(c.authToken ? { token: c.authToken } : {})
+                }));
+            }
+        }, 20000);
+    });
+
+    ws.on('message', (rawBuf) => {
+        if (tvWs !== ws) return;
+        try {
+            const m = JSON.parse(rawBuf.toString('utf8'));
+            if (m.type === 'device_registered' && m.device) {
+                tvWsCurrentPin = m.device.pairingPin || '------';
+                emitTvPinState({ online: true, pin: tvWsCurrentPin, needLogin: false });
+            } else if (m.type === 'device_pong') {
+                if (m.pairingPin) tvWsCurrentPin = m.pairingPin;
+                emitTvPinState({ online: true, pin: tvWsCurrentPin, needLogin: false });
+            } else if (m.type === 'tv_error') {
+                emitTvPinState({ online: false, pin: '------', needLogin: /認証/.test(String(m.error || '')), error: m.error || '接続エラー' });
+            } else if (m.type === 'tv_command') {
+                if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('tv:command', m);
+            }
+        } catch {}
+    });
+
+    const scheduleReconn = () => {
+        if (tvWs === ws) tvWs = null;
+        clearInterval(tvWsPingTimer); tvWsPingTimer = null;
+        if (!tvWsActive) return;
+        emitTvPinState({ online: false, pin: tvWsCurrentPin, needLogin: false });
+        clearTimeout(tvWsReconnTimer);
+        tvWsReconnTimer = setTimeout(() => { if (tvWsActive) startMainTvWs(); }, 3500);
+    };
+    ws.on('close', scheduleReconn);
+    ws.on('error', () => { try { ws.close(); } catch {} });
+    return { ok: true };
+}
+
+function emitWpEvent(ev) {
+    if (mainWin && !mainWin.isDestroyed()) {
+        mainWin.webContents.send('wp:event', ev);
+    }
+}
+
+function stopWatchPartyWs() {
+    wpWsActive = false;
+    wpWsReconnAttempts = 0;
+    clearTimeout(wpWsReconnTimer);
+    wpWsReconnTimer = null;
+    if (wpWs) {
+        const old = wpWs;
+        wpWs = null;
+        try { old.close(1000, 'leave'); } catch {}
+    }
+}
+
+function connectWatchPartyWs() {
+    wpWsActive = true;
+    clearTimeout(wpWsReconnTimer);
+    wpWsReconnTimer = null;
+    if (wpWs) {
+        const old = wpWs;
+        wpWs = null;
+        try { old.close(1000, 'reconnect'); } catch {}
+    }
+    const cfg = loadConfig();
+    const wsUrl = `${cfg.serverUrl.replace(/^https:/i, 'wss:').replace(/^http:/i, 'ws:')}/video/ws`;
+    const headers = {
+        ...authHeaders(cfg),
+        Origin: cfg.serverUrl
+    };
+    const ws = new WebSocket(wsUrl, { headers });
+    wpWs = ws;
+
+    ws.on('open', () => {
+        if (wpWs !== ws || !wpWsActive) {
+            try { ws.close(); } catch {}
+            return;
+        }
+        wpWsReconnAttempts = 0;
+        emitWpEvent({ kind: 'open' });
+    });
+
+    ws.on('message', (rawBuf) => {
+        if (wpWs !== ws || !wpWsActive) return;
+        try {
+            const msg = JSON.parse(rawBuf.toString('utf8'));
+            emitWpEvent({ kind: 'message', data: msg });
+        } catch {}
+    });
+
+    const handleDrop = () => {
+        if (wpWs !== ws) return;
+        wpWs = null;
+        emitWpEvent({ kind: 'close' });
+        if (!wpWsActive) return;
+        wpWsReconnAttempts++;
+        const delayMs = Math.min(7000, 1400 * Math.pow(1.5, Math.min(wpWsReconnAttempts - 1, 4)));
+        clearTimeout(wpWsReconnTimer);
+        wpWsReconnTimer = setTimeout(() => {
+            wpWsReconnTimer = null;
+            if (wpWsActive && !wpWs) connectWatchPartyWs();
+        }, delayMs);
+    };
+    ws.on('close', handleDrop);
+    ws.on('error', () => { try { ws.close(); } catch {} });
+    return { ok: true };
+}
+
+ipcMain.handle('wp:connect', () => connectWatchPartyWs());
+ipcMain.on('wp:send', (_ev, payload) => {
+    if (!wpWs || wpWs.readyState !== WebSocket.OPEN) return;
+    try {
+        const cfg = loadConfig();
+        const out = { ...(payload || {}) };
+        if (out.type === 'party_join' && cfg.authToken && !out.token) {
+            out.token = cfg.authToken;
+        }
+        wpWs.send(JSON.stringify(out));
+    } catch {}
+});
+ipcMain.on('wp:disconnect', () => stopWatchPartyWs());
+ipcMain.handle('wp:make-qr', async (_ev, text) => {
+    try {
+        const svg = await QRCode.toString(String(text || ''), {
+            type: 'svg',
+            margin: 2,
+            width: 220,
+            color: { dark: '#000000', light: '#ffffff' }
+        });
+        return { ok: true, svg };
+    } catch (e) {
+        return { ok: false, error: e.message };
+    }
+});
+
+// ─── Windows Hello 生体認証 + システムブラウザ Google OAuth ログイン ───
+function bioMetaPath() {
+    return path.join(app.getPath('userData'), 'biometric-meta.json');
+}
+function bioKeyPath() {
+    return path.join(app.getPath('userData'), 'biometric-key.bin');
+}
+function loadBioMeta() {
+    try {
+        if (!fs.existsSync(bioMetaPath()) || !fs.existsSync(bioKeyPath())) return null;
+        const m = JSON.parse(fs.readFileSync(bioMetaPath(), 'utf8'));
+        return (m && m.credentialId) ? m : null;
+    } catch { return null; }
+}
+
+function runWindowsHelloPrompt(promptMsg = 'StreamCast の本人確認を行ってください') {
+    return new Promise((resolve) => {
+        const safeMsg = String(promptMsg || 'StreamCast').replace(/'/g, "''");
+        const ps = [
+            `Add-Type -AssemblyName System.Runtime.WindowsRuntime`,
+            `$asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation\`1' })[0]`,
+            `function Await($WinRtTask, $ResultType) { $asTask = $asTaskGeneric.MakeGenericMethod($ResultType); $netTask = $asTask.Invoke($null, @($WinRtTask)); $netTask.Wait(-1) | Out-Null; $netTask.Result }`,
+            `[Windows.Security.Credentials.UI.UserConsentVerifier,Windows.Security.Credentials.UI,ContentType=WindowsRuntime] | Out-Null`,
+            `$avail = Await ([Windows.Security.Credentials.UI.UserConsentVerifier]::CheckAvailabilityAsync()) ([Windows.Security.Credentials.UI.UserConsentVerifierAvailability])`,
+            `if ($avail -ne 'Available') { Write-Output ('UNAVAILABLE:' + $avail); exit 0 }`,
+            `$res = Await ([Windows.Security.Credentials.UI.UserConsentVerifier]::RequestVerificationAsync('${safeMsg}')) ([Windows.Security.Credentials.UI.UserConsentVerificationResult])`,
+            `Write-Output ('RESULT:' + $res)`
+        ].join('; ');
+        const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-Command', ps], {
+            windowsHide: true
+        });
+        let out = '';
+        child.stdout.on('data', (d) => { out += d.toString('utf8'); });
+        child.on('error', (err) => resolve({ ok: false, error: err.message }));
+        child.on('close', () => {
+            const txt = out.trim();
+            if (txt.includes('RESULT:Verified')) return resolve({ ok: true });
+            if (txt.includes('RESULT:Canceled')) return resolve({ ok: false, canceled: true, error: 'キャンセルされました' });
+            if (txt.includes('UNAVAILABLE:')) return resolve({ ok: false, error: 'このPCでは Windows Hello（PIN・指紋・顔認証）が有効になっていません' });
+            return resolve({ ok: false, error: 'Windows Hello 本人確認に失敗しました' });
+        });
+    });
+}
+
+ipcMain.handle('auth:bio-status', () => {
+    const m = loadBioMeta();
+    return { registered: Boolean(m), username: (m && m.username) || '', credentialId: (m && m.credentialId) || '' };
+});
+
+ipcMain.handle('auth:bio-register', async (_ev, { username } = {}) => {
+    try {
+        const cfg = loadConfig();
+        if (!cleanToken(cfg.authToken)) return { ok: false, error: '先にログインしてください' };
+        if (!safeStorage.isEncryptionAvailable()) return { ok: false, error: 'この環境では安全な鍵暗号化が利用できません' };
+        const hello = await runWindowsHelloPrompt('StreamCast に Windows Hello 生体認証を登録します');
+        if (!hello.ok) return hello;
+
+        const { publicKey, privateKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+        const spkiDer = publicKey.export({ type: 'spki', format: 'der' });
+        const privPem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString('utf8');
+        const credId = 'win_' + crypto.randomBytes(12).toString('hex');
+        const deviceName = `Windows Hello (${os.hostname()})`;
+
+        const resp = await fetchJson(
+            `${cfg.serverUrl}/video/api/auth/biometric/register`,
+            'POST',
+            authHeaders(cfg),
+            { credentialId: credId, publicKeySpkiB64: spkiDer.toString('base64'), deviceName, kind: 'windows_hello' }
+        );
+        if (!resp.ok) return { ok: false, error: (resp.data && resp.data.error) || 'サーバー登録に失敗しました' };
+
+        const encBuf = safeStorage.encryptString(privPem);
+        fs.writeFileSync(bioKeyPath(), encBuf);
+        fs.writeFileSync(bioMetaPath(), JSON.stringify({ credentialId: credId, username: String(username || ''), deviceName, createdAt: Date.now() }, null, 2), 'utf8');
+        return { ok: true, message: 'Windows Hello 生体認証を登録しました' };
+    } catch (e) {
+        return { ok: false, error: e.message || '登録エラー' };
+    }
+});
+
+ipcMain.handle('auth:bio-unregister', () => {
+    try { if (fs.existsSync(bioKeyPath())) fs.unlinkSync(bioKeyPath()); } catch {}
+    try { if (fs.existsSync(bioMetaPath())) fs.unlinkSync(bioMetaPath()); } catch {}
+    return { ok: true };
+});
+
+ipcMain.handle('auth:bio-login', async () => {
+    try {
+        const m = loadBioMeta();
+        if (!m) return { ok: false, error: 'Windows Hello 生体認証はまだ登録されていません' };
+        if (!safeStorage.isEncryptionAvailable()) return { ok: false, error: '安全な鍵復号が利用できません' };
+        const cfg = loadConfig();
+
+        const chResp = await fetchJson(
+            `${cfg.serverUrl}/video/api/auth/biometric/challenge`,
+            'POST',
+            { 'X-SC-Client': 'native_app' },
+            { credentialId: m.credentialId }
+        );
+        if (!chResp.ok || !chResp.data || !chResp.data.challenge) {
+            return { ok: false, error: (chResp.data && chResp.data.error) || '生体認証チャレンジ取得に失敗しました' };
+        }
+
+        const promptLabel = m.username ? `StreamCast (@${m.username}) にログイン` : 'StreamCast にログイン';
+        const hello = await runWindowsHelloPrompt(promptLabel);
+        if (!hello.ok) return hello;
+
+        const privPem = safeStorage.decryptString(fs.readFileSync(bioKeyPath()));
+        const sigBuf = crypto.sign('sha256', Buffer.from(chResp.data.challenge, 'utf8'), privPem);
+
+        const verResp = await fetchJson(
+            `${cfg.serverUrl}/video/api/auth/biometric/verify`,
+            'POST',
+            { 'X-SC-Client': 'native_app' },
+            { credentialId: m.credentialId, challenge: chResp.data.challenge, signatureB64: sigBuf.toString('base64') }
+        );
+        if (!verResp.ok || !verResp.data || !cleanToken(verResp.data.accessToken)) {
+            return { ok: false, error: (verResp.data && verResp.data.error) || '生体認証ログインに失敗しました' };
+        }
+        saveConfig({
+            authToken: cleanToken(verResp.data.accessToken),
+            cachedUser: {
+                id: verResp.data.userId,
+                username: verResp.data.username,
+                display_name: verResp.data.display_name || verResp.data.username,
+                role: verResp.data.role,
+                icon: verResp.data.icon || ''
+            }
+        });
+        return { ok: true, user: verResp.data };
+    } catch (e) {
+        return { ok: false, error: e.message || 'Windows Hello ログインエラー' };
+    }
+});
+
+ipcMain.handle('auth:google-login', async () => {
+    try {
+        const cfg = loadConfig();
+        const initRes = await fetchJson(`${cfg.serverUrl}/video/api/auth/native-bridge/init`, 'POST', { 'X-SC-Client': 'native_app' }, {});
+        if (!initRes.ok || !initRes.data || !initRes.data.bridgeCode || !initRes.data.loginUrl) {
+            return { ok: false, error: 'Google ログインの開始に失敗しました' };
+        }
+        const { bridgeCode, pollSecret, loginUrl } = initRes.data;
+        await shell.openExternal(loginUrl);
+
+        const deadline = Date.now() + 180 * 1000;
+        while (Date.now() < deadline) {
+            await new Promise((r) => setTimeout(r, 1500));
+            const pollRes = await fetchJson(
+                `${cfg.serverUrl}/video/api/auth/native-bridge/poll?code=${encodeURIComponent(bridgeCode)}&secret=${encodeURIComponent(pollSecret)}`,
+                'GET',
+                { 'X-SC-Client': 'native_app' }
+            );
+            if (!pollRes.ok) {
+                if (pollRes.status === 404) return { ok: false, error: 'Google ログインがタイムアウトしました' };
+                continue;
+            }
+            if (pollRes.data && pollRes.data.status === 'ready' && cleanToken(pollRes.data.accessToken)) {
+                const u = pollRes.data.user || {};
+                saveConfig({
+                    authToken: cleanToken(pollRes.data.accessToken),
+                    cachedUser: {
+                        id: u.userId,
+                        username: u.username,
+                        display_name: u.display_name || u.username,
+                        role: u.role,
+                        icon: u.icon || ''
+                    }
+                });
+                bringMainWindowToFront();
+                return { ok: true, user: u };
+            }
+        }
+        return { ok: false, error: 'Google ログインがタイムアウトしました' };
+    } catch (e) {
+        return { ok: false, error: e.message || 'Google ログインエラー' };
+    }
+});
+
+ipcMain.on('desktop:toggle-mini', () => toggleMiniAlwaysOnTop());
+ipcMain.on('desktop:set-fullscreen', (_ev, flag) => {
+    if (mainWin && !mainWin.isDestroyed()) mainWin.setFullScreen(Boolean(flag));
+});
+ipcMain.handle('desktop:get-tv-device-info', () => getOrCreateTvDeviceInfo());
+ipcMain.handle('tv:ws-start', () => startMainTvWs());
+ipcMain.on('tv:ws-stop', () => stopMainTvWs());
+ipcMain.on('tv:ws-state', (_ev, st) => {
+    if (!tvWs || tvWs.readyState !== WebSocket.OPEN) return;
+    const cfg = loadConfig();
+    const info = getOrCreateTvDeviceInfo();
+    try {
+        tvWs.send(JSON.stringify({
+            type: 'device_state',
+            deviceId: info.deviceId,
+            ...(cfg.authToken ? { token: cfg.authToken } : {}),
+            state: st || {}
+        }));
+    } catch {}
+});
+
+ipcMain.handle('app:consume-deep-link', () => {
+    const u = pendingDeepLinkUrl;
+    pendingDeepLinkUrl = '';
+    return u;
+});
+
+app.whenReady().then(async () => {
+    // streamcast:// カスタムURLプロトコルをOS (HKCU) へ自動登録
+    try {
+        if (process.defaultApp && process.argv.length >= 2) {
+            app.setAsDefaultProtocolClient('streamcast', process.execPath, [path.resolve(process.argv[1])]);
+        } else {
+            app.setAsDefaultProtocolClient('streamcast');
+        }
+    } catch {}
+    await startLocalStreamProxy();
+    createBgAudioWindow();
+    createMainWindow();
+    tray = new Tray(getAppIcon());
+    tray.on('double-click', () => { if (mainWin) { mainWin.show(); mainWin.focus(); } });
+    rebuildTrayMenu();
+
+    globalShortcut.register('MediaPlayPause', () => {
+        if (currentBgAudio.active && bgAudioWin && !bgAudioWin.isDestroyed()) {
+            bgAudioWin.webContents.send('bg-audio-toggle');
+        }
+    });
+    globalShortcut.register('CommandOrControl+Shift+M', () => toggleMiniAlwaysOnTop());
+});
+
+app.on('before-quit', () => {
+    isQuitting = true;
+    if (bgAudioWin && !bgAudioWin.isDestroyed()) {
+        try { bgAudioWin.webContents.send('bg-audio-stop'); } catch {}
+        try { bgAudioWin.destroy(); } catch {}
+        bgAudioWin = null;
+    }
+});
+
+app.on('window-all-closed', () => {
+    isQuitting = true;
+    app.quit();
+});
+
+app.on('will-quit', () => {
+    stopMainTvWs();
+    stopWatchPartyWs();
+    globalShortcut.unregisterAll();
+    if (streamProxyServer) try { streamProxyServer.close(); } catch {}
+});
+
+app.on('activate', () => {
+    if (mainWin) mainWin.show(); else createMainWindow();
+});

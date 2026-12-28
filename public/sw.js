@@ -1,4 +1,4 @@
-const CACHE_NAME = 'streamcast-v36';
+const CACHE_NAME = 'streamcast-v64';
 const CDN_CACHE = 'streamcast-cdn-v1';
 const STATIC_ASSETS = [
     '/video/',
@@ -7,8 +7,13 @@ const STATIC_ASSETS = [
     '/video/search.html',
     '/video/common.js',
     '/video/ui-dialog.js',
+    '/video/yt-auth-ui.js',
     '/video/vendor/hls.min.js',
     '/video/default_thumb.jpg',
+    '/video/favicon.svg',
+    '/video/icon-192.png',
+    '/video/icon-512.png',
+    '/video/apple-touch-icon.png',
     '/video/manifest.json'
 ];
 const CDN_HOSTS = new Set([
@@ -64,6 +69,10 @@ self.addEventListener('fetch', (event) => {
         url.pathname.includes('/ws') ||
         url.pathname.includes('/watch') ||
         url.pathname.includes('/manage') ||
+        url.pathname.includes('/remote') ||
+        url.pathname.includes('/tv-activate') ||
+        url.pathname.includes('/shorts') ||
+        url.pathname.includes('/history') ||
         url.pathname.endsWith('.php')
     ) {
         return;
@@ -85,5 +94,21 @@ self.addEventListener('fetch', (event) => {
                 }
                 return new Response('', { status: 503 });
             }))
+    );
+});
+
+self.addEventListener('notificationclick', (event) => {
+    event.notification.close();
+    const targetUrl = (event.notification && event.notification.data && event.notification.data.url) || '/video/';
+    event.waitUntil(
+        clients.matchAll({ type: 'window', includeUncontrolled: true }).then((list) => {
+            for (const c of list) {
+                if (c.url && c.url.includes('/video/') && 'focus' in c) {
+                    if (typeof c.navigate === 'function') c.navigate(targetUrl).catch(() => {});
+                    return c.focus();
+                }
+            }
+            if (clients.openWindow) return clients.openWindow(targetUrl);
+        })
     );
 });

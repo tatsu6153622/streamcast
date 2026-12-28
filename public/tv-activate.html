@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>テレビログイン承認 - StreamCast</title>
+    <link rel="icon" type="image/svg+xml" href="/video/favicon.svg">
+    <link rel="icon" type="image/png" sizes="32x32" href="/video/favicon-32x32.png">
+    <link rel="shortcut icon" href="/video/favicon.ico">
+    <link rel="apple-touch-icon" sizes="180x180" href="/video/apple-touch-icon.png">
+    <link rel="manifest" href="/video/manifest.json">
+    <meta name="theme-color" content="#0f1219">
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <script src="/video/ui-dialog.js?v=1"></script>
+    <script src="/video/common.js?v=15"></script>
+</head>
+<body class="bg-[#070b14] text-white min-h-screen flex flex-col items-center justify-center p-4 font-sans antialiased">
+    <div class="w-full max-w-md bg-[#171a22] border border-white/10 rounded-2xl p-6 sm:p-7 shadow-2xl space-y-5">
+        <div class="flex items-center justify-between">
+            <a href="/video/" class="inline-flex items-center gap-2 text-lg font-extrabold tracking-tight text-white">
+                <span class="w-8 h-8 rounded-full bg-[#00a8e1] flex items-center justify-center text-white text-xs shadow">
+                    <i class="fas fa-tv"></i>
+                </span>
+                StreamCast TV
+            </a>
+            <a href="/video/remote.html" class="text-xs text-[#00a8e1] hover:underline font-bold flex items-center gap-1">
+                <i class="fas fa-gamepad"></i> リモコンを開く
+            </a>
+        </div>
+
+        <div class="space-y-1">
+            <h1 class="text-lg font-bold text-white">テレビ画面のログイン承認</h1>
+            <p class="text-xs text-gray-400">テレビに表示されている8桁のコードを入力するか、QRコードからアクセスして承認してください。</p>
+        </div>
+
+        <!-- コード入力 -->
+        <div class="space-y-3">
+            <label class="block text-xs font-bold text-gray-300">テレビの認証コード</label>
+            <div class="flex gap-2">
+                <input id="tv-code-input" type="text" maxlength="12" autocomplete="off" placeholder="ABCD-1234"
+                    class="flex-1 bg-black/50 border border-white/15 focus:border-[#00a8e1] rounded-xl px-4 py-3 text-center text-lg font-mono font-black tracking-widest uppercase text-white outline-none">
+                <button type="button" onclick="lookupTvCode()" class="px-4 py-3 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-bold shrink-0">
+                    確認
+                </button>
+            </div>
+        </div>
+
+        <!-- デバイス確認カード -->
+        <div id="tv-device-info-box" class="hidden bg-black/40 border border-sky-500/30 rounded-xl p-4 space-y-3 text-xs">
+            <div class="flex items-center gap-3">
+                <div class="w-10 h-10 rounded-xl bg-sky-500/20 text-sky-400 flex items-center justify-center text-lg shrink-0">
+                    <i class="fas fa-tv"></i>
+                </div>
+                <div class="min-w-0 flex-1">
+                    <div id="tv-info-name" class="font-bold text-sm text-white truncate">Android TV</div>
+                    <div id="tv-info-meta" class="text-[11px] text-gray-400 font-mono truncate"></div>
+                </div>
+                <span class="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 text-[10px] font-bold">待機中</span>
+            </div>
+
+            <div id="tv-profile-pick-wrap" class="hidden space-y-1.5 pt-1 border-t border-white/10">
+                <label class="block text-[11px] font-bold text-gray-300">テレビで使用するプロフィール</label>
+                <select id="tv-profile-select" class="w-full bg-black/60 border border-white/15 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-[#00a8e1]"></select>
+            </div>
+
+            <button type="button" id="tv-approve-btn" onclick="approveTvLogin()" class="w-full py-3 rounded-xl bg-[#00a8e1] hover:bg-[#0090c5] text-white font-bold text-sm shadow-lg transition-colors">
+                このテレビでのログインを許可する
+            </button>
+        </div>
+
+        <!-- 完了メッセージ -->
+        <div id="tv-done-box" class="hidden bg-emerald-500/15 border border-emerald-500/40 rounded-xl p-4 text-center space-y-3">
+            <i class="fas fa-check-circle text-3xl text-emerald-400"></i>
+            <p id="tv-done-text" class="text-sm font-bold text-white">承認しました</p>
+            <div class="flex gap-2 justify-center pt-1">
+                <a href="/video/remote.html" class="px-4 py-2 rounded-lg bg-[#00a8e1] hover:bg-[#0090c5] text-white text-xs font-bold">
+                    このままスマホリモコンへ
+                </a>
+                <a href="/video/" class="px-4 py-2 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-bold">
+                    ホームへ
+                </a>
+            </div>
+        </div>
+
+        <div id="tv-err-box" class="hidden bg-red-500/15 border border-red-500/40 rounded-xl p-3 text-xs text-red-300 font-bold"></div>
+    </div>
+
+    <script>
+        function showErr(msg) {
+            const box = document.getElementById('tv-err-box');
+            if (!box) return;
+            if (!msg) { box.classList.add('hidden'); return; }
+            box.textContent = msg;
+            box.classList.remove('hidden');
+        }
+
+        async function ensureLoggedIn() {
+            const token = localStorage.getItem('token');
+            if (token) return true;
+            try {
+                const me = await fetch('/video/api/users/me', { credentials: 'same-origin' });
+                if (me.ok) {
+                    localStorage.setItem('token', 'cookie-session');
+                    return true;
+                }
+            } catch (e) {}
+            const redir = window.location.pathname + window.location.search;
+            window.location.href = '/video/login.html?redirect=' + encodeURIComponent(redir);
+            return false;
+        }
+
+        async function loadProfilesForSelect() {
+            try {
+                const token = localStorage.getItem('token');
+                const res = await fetch('/video/api/profiles', {
+                    headers: token ? { 'Authorization': `Bearer ${token}` } : {},
+                    credentials: 'same-origin'
+                });
+                if (!res.ok) return;
+                const d = await res.json();
+                const list = Array.isArray(d.profiles) ? d.profiles : [];
+                if (list.length > 0) {
+                    const wrap = document.getElementById('tv-profile-pick-wrap');
+                    const sel = document.getElementById('tv-profile-select');
+                    sel.innerHTML = '';
+                    list.forEach(p => {
+                        const opt = document.createElement('option');
+                        opt.value = String(p.id);
+                        opt.textContent = p.name + (p.is_kids ? ' (キッズ)' : '');
+                        if (d.activeProfileId && Number(d.activeProfileId) === Number(p.id)) opt.selected = true;
+                        sel.appendChild(opt);
+                    });
+                    wrap.classList.remove('hidden');
+                }
+            } catch (e) {}
+        }
+
+        async function lookupTvCode() {
+            showErr('');
+            const code = (document.getElementById('tv-code-input')?.value || '').trim();
+            if (!code) { showErr('認証コードを入力してください'); return; }
+            const ok = await ensureLoggedIn();
+            if (!ok) return;
+
+            try {
+                const token = localStorage.getItem('token');
+                const res = await fetch(`/video/api/app/auth/tv-code/info?code=${encodeURIComponent(code)}`, {
+                    headers: token ? { 'Authorization': `Bearer ${token}` } : {},
+                    credentials: 'same-origin'
+                });
+                const d = await res.json();
+                if (!res.ok) {
+                    document.getElementById('tv-device-info-box').classList.add('hidden');
+                    showErr(d.error || 'コードを確認できませんでした');
+                    return;
+                }
+                document.getElementById('tv-info-name').textContent = d.deviceName || 'Android TV';
+                const expStr = new Date(d.expiresAt).toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' });
+                document.getElementById('tv-info-meta').textContent = `コード: ${d.userCode} / 有効期限: ${expStr} まで`;
+                document.getElementById('tv-device-info-box').classList.remove('hidden');
+                loadProfilesForSelect();
+            } catch (e) {
+                showErr('通信エラーが発生しました');
+            }
+        }
+
+        async function approveTvLogin() {
+            showErr('');
+            const code = (document.getElementById('tv-code-input')?.value || '').trim();
+            const profileId = Number(document.getElementById('tv-profile-select')?.value || 0) || 0;
+            const btn = document.getElementById('tv-approve-btn');
+            if (btn) btn.disabled = true;
+            try {
+                const token = localStorage.getItem('token');
+                const res = await fetch('/video/api/app/auth/tv-code/approve', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+                    },
+                    credentials: 'same-origin',
+                    body: JSON.stringify({ code, profileId })
+                });
+                const d = await res.json();
+                if (!res.ok) {
+                    showErr(d.error || '承認に失敗しました');
+                    return;
+                }
+                document.getElementById('tv-device-info-box').classList.add('hidden');
+                document.getElementById('tv-done-text').textContent = d.message || 'テレビのログインを承認しました';
+                document.getElementById('tv-done-box').classList.remove('hidden');
+            } catch (e) {
+                showErr('通信エラーが発生しました');
+            } finally {
+                if (btn) btn.disabled = false;
+            }
+        }
+
+        (async () => {
+            const logged = await ensureLoggedIn();
+            if (!logged) return;
+            const code = new URLSearchParams(window.location.search).get('code');
+            if (code) {
+                document.getElementById('tv-code-input').value = code;
+                lookupTvCode();
+            }
+        })();
+    </script>
+</body>
+</html>
