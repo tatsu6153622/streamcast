@@ -477,9 +477,28 @@
     renderSettingsMenu();
   }
 
+  function isOpEdChapter(c) {
+    if (!c) return false;
+    const k = String(c.kind || '').trim().toLowerCase();
+    if (['op', 'intro', 'ed', 'outro'].includes(k)) return true;
+    const t = String(c.title || '').trim();
+    if (!t) return false;
+    if (/^(?:オープニング|エンディング|イントロ|アウトロ|主題歌|opテーマ|edテーマ|次回予告)(?:[\s・\-:：(（\[【].*)?$/i.test(t)) return true;
+    if (/(?:オープニング|エンディング)(?:テーマ|曲|映像)?\s*(?:[\(（\[【]?(?:op|ed)[\)）\]】]?)?$/i.test(t)) return true;
+    if (/^(?:[\(（\[【]?(?:op|ed|opening|ending|intro|outro)[\)）\]】]?)(?:[\s\-–—:：・]+(?:theme|song|credits?|sequence|title|オープニング|エンディング)?)?$/i.test(t)) return true;
+    return false;
+  }
+
   function renderChaptersUi(chapters) {
-    pro.chapters = Array.isArray(chapters) ? chapters.slice().sort((a, b) => Number(a.start_sec) - Number(b.start_sec)) : [];
-    pro.specialChapters = pro.chapters.filter((c) => ['op', 'intro', 'ed', 'outro'].includes(String(c.kind || '').toLowerCase()));
+    const allSorted = Array.isArray(chapters) ? chapters.slice().sort((a, b) => Number(a.start_sec) - Number(b.start_sec)) : [];
+    pro.specialChapters = allSorted.filter((c) => {
+      if (!isOpEdChapter(c)) return false;
+      const s = Number(c.start_sec) || 0;
+      const e = Number(c.end_sec) || 0;
+      return e > s + 5 && (e - s) <= 240;
+    });
+    // チャプター一覧・シークバーマーカー・HUDには OP / ED を表示しない（スキップボタン専用として扱う）
+    pro.chapters = allSorted.filter((c) => !isOpEdChapter(c));
 
     const hudCh = $('hud-cur-chapter');
     if (hudCh) {
@@ -934,14 +953,21 @@
       highlightActiveChapterChip(curSec);
       // OP / ED special chapter skip (Watch Party ゲスト時は非表示＆自動スキップ禁止)
       const guestLocked = Boolean(window.scIsWpGuestLocked && window.scIsWpGuestLocked());
-      const hit = !guestLocked && pro.specialChapters.find((c) => curSec >= Number(c.start_sec) && curSec < Number(c.end_sec) - 1.5);
+      let hit = !guestLocked && pro.specialChapters.find((c) => curSec >= Number(c.start_sec) && curSec < Number(c.end_sec) - 1.0);
+      if (!hit && !guestLocked && state.watchOpRange && state.watchOpRange[1] > state.watchOpRange[0] + 5) {
+        if (curSec >= state.watchOpRange[0] && curSec < state.watchOpRange[1] - 1.0) {
+          hit = { kind: 'op', start_sec: state.watchOpRange[0], end_sec: state.watchOpRange[1] };
+        }
+      }
       const btn = $('btn-op-skip');
       if (hit && btn) {
-        const isEd = ['ed', 'outro'].includes(String(hit.kind || '').toLowerCase());
+        const isEd = ['ed', 'outro'].includes(String(hit.kind || '').toLowerCase()) || /エンディング|アウトロ|\bed\b|ending/i.test(String(hit.title || ''));
         btn.textContent = isEd ? 'EDをスキップ' : 'OPをスキップ';
         btn.dataset.skipTo = String(Number(hit.end_sec) || 0);
         if (state.config.autoSkipIntro) {
-          watchVid.currentTime = Number(hit.end_sec) || curSec;
+          const dur = Number(watchVid.duration) || 0;
+          const endT = Number(hit.end_sec) || curSec;
+          watchVid.currentTime = dur > 1 ? Math.min(dur - 0.5, endT + 0.35) : (endT + 0.35);
           btn.classList.remove('show');
         } else {
           btn.classList.add('show');

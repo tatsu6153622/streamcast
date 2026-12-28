@@ -880,8 +880,9 @@ class WatchActivity : AppCompatActivity() {
                         )
                     )
                 }
-                chapters = chList.sortedBy { it.startSec }
-                specialChapters = chapters.filter { it.kind.lowercase() in listOf("op", "intro", "ed", "outro") }
+                val allCh = chList.sortedBy { it.startSec }
+                specialChapters = allCh.filter { isOpEdChapter(it) && it.endSec > it.startSec + 5.0 && (it.endSec - it.startSec) <= 240.0 }
+                chapters = allCh.filter { !isOpEdChapter(it) }
                 renderChapterChips()
             } catch (_: Exception) {}
         }
@@ -1081,8 +1082,9 @@ class WatchActivity : AppCompatActivity() {
                     )
                 }
             }
-            chapters = mergeWithDescriptionChapters(chList, desc, currentDurationSec)
-            specialChapters = chapters.filter { it.kind.lowercase() in listOf("op", "intro", "ed", "outro") }
+            val mergedAll = mergeWithDescriptionChapters(chList, desc, currentDurationSec)
+            specialChapters = mergedAll.filter { isOpEdChapter(it) && it.endSec > it.startSec + 5.0 && (it.endSec - it.startSec) <= 240.0 }
+            chapters = mergedAll.filter { !isOpEdChapter(it) }
             renderChapterChips()
 
             // StreamGuard 認証済みヘッダー構築
@@ -1279,6 +1281,17 @@ class WatchActivity : AppCompatActivity() {
     }
 
     private var lastHighlightedChapterIdx: Int = -2
+
+    private fun isOpEdChapter(ch: ChapterEntry): Boolean {
+        val k = ch.kind.trim().lowercase()
+        if (k in listOf("op", "intro", "ed", "outro")) return true
+        val t = ch.title.trim()
+        if (t.isEmpty()) return false
+        if (Regex("^(?:オープニング|エンディング|イントロ|アウトロ|主題歌|opテーマ|edテーマ|次回予告)(?:[\\s・\\-:：(（\\[【].*)?$", RegexOption.IGNORE_CASE).containsMatchIn(t)) return true
+        if (Regex("(?:オープニング|エンディング)(?:テーマ|曲|映像)?\\s*(?:[\\(（\\[【]?(?:op|ed)[\\)）\\]】]?)?$", RegexOption.IGNORE_CASE).containsMatchIn(t)) return true
+        if (Regex("^(?:[\\(（\\[【]?(?:op|ed|opening|ending|intro|outro)[\\)）\\]】]?)(?:[\\s\\-–—:：・]+(?:theme|song|credits?|sequence|title|オープニング|エンディング)?)?$", RegexOption.IGNORE_CASE).containsMatchIn(t)) return true
+        return false
+    }
 
     private fun parseDescriptionChapters(description: String, durationSec: Double): List<ChapterEntry> {
         if (description.isBlank()) return emptyList()
@@ -1851,18 +1864,23 @@ class WatchActivity : AppCompatActivity() {
         val containerW = (if (isPortrait) minOf(rawW, minOf(dm.widthPixels, dm.heightPixels)) else rawW).coerceAtLeast(1)
         val availH = (if (isPortrait) maxOf(dm.widthPixels, dm.heightPixels) else minOf(dm.widthPixels, dm.heightPixels)).coerceAtLeast(1)
         val ratio = if (videoW > 0 && videoH > 0) videoH.toFloat() / videoW.toFloat() else (9f / 16f)
-        // 横向きタブレット等で containerW * (9/21) > availH * 0.56 になり coerceIn が IllegalArgumentException を投げるのを完全防止
-        val maxRatio = when {
-            twoCol -> 0.58f
-            isTabletScreen() && tabletTheaterMode -> 0.65f
-            isPortrait -> 0.54f
-            else -> 0.62f
+        val targetH = if (isPlayerInScrollSlot) {
+            // タブレット通常表示はページごとスクロールするため、16:9 等の横長動画はコンテナ幅に対して厳密なアスペクト比で高さを確保し左右の黒帯を完全に無くす
+            if (ratio <= 0.72f) {
+                kotlin.math.round(containerW * ratio).toInt().coerceAtLeast(dp(180))
+            } else {
+                val maxTallH = (availH * 0.75f).toInt().coerceAtLeast(dp(240))
+                kotlin.math.round(containerW * ratio).toInt().coerceIn(dp(180), maxTallH)
+            }
+        } else {
+            // スマホ固定プレイヤー時は画面比率上限を保ちつつ安全に算出
+            val maxRatio = if (isPortrait) 0.54f else 0.62f
+            val maxH = (availH * maxRatio).toInt().coerceAtLeast(dp(180))
+            val minH = (containerW * (9f / 21f)).toInt()
+                .coerceAtLeast(dp(150))
+                .coerceAtMost(maxH)
+            kotlin.math.round(containerW * ratio).toInt().coerceIn(minH, maxH)
         }
-        val maxH = (availH * maxRatio).toInt().coerceAtLeast(dp(180))
-        val minH = (containerW * (9f / 21f)).toInt()
-            .coerceAtLeast(dp(150))
-            .coerceAtMost(maxH)
-        val targetH = (containerW * ratio).toInt().coerceIn(minH, maxH)
         if (lp.height != targetH) {
             lp.height = targetH
             binding.playerContainer.layoutParams = lp

@@ -78,6 +78,267 @@ function sc_build_env_path(string $extraBinDir = ''): string {
     return implode($sep, array_unique(array_filter($parts)));
 }
 
+function sc_proc_open_available(): bool {
+    if (!function_exists('proc_open')) return false;
+    $disabled = array_map('trim', explode(',', (string)ini_get('disable_functions')));
+    return !in_array('proc_open', $disabled, true);
+}
+
+function sc_spawn_detached(string $nodeBin, string $installDir, string $logPath, string $pidFile, string $extraBinDir = '', int $port = 3000): string {
+    @mkdir(dirname($logPath), 0755, true);
+    if (sc_is_win()) {
+        @pclose(@popen('start /B "" ' . escapeshellarg($nodeBin) . ' ' . escapeshellarg($installDir . '/server.js'), 'r'));
+        return 'Windows バックグラウンドプロセスとして起動しました。';
+    }
+    // 既存プロセスがあれば停止（ポート競合防止）
+    if (is_file($pidFile)) {
+        $oldPid = (int)trim((string)@file_get_contents($pidFile));
+        if ($oldPid > 1) {
+            @exec('kill ' . $oldPid . ' >/dev/null 2>&1 || true');
+            usleep(300000);
+        }
+    }
+    $pathVal = sc_build_env_path($extraBinDir);
+    $shCmd = 'export PATH=' . escapeshellarg($pathVal)
+        . '; export HOME=' . escapeshellarg($installDir)
+        . '; export PORT=' . $port
+        . '; cd ' . escapeshellarg($installDir)
+        . ' && ( if command -v setsid >/dev/null 2>&1; then setsid ' . escapeshellarg($nodeBin) . ' server.js >> ' . escapeshellarg($logPath) . ' 2>&1 < /dev/null & else nohup ' . escapeshellarg($nodeBin) . ' server.js >> ' . escapeshellarg($logPath) . ' 2>&1 < /dev/null & fi; echo $! > ' . escapeshellarg($pidFile) . ' ) >/dev/null 2>&1 </dev/null';
+
+    if (sc_proc_open_available()) {
+        $spec = [
+            0 => ['file', '/dev/null', 'r'],
+            1 => ['file', '/dev/null', 'w'],
+            2 => ['file', '/dev/null', 'w'],
+        ];
+        $proc = @proc_open('/bin/sh -c ' . escapeshellarg($shCmd), $spec, $pipes, $installDir);
+        if (is_resource($proc)) {
+            @proc_close($proc);
+            return 'バックグラウンド起動完了 (proc_open + detached / Node: ' . $nodeBin . ')';
+        }
+    }
+    @exec('/bin/sh -c ' . escapeshellarg($shCmd) . ' >/dev/null 2>&1 </dev/null');
+    return 'バックグラウンド起動完了 (detached shell / Node: ' . $nodeBin . ')';
+}
+
+function sc_install_apache_proxy_bridge(string $installDir, int $port): array {
+    $docRootRaw = (string)($_SERVER['DOCUMENT_ROOT'] ?? '');
+    if ($docRootRaw === '' || !is_dir($docRootRaw)) {
+        return ['installed' => false, 'note' => 'DOCUMENT_ROOT 未検出のため Apache PHP ブリッジをスキップしました。'];
+    }
+    $docRoot = rtrim(str_replace('\\', '/', realpath($docRootRaw) ?: $docRootRaw), '/');
+    $normInstall = rtrim(str_replace('\\', '/', realpath($installDir) ?: $installDir), '/');
+    if (strpos($normInstall, $docRoot . '/') !== 0 && $normInstall !== $docRoot) {
+        return ['installed' => false, 'note' => 'Web ルート外への配置のため Nginx 等のリバースプロキシ設定を使用してください。'];
+    }
+
+    // 1. インストール先ディレクトリの機密ファイル保護 (.htaccess)
+    $protectHtaccess = "# StreamCast Security Protection\nOptions -Indexes\n<FilesMatch \"^(\\.env|server\\.js|package(-lock)?\\.json|start-streamcast\\.sh|.*\\.sqlite.*)$\">\n    Require all denied\n</FilesMatch>\n<IfModule mod_rewrite.c>\n    RewriteEngine On\n    RewriteRule ^(config|logs|lib|runtime|node_modules|uploads/temp|\\.npm-cache)(/|$) - [F,L]\n</IfModule>\n";
+
+    $videoDir = $docRoot . '/video';
+    $sameAsVideo = ($normInstall === $videoDir);
+
+    // 2. /video/ へ PHP リバースプロキシブリッジを配置（共用レンタルサーバーで Nginx 設定なしにそのままアクセス可能にする）
+    $proxyMarker = '// StreamCast Auto-Proxy Bridge';
+    $canWriteVideoBridge = false;
+    if ($sameAsVideo) {
+        $canWriteVideoBridge = true;
+    } elseif (!is_dir($videoDir)) {
+        $canWriteVideoBridge = @mkdir($videoDir, 0755, true);
+    } elseif (!is_file($videoDir . '/index.php') || strpos((string)@file_get_contents($videoDir . '/index.php'), $proxyMarker) !== false) {
+        $canWriteVideoBridge = true;
+    }
+
+    if (!$canWriteVideoBridge) {
+        @file_put_contents($installDir . '/.htaccess', $protectHtaccess);
+        return ['installed' => false, 'note' => $videoDir . ' が既に存在するため /video/ ブリッジ生成をスキップしました。'];
+    }
+
+    $proxyPhp = <<<'PHP_BRIDGE'
+<?php
+// StreamCast Auto-Proxy Bridge (Apache/Shared-Host -> Local Node.js)
+declare(strict_types=1);
+@ini_set('display_errors', '0');
+@set_time_limit(0);
+
+$INSTALL_DIR = __INSTALL_DIR__;
+$NODE_PORT = __NODE_PORT__;
+
+function sc_bridge_port_open(int $port): bool {
+    $fp = @fsockopen('127.0.0.1', $port, $e1, $e2, 0.4);
+    if ($fp) { fclose($fp); return true; }
+    return false;
+}
+
+function sc_bridge_wake_node(string $installDir, int $port): bool {
+    if (sc_bridge_port_open($port)) return true;
+    $sh = $installDir . '/start-streamcast.sh';
+    $log = $installDir . '/logs/server.log';
+    $pidFile = $installDir . '/logs/server.pid';
+    $lockPath = $installDir . '/logs/autowake.lock';
+    @mkdir($installDir . '/logs', 0755, true);
+    $lock = @fopen($lockPath, 'c+');
+    if ($lock && @flock($lock, LOCK_EX | LOCK_NB)) {
+        if (!sc_bridge_port_open($port) && is_file($sh)) {
+            $cmd = 'cd ' . escapeshellarg($installDir)
+                . ' && ( if command -v setsid >/dev/null 2>&1; then setsid /bin/sh ' . escapeshellarg($sh) . ' >> ' . escapeshellarg($log) . ' 2>&1 < /dev/null & else nohup /bin/sh ' . escapeshellarg($sh) . ' >> ' . escapeshellarg($log) . ' 2>&1 < /dev/null & fi; echo $! > ' . escapeshellarg($pidFile) . ' ) >/dev/null 2>&1 </dev/null';
+            if (function_exists('proc_open')) {
+                $p = @proc_open('/bin/sh -c ' . escapeshellarg($cmd), [0 => ['file', '/dev/null', 'r'], 1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes, $installDir);
+                if (is_resource($p)) @proc_close($p);
+            } elseif (function_exists('exec')) {
+                @exec('/bin/sh -c ' . escapeshellarg($cmd) . ' >/dev/null 2>&1 </dev/null');
+            }
+        }
+        @flock($lock, LOCK_UN);
+    }
+    if ($lock) @fclose($lock);
+    for ($i = 0; $i < 24; $i++) {
+        usleep(250000);
+        if (sc_bridge_port_open($port)) return true;
+    }
+    return false;
+}
+
+if (!function_exists('curl_init')) {
+    http_response_code(503);
+    header('Content-Type: text/plain; charset=utf-8');
+    echo 'PHP cURL 拡張が有効になっていません。';
+    exit;
+}
+
+if (!sc_bridge_port_open($NODE_PORT)) {
+    if (!sc_bridge_wake_node($INSTALL_DIR, $NODE_PORT)) {
+        http_response_code(503);
+        header('Content-Type: text/html; charset=utf-8');
+        echo '<!DOCTYPE html><meta charset="utf-8"><meta http-equiv="refresh" content="3"><body style="background:#070b13;color:#e2e8f0;font-family:sans-serif;padding:40px;text-align:center;"><h2>StreamCast サーバーを起動中です...</h2><p>数秒後に自動で再読み込みします。</p></body>';
+        exit;
+    }
+}
+
+$reqUri = (string)($_SERVER['REQUEST_URI'] ?? '/video/');
+if (strpos($reqUri, '/video') !== 0) {
+    $reqUri = '/video/' . ltrim($reqUri, '/');
+}
+$targetUrl = 'http://127.0.0.1:' . $NODE_PORT . $reqUri;
+$method = strtoupper((string)($_SERVER['REQUEST_METHOD'] ?? 'GET'));
+
+$fwdHeaders = [];
+$skipReq = ['host', 'connection', 'content-length', 'transfer-encoding', 'accept-encoding'];
+foreach ($_SERVER as $k => $v) {
+    if (strpos($k, 'HTTP_') === 0) {
+        $name = str_replace('_', '-', strtolower(substr($k, 5)));
+        if (in_array($name, $skipReq, true)) continue;
+        $fwdHeaders[] = ucwords($name, '-') . ': ' . $v;
+    }
+}
+if (!empty($_SERVER['CONTENT_TYPE'])) $fwdHeaders[] = 'Content-Type: ' . $_SERVER['CONTENT_TYPE'];
+$fwdHeaders[] = 'Accept-Encoding: identity';
+$fwdHeaders[] = 'Expect:';
+$fwdHeaders[] = 'Host: ' . ($_SERVER['HTTP_HOST'] ?? ('127.0.0.1:' . $NODE_PORT));
+$fwdHeaders[] = 'X-Forwarded-Host: ' . ($_SERVER['HTTP_HOST'] ?? 'localhost');
+$fwdHeaders[] = 'X-Forwarded-Proto: ' . ((!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http');
+if (!empty($_SERVER['REMOTE_ADDR'])) $fwdHeaders[] = 'X-Forwarded-For: ' . $_SERVER['REMOTE_ADDR'];
+
+$ch = curl_init($targetUrl);
+curl_setopt($ch, CURLOPT_CUSTOMREQUEST, $method);
+curl_setopt($ch, CURLOPT_HTTPHEADER, $fwdHeaders);
+curl_setopt($ch, CURLOPT_FOLLOWLOCATION, false);
+curl_setopt($ch, CURLOPT_RETURNTRANSFER, false);
+curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 10);
+curl_setopt($ch, CURLOPT_TIMEOUT, 0);
+
+$inFp = null;
+if (!in_array($method, ['GET', 'HEAD', 'OPTIONS'], true)) {
+    $cLen = (isset($_SERVER['CONTENT_LENGTH']) && is_numeric($_SERVER['CONTENT_LENGTH'])) ? (int)$_SERVER['CONTENT_LENGTH'] : -1;
+    if ($cLen > 8 * 1024 * 1024) {
+        $inFp = fopen('php://input', 'rb');
+        if ($inFp) {
+            curl_setopt($ch, CURLOPT_UPLOAD, true);
+            curl_setopt($ch, CURLOPT_INFILESIZE, $cLen);
+            curl_setopt($ch, CURLOPT_READFUNCTION, static function ($ch, $fp, int $len) use ($inFp) {
+                $chunk = fread($inFp, $len);
+                return $chunk === false ? '' : $chunk;
+            });
+        }
+    } elseif ($cLen !== 0) {
+        $rawBody = file_get_contents('php://input');
+        if ($rawBody !== false && $rawBody !== '') {
+            curl_setopt($ch, CURLOPT_POSTFIELDS, $rawBody);
+        }
+    }
+}
+if ($method === 'HEAD') {
+    curl_setopt($ch, CURLOPT_NOBODY, true);
+}
+
+$statusSent = false;
+$skipResp = ['transfer-encoding', 'connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'te', 'trailers', 'upgrade'];
+curl_setopt($ch, CURLOPT_HEADERFUNCTION, static function ($ch, string $line) use (&$statusSent, $skipResp, $NODE_PORT): int {
+    $len = strlen($line);
+    $trimmed = trim($line);
+    if ($trimmed === '') return $len;
+    if (stripos($trimmed, 'HTTP/') === 0) {
+        if (preg_match('#^HTTP/\S+\s+(\d{3})#', $trimmed, $m)) {
+            http_response_code((int)$m[1]);
+            $statusSent = true;
+        }
+        return $len;
+    }
+    $pos = strpos($trimmed, ':');
+    if ($pos !== false) {
+        $hName = strtolower(trim(substr($trimmed, 0, $pos)));
+        if (in_array($hName, $skipResp, true)) return $len;
+        $hVal = trim(substr($trimmed, $pos + 1));
+        if ($hName === 'location') {
+            $hVal = str_replace('http://127.0.0.1:' . $NODE_PORT, '', $hVal);
+        }
+        header($hName === 'set-cookie' ? ('Set-Cookie: ' . $hVal) : (substr($trimmed, 0, $pos) . ': ' . $hVal), $hName !== 'set-cookie');
+    }
+    return $len;
+});
+
+while (ob_get_level() > 0) @ob_end_clean();
+curl_setopt($ch, CURLOPT_WRITEFUNCTION, static function ($ch, string $chunk): int {
+    echo $chunk;
+    flush();
+    return strlen($chunk);
+});
+
+$ok = curl_exec($ch);
+$err = curl_error($ch);
+curl_close($ch);
+if ($inFp) fclose($inFp);
+
+if (!$ok && !$statusSent) {
+    http_response_code(502);
+    header('Content-Type: text/plain; charset=utf-8');
+    echo 'StreamCast バックエンド接続エラー: ' . $err;
+}
+PHP_BRIDGE;
+
+    $proxyPhp = str_replace(
+        ['__INSTALL_DIR__', '__NODE_PORT__'],
+        [var_export($normInstall, true), (string)$port],
+        $proxyPhp
+    );
+    @file_put_contents($videoDir . '/index.php', $proxyPhp);
+
+    $videoHtaccess = ($sameAsVideo ? $protectHtaccess : "Options -Indexes\n")
+        . "<IfModule mod_rewrite.c>\n"
+        . "    RewriteEngine On\n"
+        . "    RewriteCond %{REQUEST_URI} !streamcast-installer\\.php$\n"
+        . "    RewriteRule ^ index.php [QSA,L]\n"
+        . "</IfModule>\n";
+    @file_put_contents($videoDir . '/.htaccess', $videoHtaccess);
+
+    if (!$sameAsVideo) {
+        @file_put_contents($installDir . '/.htaccess', $protectHtaccess);
+        @file_put_contents($installDir . '/index.php', "<?php\n// StreamCast Redirect to /video/\nheader('Location: /video/', true, 302);\nexit;\n");
+    }
+
+    return ['installed' => true, 'note' => 'Apache 共用サーバー用 PHP リバースプロキシブリッジを ' . $videoDir . ' に自動配置しました（自動起動・Range 再生・機密保護対応）。'];
+}
+
 function sc_run_shell(string $cmd, ?string $cwd = null, string $extraBinDir = ''): array {
     if (!sc_exec_available()) {
         return ['code' => 1, 'output' => 'PHP の exec() が無効化されています。'];
@@ -116,44 +377,137 @@ function sc_portable_node_bin_dir(string $baseDir): string {
     return sc_is_win() ? ($base . '/runtime/node') : ($base . '/runtime/node/bin');
 }
 
+function sc_probe_node_dir(string $binDir): array {
+    $nodeBin = $binDir !== ''
+        ? ($binDir . '/' . (sc_is_win() ? 'node.exe' : 'node'))
+        : 'node';
+    if ($binDir !== '' && !is_file($nodeBin)) {
+        return ['found' => false, 'err' => 'node binary missing: ' . $nodeBin];
+    }
+    $nr = sc_run_shell(escapeshellarg($nodeBin) . ' -v', null, $binDir);
+    $nodeVer = '';
+    if ($nr['code'] === 0) {
+        $lines = preg_split('/\r?\n/', trim($nr['output']));
+        $nodeVer = trim((string)($lines[0] ?? ''));
+    }
+    if ($nodeVer === '' || !preg_match('/^v(\d+)\./', $nodeVer, $m) || (int)$m[1] < 18) {
+        return ['found' => false, 'err' => trim($nr['output']) ?: ('exit=' . $nr['code'])];
+    }
+
+    // npm はポータブル版の場合 node + npm-cli.js 直呼びを最優先（シンボリックリンク・env PATH 問題を完全回避）
+    $nodeRoot = ($binDir !== '') ? (sc_is_win() ? $binDir : dirname($binDir)) : '';
+    $npmCliCandidates = $nodeRoot !== '' ? [
+        $nodeRoot . '/lib/node_modules/npm/bin/npm-cli.js',
+        $nodeRoot . '/node_modules/npm/bin/npm-cli.js',
+    ] : [];
+    $npmCmd = '';
+    $npmVer = '';
+    foreach ($npmCliCandidates as $cli) {
+        if (is_file($cli)) {
+            $cmd = escapeshellarg($nodeBin) . ' ' . escapeshellarg($cli);
+            $vr = sc_run_shell($cmd . ' -v', null, $binDir);
+            if ($vr['code'] === 0 && trim($vr['output']) !== '') {
+                $npmCmd = $cmd;
+                $npmVer = trim((string)(preg_split('/\r?\n/', trim($vr['output']))[0] ?? ''));
+                break;
+            }
+        }
+    }
+    if ($npmVer === '') {
+        $npmBin = ($binDir !== '' && is_file($binDir . '/' . (sc_is_win() ? 'npm.cmd' : 'npm')))
+            ? ($binDir . '/' . (sc_is_win() ? 'npm.cmd' : 'npm'))
+            : 'npm';
+        $vr = sc_run_shell(escapeshellarg($npmBin) . ' -v', null, $binDir);
+        if ($vr['code'] === 0 && trim($vr['output']) !== '') {
+            $npmCmd = escapeshellarg($npmBin);
+            $npmVer = trim((string)(preg_split('/\r?\n/', trim($vr['output']))[0] ?? ''));
+        }
+    }
+    if ($npmVer === '') {
+        return ['found' => false, 'err' => 'node ' . $nodeVer . ' は起動しましたが npm の実行に失敗しました'];
+    }
+    return [
+        'found' => true,
+        'binDir' => $binDir,
+        'nodeBin' => $nodeBin,
+        'npmCmd' => $npmCmd,
+        'nodeVersion' => $nodeVer,
+        'npmVersion' => $npmVer,
+        'portable' => ($binDir !== ''),
+        'err' => '',
+    ];
+}
+
 function sc_find_node_runtime(string $installDir = ''): array {
     $candidates = [];
     if ($installDir !== '') $candidates[] = sc_portable_node_bin_dir($installDir);
     $candidates[] = sc_portable_node_bin_dir(__DIR__);
-    $candidates[] = '';
-    foreach ($candidates as $binDir) {
-        if ($binDir !== '' && !is_dir($binDir)) continue;
-        $nodeVer = sc_cmd_version('node', '-v', $binDir);
-        $npmVer = sc_cmd_version('npm', '-v', $binDir);
-        if ($nodeVer !== '' && $npmVer !== '') {
-            $major = preg_match('/v(\d+)/', $nodeVer, $m) ? (int)$m[1] : 0;
-            if ($major >= 18) {
-                return [
-                    'found' => true,
-                    'binDir' => $binDir,
-                    'nodeVersion' => $nodeVer,
-                    'npmVersion' => $npmVer,
-                    'portable' => ($binDir !== ''),
-                ];
+    $home = (string)(getenv('HOME') ?: '');
+    if (!sc_is_win()) {
+        if ($home !== '') {
+            $h = rtrim($home, '/');
+            $candidates[] = $h . '/.streamcast-node/bin';
+            $candidates[] = $h . '/.volta/bin';
+            $candidates[] = $h . '/.nodebrew/current/bin';
+            $candidates[] = $h . '/.nodenv/shims';
+            $candidates[] = $h . '/.fnm/current/bin';
+            $candidates[] = $h . '/.asdf/shims';
+            $candidates[] = $h . '/node/bin';
+            $candidates[] = $h . '/local/bin';
+            $nvmBins = @glob($h . '/.nvm/versions/node/v*/bin');
+            if (is_array($nvmBins) && !empty($nvmBins)) {
+                rsort($nvmBins);
+                foreach ($nvmBins as $nb) $candidates[] = $nb;
+            }
+        }
+        // 共用サーバー・VPS でよく使われる標準 Node.js 配置パス (cPanel / Plesk / CloudLinux / Homebrew)
+        foreach (['/usr/local/bin', '/opt/homebrew/bin', '/opt/node/bin', '/usr/local/nodejs/bin'] as $d) {
+            $candidates[] = $d;
+        }
+        foreach (['/opt/cpanel/ea-nodejs*/bin', '/opt/plesk/node/*/bin', '/opt/alt/alt-nodejs*/root/usr/bin'] as $pat) {
+            $globs = @glob($pat);
+            if (is_array($globs) && !empty($globs)) {
+                rsort($globs);
+                foreach ($globs as $gb) $candidates[] = $gb;
             }
         }
     }
-    return ['found' => false, 'binDir' => '', 'nodeVersion' => '', 'npmVersion' => '', 'portable' => false];
+    $candidates[] = '';
+    foreach (array_unique($candidates) as $binDir) {
+        if ($binDir !== '' && !is_dir($binDir)) continue;
+        $res = sc_probe_node_dir($binDir);
+        if (!empty($res['found'])) return $res;
+    }
+    return ['found' => false, 'binDir' => '', 'nodeBin' => 'node', 'npmCmd' => 'npm', 'nodeVersion' => '', 'npmVersion' => '', 'portable' => false, 'err' => ''];
 }
 
-function sc_portable_node_download_info(): array {
-    $ver = 'v22.14.0';
+function sc_portable_node_candidates(): array {
     $arch = strtolower(php_uname('m'));
     $os = PHP_OS_FAMILY;
     if ($os === 'Windows') {
-        return ['url' => "https://nodejs.org/dist/{$ver}/node-{$ver}-win-x64.zip", 'ext' => '.zip', 'label' => "Node.js {$ver} (win-x64)"];
+        return [
+            ['url' => 'https://nodejs.org/dist/v22.14.0/node-v22.14.0-win-x64.zip', 'ext' => '.zip', 'label' => 'Node.js v22.14.0 (win-x64)'],
+        ];
     }
     if ($os === 'Darwin') {
         $a = (strpos($arch, 'arm') !== false || strpos($arch, 'aarch64') !== false) ? 'arm64' : 'x64';
-        return ['url' => "https://nodejs.org/dist/{$ver}/node-{$ver}-darwin-{$a}.tar.gz", 'ext' => '.tar.gz', 'label' => "Node.js {$ver} (darwin-{$a})"];
+        return [
+            ['url' => "https://nodejs.org/dist/v22.14.0/node-v22.14.0-darwin-{$a}.tar.gz", 'ext' => '.tar.gz', 'label' => "Node.js v22.14.0 (darwin-{$a})"],
+        ];
     }
-    $a = (strpos($arch, 'aarch64') !== false || strpos($arch, 'arm64') !== false) ? 'arm64' : 'x64';
-    return ['url' => "https://nodejs.org/dist/{$ver}/node-{$ver}-linux-{$a}.tar.gz", 'ext' => '.tar.gz', 'label' => "Node.js {$ver} (linux-{$a})"];
+    $isArm = (strpos($arch, 'aarch64') !== false || strpos($arch, 'arm64') !== false);
+    if ($isArm) {
+        return [
+            ['url' => 'https://nodejs.org/dist/v22.14.0/node-v22.14.0-linux-arm64.tar.gz', 'ext' => '.tar.gz', 'label' => 'Node.js v22.14.0 (linux-arm64)'],
+            ['url' => 'https://nodejs.org/dist/v20.18.3/node-v20.18.3-linux-arm64.tar.gz', 'ext' => '.tar.gz', 'label' => 'Node.js v20.18.3 (linux-arm64)'],
+        ];
+    }
+    // Linux x64: 公式 v22 -> 旧 GLIBC (CentOS 7 / CloudLinux / 共用サーバー向け glibc-217) -> Alpine musl の順で自動フォールバック
+    return [
+        ['url' => 'https://nodejs.org/dist/v22.14.0/node-v22.14.0-linux-x64.tar.gz', 'ext' => '.tar.gz', 'label' => 'Node.js v22.14.0 (linux-x64)'],
+        ['url' => 'https://unofficial-builds.nodejs.org/download/release/v20.18.3/node-v20.18.3-linux-x64-glibc-217.tar.gz', 'ext' => '.tar.gz', 'label' => 'Node.js v20.18.3 (linux-x64 glibc-2.17 互換)'],
+        ['url' => 'https://unofficial-builds.nodejs.org/download/release/v22.14.0/node-v22.14.0-linux-x64-musl.tar.gz', 'ext' => '.tar.gz', 'label' => 'Node.js v22.14.0 (linux-x64 musl / Alpine)'],
+    ];
 }
 
 function sc_safe_install_dir(string $raw): string {
@@ -217,13 +571,21 @@ function sc_copy_recursive(string $src, string $dst): void {
         RecursiveIteratorIterator::SELF_FIRST
     );
     foreach ($it as $item) {
+        $srcPath = $item->getPathname();
         $target = $dst . '/' . $it->getSubPathName();
+        if (is_link($srcPath)) {
+            $linkTarget = @readlink($srcPath);
+            if ($linkTarget !== false) {
+                if (file_exists($target) || is_link($target)) @unlink($target);
+                if (@symlink($linkTarget, $target)) continue;
+            }
+        }
         if ($item->isDir()) {
             if (!is_dir($target)) @mkdir($target, 0755, true);
         } else {
-            @copy($item->getPathname(), $target);
+            @copy($srcPath, $target);
             if (!sc_is_win()) {
-                $perms = @fileperms($item->getPathname());
+                $perms = @fileperms($srcPath);
                 if ($perms !== false) @chmod($target, $perms & 0777);
             }
         }
@@ -237,16 +599,34 @@ function sc_rmdir_recursive(string $dir): void {
         RecursiveIteratorIterator::CHILD_FIRST
     );
     foreach ($it as $item) {
-        if ($item->isDir()) @rmdir($item->getPathname());
-        else @unlink($item->getPathname());
+        $p = $item->getPathname();
+        if (is_link($p) || !$item->isDir()) @unlink($p);
+        else @rmdir($p);
     }
     @rmdir($dir);
 }
 
 function sc_extract_to_dir(string $archivePath, string $urlOrExt, string $destDir, bool $requirePackageJson = false): string {
+    $isZip = (bool)preg_match('/\.zip(\?.*)?$/i', $urlOrExt);
+    if (!is_dir($destDir)) {
+        if (!@mkdir($destDir, 0755, true)) {
+            throw new RuntimeException('ディレクトリを作成できません: ' . $destDir);
+        }
+    }
+
+    // tar.gz かつ tar コマンドが使える場合は --strip-components=1 で直接展開（シンボリックリンクと実行権限を完全保持・高速）
+    if (!$isZip && sc_cmd_exists('tar')) {
+        $r = sc_run_shell('tar -xzf ' . escapeshellarg($archivePath) . ' --strip-components=1 -C ' . escapeshellarg($destDir));
+        if ($r['code'] === 0) {
+            if ($requirePackageJson && (!is_file($destDir . '/package.json') || !is_file($destDir . '/server.js'))) {
+                throw new RuntimeException('展開されたアーカイブに StreamCast (package.json / server.js) が見つかりません');
+            }
+            return 'tar (--strip-components=1) で直接展開完了';
+        }
+    }
+
     $tmpDir = sys_get_temp_dir() . '/sc_ext_' . bin2hex(random_bytes(6));
     @mkdir($tmpDir, 0755, true);
-    $isZip = (bool)preg_match('/\.zip(\?.*)?$/i', $urlOrExt);
     $log = '';
 
     try {
@@ -286,11 +666,6 @@ function sc_extract_to_dir(string $archivePath, string $urlOrExt, string $destDi
         if ($requirePackageJson && (!is_file($sourceRoot . '/package.json') || !is_file($sourceRoot . '/server.js'))) {
             throw new RuntimeException('展開されたアーカイブに StreamCast (package.json / server.js) が見つかりません');
         }
-        if (!is_dir($destDir)) {
-            if (!@mkdir($destDir, 0755, true)) {
-                throw new RuntimeException('ディレクトリを作成できません: ' . $destDir);
-            }
-        }
         sc_copy_recursive($sourceRoot, $destDir);
         return $log;
     } finally {
@@ -306,31 +681,53 @@ function sc_install_portable_node(string $baseDir): array {
     if ($existing['found']) {
         return ['log' => "既存の Node.js を使用します: {$existing['nodeVersion']} / npm {$existing['npmVersion']}", 'runtime' => $existing];
     }
-    $info = sc_portable_node_download_info();
-    $nodeDest = rtrim(str_replace('\\', '/', $baseDir), '/') . '/runtime/node';
-    $tmp = sys_get_temp_dir() . '/sc_node_' . bin2hex(random_bytes(5)) . $info['ext'];
-    try {
-        sc_download_url($info['url'], $tmp);
-        $mb = round((@filesize($tmp) ?: 0) / (1024 * 1024), 2);
-        sc_rmdir_recursive($nodeDest);
-        $extLog = sc_extract_to_dir($tmp, $info['url'], $nodeDest, false);
-        $binDir = sc_portable_node_bin_dir($baseDir);
-        if (!sc_is_win()) {
-            @chmod($binDir . '/node', 0755);
-            @chmod($binDir . '/npm', 0755);
-            @chmod($binDir . '/npx', 0755);
-        }
-        $rt = sc_find_node_runtime($baseDir);
-        if (!$rt['found']) {
-            throw new RuntimeException('ポータブル Node.js の展開は完了しましたが、このサーバー環境ではバイナリ実行 (noexec 制限等) が許可されていません。「PHP 単体モード」へ切り替えてください。');
-        }
-        return [
-            'log' => "{$info['label']} ({$mb} MB) を自動導入しました ({$extLog})\n配置先: {$nodeDest}\n検出: {$rt['nodeVersion']} / npm {$rt['npmVersion']}",
-            'runtime' => $rt,
-        ];
-    } finally {
-        @unlink($tmp);
+
+    $candidates = sc_portable_node_candidates();
+    $destLocations = [rtrim(str_replace('\\', '/', $baseDir), '/') . '/runtime/node'];
+    $home = (string)(getenv('HOME') ?: '');
+    if ($home !== '' && !sc_is_win() && is_writable($home)) {
+        $destLocations[] = rtrim($home, '/') . '/.streamcast-node';
     }
+
+    $attempts = [];
+    foreach ($candidates as $idx => $info) {
+        $tmp = sys_get_temp_dir() . '/sc_node_' . bin2hex(random_bytes(5)) . $info['ext'];
+        try {
+            sc_download_url($info['url'], $tmp);
+            $mb = round((@filesize($tmp) ?: 0) / (1024 * 1024), 2);
+            foreach ($destLocations as $nodeDest) {
+                sc_rmdir_recursive($nodeDest);
+                $extLog = sc_extract_to_dir($tmp, $info['url'], $nodeDest, false);
+                $binDir = sc_is_win() ? $nodeDest : ($nodeDest . '/bin');
+                if (!sc_is_win()) {
+                    @chmod($binDir . '/node', 0755);
+                    if (is_file($binDir . '/npm')) @chmod($binDir . '/npm', 0755);
+                }
+                $probe = sc_probe_node_dir($binDir);
+                if (!empty($probe['found'])) {
+                    return [
+                        'log' => "{$info['label']} ({$mb} MB) を自動導入しました ({$extLog})\n配置先: {$nodeDest}\n検出: {$probe['nodeVersion']} / npm {$probe['npmVersion']}",
+                        'runtime' => $probe,
+                    ];
+                }
+                $errDetail = (string)($probe['err'] ?? 'unknown');
+                $attempts[] = "{$info['label']} @ {$nodeDest}: {$errDetail}";
+                // GLIBC / musl 不一致なら別ディレクトリを試さず次の互換バイナリへ進む
+                if (preg_match('/GLIBC|GLIBCXX|not found|No such file/i', $errDetail)) {
+                    break;
+                }
+            }
+        } catch (Throwable $e) {
+            $attempts[] = "{$info['label']}: " . $e->getMessage();
+        } finally {
+            @unlink($tmp);
+        }
+    }
+
+    throw new RuntimeException(
+        "ポータブル Node.js の起動に失敗しました。\n詳細:\n- " . implode("\n- ", $attempts) .
+        "\n\n※ サーバー側でバイナリ実行が禁止されている場合は「PHP 単体モード」を選択してください。"
+    );
 }
 
 function sc_write_env(string $envPath, array $kv): void {
@@ -1037,7 +1434,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_GET['action'])) {
 
     if ($action === 'preflight') {
         $execOk = sc_exec_available();
-        $rt = $execOk ? sc_find_node_runtime(__DIR__ . '/streamcast') : ['found' => false, 'nodeVersion' => '', 'npmVersion' => '', 'portable' => false];
+        $preflightDir = __DIR__ . '/streamcast';
+        if (!empty($body['installDir'])) {
+            try { $preflightDir = sc_safe_install_dir((string)$body['installDir']); } catch (Throwable $e) {}
+        }
+        $rt = $execOk ? sc_find_node_runtime($preflightDir) : ['found' => false, 'nodeVersion' => '', 'npmVersion' => '', 'portable' => false];
         $ffVer = $execOk ? sc_cmd_version('ffmpeg', '-version') : '';
         $pyBin = ($execOk && sc_cmd_exists('python3')) ? 'python3' : (($execOk && sc_cmd_exists('python')) ? 'python' : '');
         $pyVer = $pyBin ? sc_cmd_version($pyBin, '--version') : '';
@@ -1169,7 +1570,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_GET['action'])) {
             if ($step === 'npm_install') {
                 if (!is_file($installDir . '/package.json')) throw new RuntimeException('package.json が見つかりません');
                 if (!$rt['found']) throw new RuntimeException('Node.js / npm が見つかりません。先に自動導入ステップを実行してください。');
-                $r = sc_run_shell('npm install --omit=dev --no-audit --no-fund', $installDir, $nodeBinDir);
+                $npmCache = $installDir . '/.npm-cache';
+                @mkdir($npmCache, 0755, true);
+                $npmCmd = (string)($rt['npmCmd'] ?? 'npm');
+                $envPrefix = sc_is_win() ? '' : ('HOME=' . escapeshellarg($installDir) . ' npm_config_cache=' . escapeshellarg($npmCache) . ' ');
+                $r = sc_run_shell($envPrefix . $npmCmd . ' install --omit=dev --no-audit --no-fund --cache ' . escapeshellarg($npmCache), $installDir, $nodeBinDir);
                 if ($r['code'] !== 0) throw new RuntimeException("npm install 失敗:\n" . substr($r['output'], -1500));
                 sc_json(['ok' => true, 'log' => "依存パッケージ導入完了 ({$rt['nodeVersion']} / npm {$rt['npmVersion']})\n" . substr($r['output'], -700)]);
             }
@@ -1268,10 +1673,23 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_GET['action'])) {
                 }
                 file_put_contents($configDir . '/installed-modules.json', json_encode($modState, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
 
+                // 旧バージョンの server.js が PORT=3000 固定だった場合に環境変数 PORT を読むよう自動補正
+                $srvJsPath = $installDir . '/server.js';
+                if (is_file($srvJsPath)) {
+                    $srvSrc = (string)@file_get_contents($srvJsPath);
+                    if (strpos($srvSrc, 'const PORT = 3000;') !== false) {
+                        $srvSrc = str_replace('const PORT = 3000;', 'const PORT = parseInt(process.env.PORT, 10) || 3000;', $srvSrc);
+                        @file_put_contents($srvJsPath, $srvSrc);
+                    }
+                }
+
                 // ポータブル Node.js 対応の起動スクリプトも自動生成
                 $launchSh = "#!/bin/sh\ncd " . escapeshellarg($installDir) . "\n";
+                $launchSh .= "export HOME=" . escapeshellarg($installDir) . "\n";
+                $launchSh .= "export PORT=" . $port . "\n";
                 if ($nodeBinDir !== '') $launchSh .= "export PATH=" . escapeshellarg($nodeBinDir) . ":\$PATH\n";
-                $launchSh .= "exec node server.js\n";
+                $resolvedNode = (string)($rt['nodeBin'] ?? 'node');
+                $launchSh .= "exec " . escapeshellarg($resolvedNode) . " server.js\n";
                 @file_put_contents($installDir . '/start-streamcast.sh', $launchSh);
                 @chmod($installDir . '/start-streamcast.sh', 0755);
 
@@ -1318,36 +1736,49 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_GET['action'])) {
             }
 
             if ($step === 'start') {
+                if (!$rt['found']) {
+                    throw new RuntimeException('Node.js が見つかりません。Step 1 で環境を再確認してください。');
+                }
+                $nodeBin = (string)($rt['nodeBin'] ?? 'node');
+                $logPath = $installDir . '/logs/server.log';
+                $pidFile = $installDir . '/logs/server.pid';
+                @mkdir($installDir . '/logs', 0755, true);
                 $startLog = '';
                 if (sc_cmd_exists('pm2', $nodeBinDir)) {
                     sc_run_shell('pm2 delete streamcast >/dev/null 2>&1 || true', $installDir, $nodeBinDir);
-                    $nodeExec = $nodeBinDir !== '' ? ('--interpreter ' . escapeshellarg($nodeBinDir . '/node') . ' ') : '';
-                    $r = sc_run_shell('pm2 start server.js --name streamcast ' . $nodeExec . '&& pm2 save', $installDir, $nodeBinDir);
+                    $nodeExec = $nodeBinDir !== '' ? ('--interpreter ' . escapeshellarg($nodeBin) . ' ') : '';
+                    $r = sc_run_shell('PORT=' . $port . ' pm2 start server.js --name streamcast ' . $nodeExec . '&& pm2 save', $installDir, $nodeBinDir);
                     $startLog = "PM2 で常駐起動を実行しました:\n" . $r['output'];
                 } else {
-                    if (sc_is_win()) {
-                        $nodeCmd = $nodeBinDir !== '' ? ($nodeBinDir . '\\node.exe') : 'node';
-                        @pclose(@popen('start /B "" ' . escapeshellarg($nodeCmd) . ' ' . escapeshellarg($installDir . '/server.js'), 'r'));
-                        $startLog = 'バックグラウンド Node プロセスを起動しました。';
-                    } else {
-                        $logPath = $installDir . '/logs/server.log';
-                        sc_run_shell('nohup node server.js > ' . escapeshellarg($logPath) . ' 2>&1 < /dev/null &', $installDir, $nodeBinDir);
-                        $startLog = 'nohup でバックグラウンド起動しました (ログ: ' . $logPath . ')';
-                    }
+                    $startLog = sc_spawn_detached($nodeBin, $installDir, $logPath, $pidFile, $nodeBinDir, $port);
                 }
 
                 $alive = false;
-                for ($i = 0; $i < 6; $i++) {
-                    usleep(900000);
-                    $fp = @fsockopen('127.0.0.1', $port, $errno, $errstr, 1.0);
+                for ($i = 0; $i < 10; $i++) {
+                    usleep(500000);
+                    $fp = @fsockopen('127.0.0.1', $port, $errno, $errstr, 0.8);
                     if ($fp) { fclose($fp); $alive = true; break; }
                 }
+                if (!$alive && is_file($logPath)) {
+                    $tail = trim((string)@file_get_contents($logPath));
+                    if ($tail !== '') {
+                        $startLog .= "\n--- server.log ---\n" . substr($tail, -1200);
+                    }
+                }
+
+                $bridge = sc_install_apache_proxy_bridge($installDir, $port);
+                if (!empty($bridge['note'])) {
+                    $startLog .= "\n" . $bridge['note'];
+                }
+
                 @file_put_contents($LOCK_FILE, 'installed_at=' . gmdate('c') . "\nmode=node\ninstall_dir=" . $installDir . "\nport=" . $port . "\n");
-                $nginxConf = "location /video/ {\n    proxy_pass http://127.0.0.1:{$port}/video/;\n    proxy_http_version 1.1;\n    proxy_set_header Upgrade \$http_upgrade;\n    proxy_set_header Connection \"upgrade\";\n    proxy_set_header Host \$host;\n    proxy_set_header X-Real-IP \$remote_addr;\n    proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;\n    proxy_set_header X-Forwarded-Proto \$scheme;\n    client_max_body_size 20G;\n    proxy_read_timeout 3600s;\n}";
+                $nginxConf = !empty($bridge['installed'])
+                    ? "# Apache PHP リバースプロキシブリッジを /video/ に自動配置済みのため、設定不要ですぐにアクセスできます。\n# Nginx を別途使う場合のみ以下の設定を利用してください:\nlocation /video/ {\n    proxy_pass http://127.0.0.1:{$port}/video/;\n    proxy_http_version 1.1;\n    proxy_set_header Upgrade \$http_upgrade;\n    proxy_set_header Connection \"upgrade\";\n    proxy_set_header Host \$host;\n    client_max_body_size 20G;\n}"
+                    : "location /video/ {\n    proxy_pass http://127.0.0.1:{$port}/video/;\n    proxy_http_version 1.1;\n    proxy_set_header Upgrade \$http_upgrade;\n    proxy_set_header Connection \"upgrade\";\n    proxy_set_header Host \$host;\n    proxy_set_header X-Real-IP \$remote_addr;\n    proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;\n    proxy_set_header X-Forwarded-Proto \$scheme;\n    client_max_body_size 20G;\n    proxy_read_timeout 3600s;\n}";
                 sc_json([
                     'ok' => true,
                     'alive' => $alive,
-                    'log' => $startLog . "\nヘルスチェック (127.0.0.1:{$port}): " . ($alive ? '稼働確認 OK' : '起動中（数秒後にアクセスしてください）'),
+                    'log' => $startLog . "\nヘルスチェック (127.0.0.1:{$port}): " . ($alive ? '稼働確認 OK' : '起動確認待ち（ログを確認してください）'),
                     'accessUrl' => ($publicUrl !== '' ? $publicUrl : ("http://127.0.0.1:{$port}")) . '/video/',
                     'nginxConf' => $nginxConf,
                 ]);
@@ -1516,9 +1947,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_GET['action'])) {
       <div id="preflight-list">確認中...</div>
 
       <div id="auto-node-bar" style="display:none;margin:12px 0;padding:12px;border-radius:12px;background:rgba(0,168,225,0.12);border:1px solid rgba(0,168,225,0.35);">
-        <div style="font-size:12.5px;color:#bae6fd;margin-bottom:8px;">Node.js が未検出ですが、公式ポータブル版 Node.js v22 LTS を自動導入できます（sudo 不要）。</div>
+        <div style="font-size:12.5px;color:#bae6fd;margin-bottom:8px;">Node.js が未検出ですが、公式ポータブル版 Node.js v22 LTS を自動導入できます（sudo 不要・旧 GLIBC / Alpine 自動フォールバック対応）。</div>
         <button class="btn btn-primary" id="btn-pre-node" type="button" onclick="installPortableNodeNow()">今すぐポータブル Node.js v22 を導入テスト</button>
-        <span id="pre-node-msg" style="margin-left:10px;font-size:12px;color:#a7f3d0;"></span>
+        <div id="pre-node-msg" style="margin-top:8px;font-size:12px;color:#a7f3d0;white-space:pre-wrap;line-height:1.5;"></div>
       </div>
 
       <label style="margin-top:14px;">インストール方式</label>
@@ -1761,7 +2192,8 @@ async function runPreflight() {
   const list = document.getElementById('preflight-list');
   list.innerHTML = 'チェック中...';
   try {
-    const d = await apiPost('preflight');
+    const curDir = document.getElementById('cfg-install-dir').value.trim();
+    const d = await apiPost('preflight', curDir ? { installDir: curDir } : {});
     list.innerHTML = (d.checks || []).map((c) => {
       const cls = c.ok ? 'ok' : (c.autoFixable ? 'auto' : (c.required ? 'err' : 'warn'));
       const txt = c.ok ? 'OK' : (c.autoFixable ? '自動導入可' : (c.required ? '要対応' : '任意'));
@@ -1783,10 +2215,11 @@ async function installPortableNodeNow() {
   const btn = document.getElementById('btn-pre-node');
   const msg = document.getElementById('pre-node-msg');
   btn.disabled = true;
+  msg.style.color = '#a7f3d0';
   msg.textContent = 'Node.js v22 LTS をダウンロード＆展開中（30秒ほどかかります）...';
   try {
     const d = await apiPost('install_portable_node', { installDir: document.getElementById('cfg-install-dir').value.trim() });
-    msg.textContent = '導入完了！環境チェックを更新します...';
+    msg.textContent = (d.log ? d.log + '\n' : '') + '導入完了！環境チェックを更新します...';
     await runPreflight();
   } catch (e) {
     msg.style.color = '#fca5a5';

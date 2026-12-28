@@ -7117,47 +7117,10 @@
                 }
             }
 
-            // チャプター解析 & レンダリング (シークバー + タブ + 上部クイックセレクタ連動)
+            // チャプター解析 & レンダリング (OP/EDはスキップボタン用に保持し、チャプター一覧には表示しない)
             const chapters = parseChapters(v.description, v.duration);
             currentChapters = chapters;
-            const chapTab = document.getElementById('tab-chapters');
-            const chapList = document.getElementById('chapters-list');
-            const qChapBar = document.getElementById('quick-chapter-bar');
-            const qChapSel = document.getElementById('quick-chapter-select');
-            if (chapters.length > 0) {
-                if (chapTab) chapTab.classList.remove('hidden');
-                if (qChapBar && qChapSel) {
-                    qChapBar.classList.remove('hidden');
-                    qChapBar.classList.add('flex');
-                    qChapSel.innerHTML = chapters.map(c =>
-                        `<option value="${c.time}" class="bg-[#0d1424] text-white">${c.timeStr} - ${escapeHtml(c.title)}</option>`
-                    ).join('');
-                }
-                if (chapList) {
-                    chapList.innerHTML = chapters.map((c, idx) => `
-                        <div onclick="seekToChapter(${c.time})" class="bg-[#141e33] hover:bg-[#1a2845] border border-white/10 hover:border-[#00a8e1]/40 rounded-xl p-3 flex items-center justify-between cursor-pointer transition-all group shadow-md">
-                            <div class="flex items-center gap-3">
-                                <span class="w-7 h-7 rounded-lg bg-white/10 group-hover:bg-[#00a8e1] group-hover:text-black flex items-center justify-center font-bold text-xs transition-colors">${idx + 1}</span>
-                                <div>
-                                    <h5 class="font-bold text-white text-xs group-hover:text-[#00a8e1] transition-colors">${escapeHtml(c.title)}</h5>
-                                </div>
-                            </div>
-                            <span class="font-mono text-xs text-gray-400 group-hover:text-white bg-black/40 px-2 py-1 rounded">${c.timeStr}</span>
-                        </div>
-                    `).join('');
-                }
-                if (player) {
-                    const tryDraw = () => {
-                        const d = player.duration();
-                        if (d > 0 && isFinite(d)) renderChapterMarkers(chapters, d);
-                    };
-                    if (player.readyState() >= 1) tryDraw();
-                    player.one('loadedmetadata', tryDraw);
-                }
-            } else {
-                if (chapTab) chapTab.classList.add('hidden');
-                if (qChapBar) { qChapBar.classList.add('hidden'); qChapBar.classList.remove('flex'); }
-            }
+            renderVisibleChaptersUi(currentChapters);
 
             // MediaSession / 字幕トラック / シークスプライト / AirPlay / WatchParty / クリップ / 拡張機能初期化
             const skipBtnInit = document.getElementById('skip-chapter-btn');
@@ -8974,8 +8937,8 @@
             try {
                 bindMediaSessionPositionEvents();
                 const thumbPath = (typeof getCardThumbUrl === 'function')
-                    ? getCardThumbUrl(v)
-                    : `/video/uploads/${encodeURIComponent(v.id)}/${encodeURIComponent(v.thumbnail || 'thumbnail.jpg')}`;
+                    ? getCardThumbUrl(v.id, v.thumbnail)
+                    : `/video/stream/${encodeURIComponent(v.id)}/${encodeURIComponent(v.thumbnail || 'thumbnail.jpg')}`;
                 const thumbUrl = thumbPath.startsWith('http') ? thumbPath : `${location.origin}${thumbPath}`;
                 navigator.mediaSession.metadata = new MediaMetadata({
                     title: v.title || 'StreamCast',
@@ -9048,14 +9011,74 @@
         }
 
         let currentChapters = [];
+        function isOpEdChapterEntry(c) {
+            if (!c) return false;
+            const k = String(c.kind || '').trim().toLowerCase();
+            if (k === 'op' || k === 'ed' || k === 'intro' || k === 'outro') return true;
+            const t = String(c.title || '').trim();
+            if (!t) return false;
+            if (/^(?:オープニング|エンディング|イントロ|アウトロ|主題歌|opテーマ|edテーマ|次回予告)(?:[\s・\-:：(（\[【].*)?$/i.test(t)) return true;
+            if (/(?:オープニング|エンディング)(?:テーマ|曲|映像)?\s*(?:[\(（\[【]?(?:op|ed)[\)）\]】]?)?$/i.test(t)) return true;
+            if (/^(?:[\(（\[【]?(?:op|ed|opening|ending|intro|outro)[\)）\]】]?)(?:[\s\-–—:：・]+(?:theme|song|credits?|sequence|title|オープニング|エンディング)?)?$/i.test(t)) return true;
+            return false;
+        }
+        function getDisplayChapters(list) {
+            return (Array.isArray(list) ? list : []).filter(c => !isOpEdChapterEntry(c));
+        }
+        function renderVisibleChaptersUi(allList) {
+            const visible = getDisplayChapters(allList);
+            const chapTab = document.getElementById('tab-chapters');
+            const chapList = document.getElementById('chapters-list');
+            const qChapBar = document.getElementById('quick-chapter-bar');
+            const qChapSel = document.getElementById('quick-chapter-select');
+            const esc = (typeof scEscapeHtml === 'function') ? scEscapeHtml : escapeHtml;
+            if (visible.length > 0) {
+                if (chapTab) chapTab.classList.remove('hidden');
+                if (qChapBar && qChapSel) {
+                    qChapBar.classList.remove('hidden');
+                    qChapBar.classList.add('flex');
+                    qChapSel.innerHTML = visible.map(c =>
+                        `<option value="${c.time}" class="bg-[#0d1424] text-white">${c.timeStr} - ${esc(c.title)}</option>`
+                    ).join('');
+                }
+                if (chapList) {
+                    chapList.innerHTML = visible.map((c, idx) => `
+                        <div onclick="seekToChapter(${c.time})" class="bg-[#141e33] hover:bg-[#1a2845] border border-white/10 hover:border-[#00a8e1]/40 rounded-xl p-3 flex items-center justify-between cursor-pointer transition-all group shadow-md">
+                            <div class="flex items-center gap-3">
+                                <span class="w-7 h-7 rounded-lg bg-white/10 group-hover:bg-[#00a8e1] group-hover:text-black flex items-center justify-center font-bold text-xs transition-colors">${idx + 1}</span>
+                                <div>
+                                    <h5 class="font-bold text-white text-xs group-hover:text-[#00a8e1] transition-colors">${esc(c.title)}</h5>
+                                </div>
+                            </div>
+                            <span class="font-mono text-xs text-gray-400 group-hover:text-white bg-black/40 px-2 py-1 rounded">${c.timeStr}${c.endSec > c.time ? ' - ' + formatTimeDisplay(c.endSec) : ''}</span>
+                        </div>
+                    `).join('');
+                }
+                if (player) {
+                    const tryDraw = () => {
+                        const d = player.duration();
+                        if (d > 0 && isFinite(d)) renderChapterMarkers(visible, d);
+                    };
+                    if (player.readyState() >= 1) tryDraw();
+                    player.one('loadedmetadata', tryDraw);
+                }
+            } else {
+                if (chapTab) chapTab.classList.add('hidden');
+                if (chapList) chapList.innerHTML = '';
+                if (qChapBar) { qChapBar.classList.add('hidden'); qChapBar.classList.remove('flex'); }
+                const holder = document.querySelector('.vjs-progress-holder');
+                if (holder) holder.querySelectorAll('.vjs-chapter-marker').forEach(el => el.remove());
+            }
+        }
         function getChapterAtTime(sec) {
-            if (!currentChapters || currentChapters.length === 0) return null;
+            const visible = getDisplayChapters(currentChapters);
+            if (visible.length === 0) return null;
             let active = null;
-            for (const c of currentChapters) {
+            for (const c of visible) {
                 if (sec >= c.time) active = c;
                 else break;
             }
-            return active || currentChapters[0];
+            return active || visible[0];
         }
 
         function parseChapters(desc, duration) {
@@ -9922,7 +9945,7 @@
 
         function updateWatchGeminiSubTranslateUi() {
             const cfg = window.__scPluginConfig || null;
-            const g = cfg && cfg.isAdmin ? cfg.gemini : null;
+            const g = cfg && cfg.gemini && cfg.gemini.enabled ? cfg.gemini : null;
             const en = Boolean(g && g.enabled);
             const allowSubTr = Boolean(en && g.subTranslate);
             const srcSub = allowSubTr ? findTranslatableSourceSubtitle('ja') : null;
@@ -9997,7 +10020,7 @@
         }
 
         function applyWatchPluginUi(cfg) {
-            const g = cfg && cfg.isAdmin ? cfg.gemini : null;
+            const g = cfg && cfg.gemini && cfg.gemini.enabled ? cfg.gemini : null;
             const en = Boolean(g && g.enabled);
             const showQa = Boolean(en && g.watchQa);
             const showHl = Boolean(en && g.highlights);
@@ -10894,34 +10917,7 @@
                 }
                 merged.sort((a, b) => a.time - b.time);
                 currentChapters = merged;
-
-                const chapTab = document.getElementById('tab-chapters');
-                const chapList = document.getElementById('chapters-list');
-                const qChapBar = document.getElementById('quick-chapter-bar');
-                const qChapSel = document.getElementById('quick-chapter-select');
-                if (chapTab) chapTab.classList.remove('hidden');
-                if (qChapBar && qChapSel) {
-                    qChapBar.classList.remove('hidden');
-                    qChapBar.classList.add('flex');
-                    qChapSel.innerHTML = merged.map(c =>
-                        `<option value="${c.time}" class="bg-[#0d1424] text-white">${c.timeStr} - ${scEscapeHtml(c.title)}</option>`
-                    ).join('');
-                }
-                if (chapList) {
-                    chapList.innerHTML = merged.map((c, idx) => `
-                        <div onclick="seekToChapter(${c.time})" class="bg-[#141e33] hover:bg-[#1a2845] border border-white/10 hover:border-[#00a8e1]/40 rounded-xl p-3 flex items-center justify-between cursor-pointer transition-all group shadow-md">
-                            <div class="flex items-center gap-3">
-                                <span class="w-7 h-7 rounded-lg ${c.kind === 'op' || c.kind === 'ed' ? 'bg-sky-500/20 text-sky-300' : 'bg-white/10'} group-hover:bg-[#00a8e1] group-hover:text-black flex items-center justify-center font-bold text-xs transition-colors">${c.kind === 'op' ? 'OP' : (c.kind === 'ed' ? 'ED' : idx + 1)}</span>
-                                <h5 class="font-bold text-white text-xs group-hover:text-[#00a8e1] transition-colors">${scEscapeHtml(c.title)}</h5>
-                            </div>
-                            <span class="font-mono text-xs text-gray-400 group-hover:text-white bg-black/40 px-2 py-1 rounded">${c.timeStr}${c.endSec > c.time ? ' - ' + formatTimeDisplay(c.endSec) : ''}</span>
-                        </div>
-                    `).join('');
-                }
-                if (player) {
-                    const d = player.duration();
-                    if (d > 0 && isFinite(d)) renderChapterMarkers(merged, d);
-                }
+                renderVisibleChaptersUi(currentChapters);
             } catch (e) {}
         }
 

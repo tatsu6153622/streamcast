@@ -105,6 +105,10 @@
     })();
 
     function getCardThumbUrl(videoId, thumbFile) {
+        if (videoId && typeof videoId === 'object') {
+            thumbFile = thumbFile || videoId.thumbnail;
+            videoId = videoId.id;
+        }
         if (!videoId) return '/video/default_thumb.jpg';
         const tf = String(thumbFile || '').trim();
         if (tf && tf !== 'thumbnail.jpg' && tf !== 'thumb/poster/thumbnail.jpg' && tf !== 'default_thumb.jpg') {

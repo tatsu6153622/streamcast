@@ -1377,13 +1377,22 @@ class TvPlayerActivity : AppCompatActivity() {
                 }
             }
             val sortedCh = chList.sortedBy { it.startSec }
-            chapters = sortedCh.mapIndexed { idx, ch ->
+            val resolvedAll = sortedCh.mapIndexed { idx, ch ->
                 val endS = if (ch.endSec > ch.startSec) ch.endSec
                 else if (idx + 1 < sortedCh.size) sortedCh[idx + 1].startSec
                 else vidDurSec.coerceAtLeast(ch.startSec)
                 ch.copy(endSec = endS)
             }
-            specialChapters = chapters.filter { it.kind.lowercase() in listOf("op", "intro", "ed", "outro") }
+            val isOpEd = { c: ChapterEntry ->
+                val k = c.kind.trim().lowercase()
+                val t = c.title.trim()
+                k in listOf("op", "intro", "ed", "outro")
+                    || Regex("^(?:オープニング|エンディング|イントロ|アウトロ|主題歌|opテーマ|edテーマ|次回予告)(?:[\\s・\\-:：(（\\[【].*)?$", RegexOption.IGNORE_CASE).containsMatchIn(t)
+                    || Regex("(?:オープニング|エンディング)(?:テーマ|曲|映像)?\\s*(?:[\\(（\\[【]?(?:op|ed)[\\)）\\]】]?)?$", RegexOption.IGNORE_CASE).containsMatchIn(t)
+                    || Regex("^(?:[\\(（\\[【]?(?:op|ed|opening|ending|intro|outro)[\\)）\\]】]?)(?:[\\s\\-–—:：・]+(?:theme|song|credits?|sequence|title|オープニング|エンディング)?)?$", RegexOption.IGNORE_CASE).containsMatchIn(t)
+            }
+            specialChapters = resolvedAll.filter { isOpEd(it) && it.endSec > it.startSec + 5.0 && (it.endSec - it.startSec) <= 240.0 }
+            chapters = resolvedAll.filter { !isOpEd(it) }
 
             // フレーム同期カスタム字幕
             val subItems = mutableListOf<SubtitleTrackItem>()

@@ -11,8 +11,8 @@ android {
         applicationId = "com.streamcast.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 33
-        versionName = "2.0.5"
+        versionCode = 34
+        versionName = "2.0.6"
 
         buildConfigField("String", "DEFAULT_SERVER_URL", "\"https://marumaru.tailbef534.ts.net\"")
     }

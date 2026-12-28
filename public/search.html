@@ -925,10 +925,10 @@
             if (typeof uiToast === 'function') uiToast('検索履歴を消去しました');
         }
 
-        // ─── Gemini AI スマート検索 (管理者かつプラグイン ON 時のみ表示) ───
+        // ─── Gemini AI スマート検索 (AI 利用権限あり かつ プラグイン ON 時のみ表示) ───
         function applySearchPluginUi(cfg) {
             const btn = document.getElementById('btn-ai-smart-search');
-            const show = Boolean(cfg && cfg.isAdmin && cfg.gemini && cfg.gemini.enabled && cfg.gemini.smartSearch);
+            const show = Boolean(cfg && cfg.gemini && cfg.gemini.enabled && cfg.gemini.smartSearch);
             if (btn) btn.classList.toggle('hidden', !show);
         }
         window.addEventListener('sc:plugins-ready', (e) => applySearchPluginUi(e && e.detail));

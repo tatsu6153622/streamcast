@@ -1,18 +1,18 @@
 {
-  "updatedAt": "2026-12-29T00:47:00+09:00",
-  "notes": "StreamCast Android v2.0.5 / Windows v2.0.3 アップデート\n・Android ExoPlayer の ERROR_CODE_IO_BAD_HTTP_STATUS を根本修正（アプリ内シーク/画質切替時の誤403解消、オンデマンド配信向け 90 秒ストリームタイムアウト、HTTP エラー時のストリームセッション自動再取得＆シームレス復帰）\n・Android タブレット再生画面の動画を固定表示からページスクロール連動へ変更（TextureView 採用で角丸のまま滑らかにスクロール、全画面/PiP時は自動固定切替）\n・Windows アプリ再生画面のおすすめ動画サイドバー横幅を拡張（clamp(380px, 29vw, 460px)・大きめサムネイル）\n・Web 高速化（HTML/JS/CSS/SVG/JSON の Brotli/Gzip メモリキャッシュ圧縮配信、レンダリング阻害 Google Fonts @import の非同期化、静的キャッシュ最適化）\n・未使用の外部無料演算ワーカー機能を完全削除",
+  "updatedAt": "2026-12-29T02:29:30+09:00",
+  "notes": "StreamCast Android v2.0.6 / Windows v2.0.4 アップデート\n・Windows 版「OPをスキップ」ボタンが操作バーの裏に隠れて押せなかった不具合を修正（z-index・配置高さ引き上げ＋クリック伝播遮断）\n・Windows 版 AI 見どころハイライトのカード間隔が異常に広がっていた表示崩れを修正（white-space: normal + 6px 間隔へ整理）\n・管理者画面で AI 機能の利用権限をロール別（管理者・投稿者・一般・ゲスト）およびユーザーごとの個別許可/拒否で設定可能に（Web / Windows 全対応）\n・オープニング (OP) / エンディング (ED) をチャプター一覧・シークバー・AI生成結果から除外（スキップボタン専用として維持）\n・Android タブレット版で 16:9 横長動画の左右に黒い帯が出ていた不具合を修正（スクロール連動プレイヤーの高さを厳密な 16:9 比率で確保）",
   "android": {
-    "versionCode": 33,
-    "versionName": "2.0.5",
-    "file": "StreamCast-Android-2.0.5.apk",
-    "filename": "StreamCast-Android-2.0.5.apk"
+    "versionCode": 34,
+    "versionName": "2.0.6",
+    "file": "StreamCast-Android-2.0.6.apk",
+    "filename": "StreamCast-Android-2.0.6.apk"
   },
   "windows": {
-    "version": "2.0.3",
-    "file": "StreamCast-Setup-2.0.3-x64.exe",
-    "filename": "StreamCast-Setup-2.0.3-x64.exe",
-    "portableFile": "StreamCast-Portable-2.0.3-x64.exe",
-    "portableFilename": "StreamCast-Portable-2.0.3-x64.exe"
+    "version": "2.0.4",
+    "file": "StreamCast-Setup-2.0.4-x64.exe",
+    "filename": "StreamCast-Setup-2.0.4-x64.exe",
+    "portableFile": "StreamCast-Portable-2.0.4-x64.exe",
+    "portableFilename": "StreamCast-Portable-2.0.4-x64.exe"
   },
   "ipad": {
     "version": "1.0.2",

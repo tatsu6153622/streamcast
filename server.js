@@ -60,7 +60,6 @@ const { createModuleManager } = require('./lib/moduleManager');
 
 const app = express();
 const server = http.createServer(app);
-const PORT = 3000;
 
 // .env ローダー (外部パッケージ不要)
 (function loadDotEnv() {
@@ -92,6 +91,7 @@ const PORT = 3000;
         } catch (e) {}
     }
 })();
+const PORT = parseInt(process.env.PORT, 10) || 3000;
 const SECRET_KEY = process.env.SECRET_KEY;
 const { encryptSecret, decryptSecret } = createCryptoHelper(SECRET_KEY);
 const DUMMY_BCRYPT_HASH = bcrypt.hashSync('streamcast_dummy_timing_pad_v1', 10);
@@ -7325,17 +7325,24 @@ async function getVideoStreamMetaForOndemand(videoId, inputPath, inputHeaders = 
 function buildVirtualOndemandM3u8(duration, qName, queryOrBuilder = '') {
     const segTime = Math.max(2, sysSettings.hls_segment_time || 4);
     const totalDur = Math.max(segTime, Number(duration) || segTime);
-    const totalSegs = Math.max(1, Math.ceil(totalDur / segTime));
+    const fullSegs = Math.floor(totalDur / segTime);
+    const tailDur = totalDur - fullSegs * segTime;
+    // 末尾が 0.35 秒未満の端数 (例: 92.074s / 4s -> 残り 0.074s) は FFmpeg が独立セグメントを生成しないため直前セグメントへ吸収し 404 を防止
+    const absorbTail = fullSegs >= 1 && tailDur > 0 && tailDur < 0.35;
+    const totalSegs = absorbTail ? fullSegs : Math.max(1, Math.ceil(totalDur / segTime));
     const lines = [
         '#EXTM3U',
         '#EXT-X-VERSION:3',
         '#EXT-X-INDEPENDENT-SEGMENTS',
-        `#EXT-X-TARGETDURATION:${segTime}`,
+        `#EXT-X-TARGETDURATION:${segTime + 1}`,
         '#EXT-X-MEDIA-SEQUENCE:0',
         '#EXT-X-PLAYLIST-TYPE:VOD'
     ];
     for (let i = 0; i < totalSegs; i++) {
-        const segDur = (i === totalSegs - 1) ? Math.max(0.4, totalDur - i * segTime) : segTime;
+        let segDur = segTime;
+        if (i === totalSegs - 1) {
+            segDur = absorbTail ? (segTime + tailDur) : Math.max(0.4, totalDur - i * segTime);
+        }
         const segFile = `${qName}${i}.ts`;
         const qPart = typeof queryOrBuilder === 'function' ? queryOrBuilder(segFile) : String(queryOrBuilder || '');
         lines.push(`#EXTINF:${segDur.toFixed(6)},`);
@@ -7501,10 +7508,10 @@ function ensureOndemandWindow(videoId, qName, windowStart, waitForSegIdx = null,
 
     if (waitForSegIdx === null) return activeOndemandJobs.get(jobKey).promise;
 
-    // 指定セグメント .ts ファイルが temp_file リネームで確定するまで最大15秒待機
+    // 指定セグメント .ts ファイルが temp_file リネームで確定するまで最大25秒待機
     const targetTs = safeJoin(__dirname, 'uploads', videoId, 'video', qName, `${qName}${waitForSegIdx}.ts`);
     return (async () => {
-        const deadline = Date.now() + 15000;
+        const deadline = Date.now() + 25000;
         while (Date.now() < deadline) {
             if (fs.existsSync(targetTs) && fs.statSync(targetTs).size > 500) return targetTs;
             const curJob = activeOndemandJobs.get(jobKey);

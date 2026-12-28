@@ -1600,7 +1600,7 @@ function resetWinWatchAiOutputs() {
 
 function updateWinWatchAiUi() {
   const cfg = state.pluginConfig;
-  const g = (cfg && cfg.isAdmin) ? cfg.gemini : null;
+  const g = (cfg && cfg.gemini && cfg.gemini.enabled) ? cfg.gemini : null;
   const en = Boolean(g && g.enabled);
   const showQa = Boolean(en && g.watchQa);
   const showHl = Boolean(en && g.highlights);
@@ -1650,25 +1650,30 @@ async function runWinAiHighlights() {
   const btn = $('btn-win-ai-highlights');
   const box = $('watch-ai-highlights-box');
   if (btn) { btn.disabled = true; btn.textContent = '抽出中...'; }
-  if (box) { box.style.display = 'block'; box.innerHTML = 'AI が見どころを抽出しています...'; }
+  if (box) { box.style.display = 'flex'; box.textContent = 'AI が見どころを抽出しています...'; }
   const r = await window.ScApp.api('POST', `/api/plugins/gemini/highlights/${encodeURIComponent(vid)}`, {});
   if (btn) { btn.disabled = false; btn.textContent = 'AI ハイライト'; }
   if (!r || !r.ok || !r.data) {
     if (box) box.textContent = (r && r.data && r.data.error) || 'ハイライト抽出に失敗しました';
     return;
   }
-  const list = Array.isArray(r.data.highlights) ? r.data.highlights : [];
+  const rawList = Array.isArray(r.data.highlights) ? r.data.highlights : [];
+  const isOpEdHl = (t) => {
+    const s = String(t || '').trim();
+    return /^(?:オープニング|エンディング|イントロ|アウトロ|主題歌|opテーマ|edテーマ|次回予告)(?:[\s・\-:：(（\[【].*)?$/i.test(s)
+      || /^(?:[\(（\[【]?(?:op|ed|opening|ending|intro|outro)[\)）\]】]?)(?:[\s\-–—:：・]+(?:theme|song|credits?|sequence|title|オープニング|エンディング)?)?$/i.test(s);
+  };
+  const list = rawList.filter((h) => !isOpEdHl(h && h.title));
   if (!list.length) {
     if (box) box.textContent = 'ハイライトが見つかりませんでした';
     return;
   }
   if (box) {
-    box.innerHTML = `<div style="font-weight:700;color:#38bdf8;margin-bottom:4px;">AI 見どころハイライト</div>` + list.map((h) => `
-      <button type="button" class="ai-hl-item" data-hl-sec="${Number(h.timeSec) || 0}">
-        <span class="ai-hl-ts">${fmtDur(Number(h.timeSec) || 0)}</span>
-        <span><strong>${esc(h.title || '')}</strong>${h.reason ? `<br><span style="color:#94a3b8;font-size:11.5px;">${esc(h.reason)}</span>` : ''}</span>
-      </button>
-    `).join('');
+    box.style.display = 'flex';
+    const itemsHtml = list.map((h) =>
+      `<button type="button" class="ai-hl-item" data-hl-sec="${Number(h.timeSec) || 0}"><span class="ai-hl-ts">${fmtDur(Number(h.timeSec) || 0)}</span><span style="min-width:0;flex:1;"><strong style="display:block;font-size:12.5px;color:#fff;">${esc(h.title || '')}</strong>${h.reason ? `<span style="display:block;color:#94a3b8;font-size:11.5px;margin-top:2px;">${esc(h.reason)}</span>` : ''}</span></button>`
+    ).join('');
+    box.innerHTML = `<div style="font-weight:700;color:#38bdf8;font-size:12px;">AI 見どころハイライト</div>${itemsHtml}`;
     box.querySelectorAll('.ai-hl-item').forEach((el) => {
       el.onclick = () => {
         if (isWpGuestLocked()) { showToast('同時視聴中: シークはホストのみ可能です'); return; }
@@ -2058,10 +2063,24 @@ $('btn-login-submit').onclick = async () => {
 $('btn-series-close').onclick = () => $('modal-series').classList.remove('open');
 
 // Watch actions
-$('btn-op-skip').onclick = () => {
-  const skipTo = Number($('btn-op-skip').dataset.skipTo || (state.watchOpRange ? state.watchOpRange[1] : 0));
-  if (skipTo > 0) { watchVid.currentTime = skipTo; $('btn-op-skip').classList.remove('show'); }
-};
+const opSkipBtnEl = $('btn-op-skip');
+if (opSkipBtnEl) {
+  opSkipBtnEl.addEventListener('pointerdown', (e) => { e.stopPropagation(); });
+  opSkipBtnEl.addEventListener('mousedown', (e) => { e.stopPropagation(); });
+  opSkipBtnEl.onclick = (e) => {
+    if (e) { e.stopPropagation(); e.preventDefault(); }
+    if (isWpGuestLocked()) { showToast('同時視聴中: スキップはホストのみ可能です'); return; }
+    const skipTo = Number(opSkipBtnEl.dataset.skipTo || (state.watchOpRange ? state.watchOpRange[1] : 0));
+    if (skipTo > 0) {
+      const dur = Number(watchVid.duration) || 0;
+      const target = dur > 1 ? Math.min(dur - 0.5, skipTo + 0.35) : (skipTo + 0.35);
+      watchVid.currentTime = target;
+      opSkipBtnEl.classList.remove('show');
+      if (watchVid.paused) watchVid.play().catch(() => {});
+      showToast('スキップしました');
+    }
+  };
+}
 $('btn-bg-audio').onclick = async () => {
   const v = state.watchMeta; if (!v) return;
   const posSec = watchVid.currentTime || 0;

@@ -1787,7 +1787,7 @@
                         </div>
 
                         <div class="bg-black/25 border border-white/10 rounded-xl p-3">
-                            <div class="text-[11px] text-gray-400 font-bold mb-2">機能ごとの個別 ON / OFF（すべて管理者限定）</div>
+                            <div class="text-[11px] text-gray-400 font-bold mb-2">機能ごとの個別 ON / OFF</div>
                             <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-x-3 gap-y-2">
                                 <label class="inline-flex items-center gap-1.5 text-gray-200 cursor-pointer"><input type="checkbox" id="plg-gemini-qa" class="accent-[#00a8e1]"><span>視聴画面 AI 質問</span></label>
                                 <label class="inline-flex items-center gap-1.5 text-gray-200 cursor-pointer"><input type="checkbox" id="plg-gemini-auto" class="accent-[#00a8e1]"><span>動画解析・タイトル案</span></label>
@@ -1796,6 +1796,29 @@
                                 <label class="inline-flex items-center gap-1.5 text-gray-200 cursor-pointer"><input type="checkbox" id="plg-gemini-csum" class="accent-[#00a8e1]"><span>AI コメント要約</span></label>
                                 <label class="inline-flex items-center gap-1.5 text-gray-200 cursor-pointer"><input type="checkbox" id="plg-gemini-ssearch" class="accent-[#00a8e1]"><span>AI スマート検索</span></label>
                                 <label class="inline-flex items-center gap-1.5 text-gray-200 cursor-pointer col-span-2"><input type="checkbox" id="plg-gemini-mod" class="accent-[#00a8e1]"><span>AI コメントモデレーション（悪質スパム対策）</span></label>
+                            </div>
+                        </div>
+
+                        <!-- AI 利用権限（ロール別 & ユーザー別個別設定） -->
+                        <div class="bg-black/25 border border-white/10 rounded-xl p-3 space-y-2.5">
+                            <div class="flex flex-wrap items-center justify-between gap-2">
+                                <div>
+                                    <div class="text-[11px] text-sky-300 font-bold">AI 利用権限（ロール別 / ユーザー別）</div>
+                                    <div class="text-[10.5px] text-gray-400">視聴画面の AI 質問・ハイライト・字幕翻訳・コメント要約・AI 検索を使える対象を設定します。ユーザー個別設定はロール設定より優先されます。</div>
+                                </div>
+                            </div>
+                            <div class="flex flex-wrap items-center gap-x-4 gap-y-1.5 pt-0.5">
+                                <label class="inline-flex items-center gap-1.5 text-gray-200 cursor-pointer"><input type="checkbox" id="plg-gemini-role-admin" class="accent-[#00a8e1]" checked><span>管理者 (admin)</span></label>
+                                <label class="inline-flex items-center gap-1.5 text-gray-200 cursor-pointer"><input type="checkbox" id="plg-gemini-role-uploader" class="accent-[#00a8e1]"><span>投稿者 (uploader)</span></label>
+                                <label class="inline-flex items-center gap-1.5 text-gray-200 cursor-pointer"><input type="checkbox" id="plg-gemini-role-viewer" class="accent-[#00a8e1]"><span>一般ユーザー (viewer)</span></label>
+                                <label class="inline-flex items-center gap-1.5 text-gray-200 cursor-pointer"><input type="checkbox" id="plg-gemini-role-guest" class="accent-[#00a8e1]"><span>未ログインゲスト</span></label>
+                            </div>
+                            <div class="border-t border-white/10 pt-2.5 space-y-2">
+                                <div class="flex flex-wrap items-center justify-between gap-2">
+                                    <span class="text-[11px] text-gray-300 font-semibold">ユーザーごとの個別許可・拒否</span>
+                                    <input type="text" id="plg-gemini-user-filter" oninput="renderGeminiAiUserOverrides()" placeholder="ユーザー名で絞り込み..." class="bg-black/45 border border-white/15 rounded-lg px-2.5 py-1 text-[11px] text-white w-44">
+                                </div>
+                                <div id="plg-gemini-user-overrides-list" class="max-h-48 overflow-y-auto space-y-1.5 pr-1 text-[11px] text-gray-300">読み込み中...</div>
                             </div>
                         </div>
 
@@ -7186,6 +7209,18 @@
                 setChk('plg-gemini-ssearch', c.plugin_gemini_smart_search);
                 setChk('plg-gemini-mod', c.plugin_gemini_moderation);
 
+                const roleSet = new Set(String(c.plugin_gemini_allowed_roles ?? 'admin').split(',').map(s => s.trim().toLowerCase()).filter(Boolean));
+                setChk('plg-gemini-role-admin', roleSet.has('admin'));
+                setChk('plg-gemini-role-uploader', roleSet.has('uploader'));
+                setChk('plg-gemini-role-viewer', roleSet.has('viewer'));
+                setChk('plg-gemini-role-guest', roleSet.has('guest'));
+                try {
+                    window.__geminiUserOverrides = JSON.parse(String(c.plugin_gemini_user_overrides || '{}')) || {};
+                } catch {
+                    window.__geminiUserOverrides = {};
+                }
+                loadGeminiAiUsersList();
+
                 setChk('plg-cf-ts-en', c.plugin_cf_turnstile_enabled);
                 setPluginBadge('plg-cf-badge', Number(c.plugin_cf_turnstile_enabled) === 1 || Number(c.plugin_cf_r2_enabled) === 1);
                 setVal('plg-cf-site', c.plugin_cf_turnstile_site_key || '');
@@ -7509,6 +7544,66 @@
             return (sel && sel.value || '').trim();
         }
 
+        window.__geminiAiUsers = [];
+        window.__geminiUserOverrides = {};
+
+        async function loadGeminiAiUsersList() {
+            const box = document.getElementById('plg-gemini-user-overrides-list');
+            if (!box) return;
+            try {
+                const res = await fetch('/video/api/admin/plugins/ai-users', { headers: { 'Authorization': `Bearer ${token}` }, cache: 'no-store' });
+                if (!res.ok) { box.textContent = 'ユーザー一覧を取得できませんでした'; return; }
+                const data = await res.json();
+                window.__geminiAiUsers = Array.isArray(data.users) ? data.users : [];
+                renderGeminiAiUserOverrides();
+            } catch {
+                box.textContent = 'ユーザー一覧の読み込みに失敗しました';
+            }
+        }
+
+        function setGeminiUserOverride(uid, val) {
+            if (!window.__geminiUserOverrides) window.__geminiUserOverrides = {};
+            const key = String(uid);
+            if (val === 'allow' || val === 'deny') window.__geminiUserOverrides[key] = val;
+            else delete window.__geminiUserOverrides[key];
+            renderGeminiAiUserOverrides();
+        }
+
+        function renderGeminiAiUserOverrides() {
+            const box = document.getElementById('plg-gemini-user-overrides-list');
+            if (!box) return;
+            const users = Array.isArray(window.__geminiAiUsers) ? window.__geminiAiUsers : [];
+            const q = (document.getElementById('plg-gemini-user-filter')?.value || '').trim().toLowerCase();
+            const ov = window.__geminiUserOverrides || {};
+            const filtered = q
+                ? users.filter(u => String(u.username || '').toLowerCase().includes(q) || String(u.display_name || '').toLowerCase().includes(q) || String(u.role || '').toLowerCase().includes(q))
+                : users;
+            if (!filtered.length) {
+                box.innerHTML = '<div class="text-gray-500 py-1">該当するユーザーはいません</div>';
+                return;
+            }
+            const roleLabel = { admin: '管理者', uploader: '投稿者', viewer: '一般' };
+            const esc = (s) => String(s ?? '').replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+            box.innerHTML = filtered.map(u => {
+                const cur = ov[String(u.id)] || 'inherit';
+                const badgeCls = cur === 'allow'
+                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                    : (cur === 'deny' ? 'border-rose-500/40 bg-rose-500/10 text-rose-300' : 'border-white/10 bg-black/35 text-gray-300');
+                return `<div class="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-white/[0.03] border border-white/5">
+                    <div class="min-w-0">
+                        <span class="font-bold text-white">${esc(u.display_name || u.username)}</span>
+                        <span class="text-gray-400 ml-1">@${esc(u.username)}</span>
+                        <span class="ml-1.5 px-1.5 py-0.5 rounded bg-white/10 text-[10px] text-gray-300">${esc(roleLabel[u.role] || u.role || 'viewer')}</span>
+                    </div>
+                    <select onchange="setGeminiUserOverride(${Number(u.id)}, this.value)" class="rounded-lg border px-2 py-1 text-[11px] font-semibold outline-none ${badgeCls}">
+                        <option value="inherit" class="bg-[#0d1424] text-gray-200"${cur === 'inherit' ? ' selected' : ''}>ロール設定に従う</option>
+                        <option value="allow" class="bg-[#0d1424] text-emerald-300"${cur === 'allow' ? ' selected' : ''}>個別に許可</option>
+                        <option value="deny" class="bg-[#0d1424] text-rose-300"${cur === 'deny' ? ' selected' : ''}>個別に拒否</option>
+                    </select>
+                </div>`;
+            }).join('');
+        }
+
         function buildPluginSettingsPayload() {
             const getChk = (id) => document.getElementById(id)?.checked ? 1 : 0;
             const getVal = (id) => (document.getElementById(id)?.value || '').trim();
@@ -7523,6 +7618,8 @@
                 plugin_gemini_comment_summary: getChk('plg-gemini-csum'),
                 plugin_gemini_smart_search: getChk('plg-gemini-ssearch'),
                 plugin_gemini_moderation: getChk('plg-gemini-mod'),
+                plugin_gemini_allowed_roles: ['admin', 'uploader', 'viewer', 'guest'].filter(r => document.getElementById('plg-gemini-role-' + r)?.checked).join(','),
+                plugin_gemini_user_overrides: JSON.stringify(window.__geminiUserOverrides || {}),
 
                 plugin_cf_turnstile_enabled: getChk('plg-cf-ts-en'),
                 plugin_cf_turnstile_site_key: getVal('plg-cf-site'),
