@@ -1,6 +1,6 @@
 {
   "name": "streamcast-desktop",
-  "version": "2.0.4",
+  "version": "2.3.19",
   "author": "StreamCast",
   "description": "StreamCast Windows 完全ネイティブデスクトップアプリ (独自プレイヤー・全ページアプリ化・Studio投稿＆URL取得・TVリモコン・オフライン保存・audio.m4aバックグラウンド再生)",
   "main": "main.js",
@@ -37,6 +37,7 @@
       "app.html",
       "app.css",
       "app.js",
+      "audio-dsp.js",
       "player-pro.js",
       "bg-audio.html",
       "assets/**/*",

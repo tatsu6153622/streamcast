@@ -77,44 +77,44 @@
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="2"/><path d="M16.24 7.76a6 6 0 0 1 0 8.49m-8.48-.01a6 6 0 0 1 0-8.49m11.31-2.82a10 10 0 0 1 0 14.14m-14.14 0a10 10 0 0 1 0-14.14"/></svg>
       <span>ライブ</span>
     </button>
-    <button class="nav-item" data-view="search">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-      <span>検索</span>
-    </button>
 
     <div class="nav-sep"></div>
     <div class="nav-group">ライブラリ</div>
+    <button class="nav-item" data-view="music">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+      <span>音楽</span>
+    </button>
     <button class="nav-item" data-view="offline">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-      <span>オフライン保存</span>
+      <span>ダウンロード</span>
     </button>
     <button class="nav-item" data-view="library">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
-      <span>ライブラリ・プレイリスト</span>
+      <span>ライブラリ</span>
     </button>
 
     <div class="nav-sep"></div>
-    <div class="nav-group">クリエイター・管理</div>
+    <div class="nav-group">クリエイター</div>
     <button class="nav-item" data-view="studio">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="7" width="20" height="14" rx="2"/><polyline points="17 2 12 7 7 2"/></svg>
-      <span>Studio・投稿管理</span>
+      <span>スタジオ</span>
     </button>
     <button class="nav-item" data-view="remote">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
-      <span>TV リモコン</span>
+      <span>TVリモコン</span>
     </button>
     <button class="nav-item" id="nav-watch-party">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
-      <span>Watch Party</span>
+      <span>同時視聴</span>
+    </button>
+    <button class="nav-item" data-view="friends">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><line x1="19" y1="8" x2="19" y2="14"/><line x1="22" y1="11" x2="16" y2="11"/></svg>
+      <span>フレンド</span>
+      <span id="nav-friends-badge" class="friends-badge" style="display:none;">0</span>
     </button>
     <button class="nav-item" data-view="mypage">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
       <span>マイページ</span>
-    </button>
-
-    <button class="nav-item" id="nav-tv-mode">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="18" x2="12" y2="21"/></svg>
-      <span>TVモード</span>
     </button>
     <div class="nav-spacer"></div>
     <button class="nav-item" data-view="settings">
@@ -141,7 +141,14 @@
             <video id="watch-video" playsinline crossorigin="anonymous"></video>
             <!-- フレーム同期カスタム字幕オーバーレイ (Web版統一品質) -->
             <div id="sc-sub-overlay" class="sc-sub-overlay"></div>
+            <!-- Watch Party 右側うっすらチャットオーバーレイ (全画面対応・自動消去) -->
+            <div id="wp-chat-toast-overlay" class="wp-chat-toast-overlay"></div>
             <div id="hud-2x-pill" class="hud-2x-pill">2.0x 再生中</div>
+            <div id="win-resume-pill" style="display:none;position:absolute;left:16px;bottom:68px;z-index:26;align-items:center;gap:8px;padding:6px 10px 6px 12px;border-radius:999px;background:rgba(7,11,20,0.86);backdrop-filter:blur(10px);border:1px solid rgba(255,255,255,0.18);color:#f8fafc;font-size:12px;box-shadow:0 8px 24px rgba(0,0,0,.45);">
+              <span id="win-resume-pill-text" style="font-weight:600;">0:00 から再開</span>
+              <button id="btn-win-resume-zero" type="button" style="border:0;border-radius:999px;padding:3px 10px;background:#38bdf8;color:#04101a;font-size:11px;font-weight:700;cursor:pointer;">最初から</button>
+              <button id="btn-win-resume-close" type="button" style="border:0;background:transparent;color:#94a3b8;font-size:13px;cursor:pointer;padding:0 2px;">×</button>
+            </div>
             <div id="hud-center-badge" class="hud-center-badge">
               <svg viewBox="0 0 24 24" width="28" height="28" fill="#fff"><polygon points="8,5 19,12 8,19"/></svg>
             </div>
@@ -209,15 +216,21 @@
 
           <div class="watch-meta-col">
             <h1 id="watch-title" class="watch-title">読み込み中...</h1>
-            <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:10px;">
-              <div id="watch-sub" class="watch-sub" style="margin:0;cursor:pointer;"></div>
-              <div class="player-toolbar" style="margin:0;">
-                <button id="btn-watch-party" class="btn-ghost" style="height:34px;padding:0 12px;font-size:12px;">Watch Party</button>
-                <button id="btn-bg-audio" class="btn-primary" style="height:34px;padding:0 14px;font-size:12px;">音声BG (audio.m4a)</button>
-                <button id="btn-offline-save" class="btn-ghost" style="height:34px;padding:0 12px;font-size:12px;">オフライン保存</button>
-                <button id="btn-watchlist" class="btn-ghost" style="height:34px;padding:0 12px;font-size:12px;">マイリスト</button>
-                <button id="btn-like" class="btn-ghost" style="height:34px;padding:0 12px;font-size:12px;">高評価</button>
-                <button id="btn-share-url" class="btn-ghost" style="height:34px;padding:0 12px;font-size:12px;">URLコピー</button>
+            <div id="watch-sub" class="watch-sub" style="margin:2px 0 10px;cursor:pointer;"></div>
+            <div class="player-toolbar-wrap" id="watch-toolbar-wrap">
+              <div class="player-toolbar" id="watch-toolbar">
+                <button id="btn-watch-sound" class="btn-ghost toolbar-item" style="height:34px;padding:0 12px;font-size:12px;">サウンド</button>
+                <button id="btn-watch-party" class="btn-ghost toolbar-item" style="height:34px;padding:0 12px;font-size:12px;">同時視聴</button>
+                <button id="btn-bg-audio" class="btn-primary toolbar-item" style="height:34px;padding:0 14px;font-size:12px;">音楽再生</button>
+                <button id="btn-offline-save" class="btn-ghost toolbar-item" style="height:34px;padding:0 12px;font-size:12px;">ダウンロード</button>
+                <button id="btn-watchlist" class="btn-ghost toolbar-item" style="height:34px;padding:0 12px;font-size:12px;">マイリスト</button>
+                <button id="btn-like" class="btn-ghost toolbar-item" style="height:34px;padding:0 12px;font-size:12px;">高評価</button>
+                <button id="btn-watch-sleep" class="btn-ghost toolbar-item" style="height:34px;padding:0 12px;font-size:12px;">スリープ</button>
+                <button id="btn-share-url" class="btn-ghost toolbar-item" style="height:34px;padding:0 12px;font-size:12px;">共有</button>
+              </div>
+              <div class="toolbar-more-anchor" id="watch-more-anchor" style="display:none;">
+                <button id="btn-watch-more" type="button" class="btn-ghost toolbar-more-btn" title="その他の操作">…</button>
+                <div id="watch-more-menu" class="toolbar-more-menu"></div>
               </div>
             </div>
 
@@ -246,20 +259,23 @@
               </div>
             </div>
 
-            <div id="watch-desc" class="watch-desc" style="display:none;"></div>
-            <div id="watch-ai-note" class="watch-ai-note" style="display:none;">※この動画の概要欄には AI によって自動生成された内容が含まれます。</div>
+            <div id="watch-desc-wrap" class="watch-desc" style="display:none;">
+              <div id="watch-desc" class="watch-desc-body clamped"></div>
+              <button id="btn-watch-desc-toggle" type="button" class="watch-desc-toggle" style="display:none;">もっと見る</button>
+            </div>
+            <div id="watch-ai-note" class="watch-ai-note" style="display:none;">AIによる自動生成を含みます</div>
 
-            <!-- 管理者限定 Gemini AI ツール (動画質問・ハイライト・英語→日本語字幕翻訳) -->
+            <!-- AI ツール -->
             <div id="watch-ai-panel" class="watch-ai-panel" style="display:none;">
               <div id="watch-ai-qa-row" class="watch-ai-qa-row" style="display:none;">
-                <input id="watch-ai-qa-input" class="comment-input" type="text" placeholder="この動画について AI に質問（例: 要点を3行で教えて）...">
-                <button id="watch-ai-qa-btn" type="button" class="btn-primary" style="height:34px;padding:0 14px;font-size:12px;">AI質問</button>
+                <input id="watch-ai-qa-input" class="comment-input" type="text" placeholder="動画について質問">
+                <button id="watch-ai-qa-btn" type="button" class="btn-primary" style="height:34px;padding:0 14px;font-size:12px;">質問</button>
               </div>
               <div class="watch-ai-actions">
-                <button type="button" class="ai-pill-btn" data-ai-preset="この動画の要点を3行で分かりやすく要約してください">3行で要約</button>
+                <button type="button" class="ai-pill-btn" data-ai-preset="この動画の要点を3行で分かりやすく要約してください">要約</button>
                 <button type="button" class="ai-pill-btn" data-ai-preset="この動画の重要なポイントや見どころをタイムスタンプ付きで教えてください">見どころ</button>
-                <button id="btn-win-ai-highlights" type="button" class="ai-pill-btn accent" style="display:none;">AI ハイライト</button>
-                <button id="btn-win-ai-sub-ja" type="button" class="ai-pill-btn emerald" style="display:none;">英語字幕を日本語に翻訳 (AI)</button>
+                <button id="btn-win-ai-highlights" type="button" class="ai-pill-btn accent" style="display:none;">ハイライト</button>
+                <button id="btn-win-ai-sub-ja" type="button" class="ai-pill-btn emerald" style="display:none;">日本語に翻訳</button>
               </div>
               <div id="watch-ai-highlights-box" class="watch-ai-out" style="display:none;"></div>
               <div id="watch-ai-qa-answer" class="watch-ai-out" style="display:none;"></div>
@@ -327,15 +343,40 @@
     <!-- 4. NATIVE LIVE (視聴・チャット・OBS配信設定) -->
     <section id="view-live" class="view">
       <div class="sub-tabs">
-        <button class="sub-tab active" data-livetab="browse">配信中のライブ</button>
-        <button class="sub-tab" data-livetab="broadcast">配信設定 (OBS / ストリームキー)</button>
+        <button class="sub-tab active" data-livetab="browse">配信中</button>
+        <button class="sub-tab" data-livetab="studio">アプリから配信</button>
+        <button class="sub-tab" data-livetab="broadcast">配信設定</button>
       </div>
 
       <div id="live-tab-browse">
         <div id="live-player-wrap" style="display:none;margin-bottom:20px;">
           <div class="live-watch-grid">
             <div>
-              <div class="player-stage"><video id="live-video" controls playsinline></video></div>
+              <div id="live-stage" class="player-stage live-stage">
+                <video id="live-video" playsinline></video>
+                <div id="live-hud-top" class="live-hud-top">
+                  <span class="live-dot-badge"><span class="live-dot-pulse"></span> LIVE</span>
+                  <span id="live-hud-title" class="live-hud-title">ライブ配信</span>
+                  <span id="live-hud-viewers" class="live-hud-viewers">0人視聴中</span>
+                </div>
+                <div id="live-wait-overlay" class="live-wait-overlay" style="display:none;">
+                  <div class="live-spinner"></div>
+                  <div id="live-wait-msg" class="live-wait-msg">ライブ映像を受信しています...</div>
+                  <button id="btn-live-retry" type="button" class="btn-primary" style="height:32px;padding:0 16px;font-size:12px;">再接続</button>
+                </div>
+                <div class="custom-hud live-custom-hud">
+                  <div class="hud-controls">
+                    <button id="live-btn-play" type="button" class="hud-btn" title="再生 / 一時停止"><svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg></button>
+                    <button id="live-btn-edge" type="button" class="live-edge-btn" title="最新位置"><span class="live-dot-pulse"></span> LIVE</button>
+                    <button id="live-btn-mute" type="button" class="hud-btn" title="ミュート"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg></button>
+                    <input id="live-vol-slider" type="range" class="hud-vol" min="0" max="1" step="0.05" value="1" aria-label="音量">
+                    <span id="live-hud-status" class="hud-time">接続中</span>
+                    <div class="hud-spacer"></div>
+                    <button id="live-btn-reload" type="button" class="hud-btn" title="再読込">再読込</button>
+                    <button id="live-btn-fs" type="button" class="hud-btn" title="全画面"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg></button>
+                  </div>
+                </div>
+              </div>
               <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;">
                 <div>
                   <h2 id="live-watch-title" style="margin:0;font-size:17px;"></h2>
@@ -355,6 +396,85 @@
           </div>
         </div>
         <div id="live-grid" class="video-grid"></div>
+      </div>
+
+      <div id="live-tab-studio" style="display:none;">
+        <div class="app-live-grid">
+          <div class="panel-card" style="padding:14px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px;flex-wrap:wrap;">
+              <div style="display:flex;align-items:center;gap:8px;">
+                <span id="app-live-onair-pill" class="live-onair-pill">待機中</span>
+                <span id="app-live-timer" style="font-family:Consolas,monospace;font-size:12.5px;color:#94a3b8;">00:00:00</span>
+                <span id="app-live-stats" style="font-size:11.5px;color:#64748b;"></span>
+              </div>
+              <div style="display:flex;gap:6px;">
+                <button id="btn-app-live-mode-cam" type="button" class="btn-primary" style="height:30px;font-size:12px;">カメラ配信</button>
+                <button id="btn-app-live-mode-scr" type="button" class="btn-ghost" style="height:30px;font-size:12px;">画面録画配信</button>
+              </div>
+            </div>
+
+            <div class="player-stage app-live-stage">
+              <video id="app-live-preview" autoplay muted playsinline style="width:100%;height:100%;object-fit:contain;background:#000;"></video>
+            </div>
+
+            <div id="app-live-cam-controls" style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:12px;">
+              <div>
+                <label class="field-label" style="margin-top:0;">カメラデバイス</label>
+                <select id="app-live-cam-select" class="field-input"></select>
+              </div>
+              <div>
+                <label class="field-label" style="margin-top:0;">マイクデバイス</label>
+                <select id="app-live-mic-select" class="field-input"></select>
+              </div>
+            </div>
+
+            <div id="app-live-scr-controls" style="display:none;margin-top:12px;">
+              <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
+                <label class="field-label" style="margin:0;">配信する画面・ウィンドウを選択</label>
+                <button id="btn-app-live-refresh-src" type="button" class="btn-ghost" style="height:28px;font-size:11.5px;">一覧を更新</button>
+              </div>
+              <div id="app-live-screen-grid" class="screen-src-grid"></div>
+              <div style="display:flex;align-items:center;gap:16px;margin-top:8px;font-size:12px;color:#cbd5e1;">
+                <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;"><input type="checkbox" id="app-live-sys-audio" checked> システム音声を含める</label>
+                <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;"><input type="checkbox" id="app-live-mic-on" checked> マイク音声を含める</label>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel-card" style="padding:16px;">
+            <h3 style="margin:0 0 10px;font-size:15px;">配信コントロール</h3>
+            <label class="field-label" style="margin-top:0;">配信タイトル</label>
+            <input id="app-live-title" class="field-input" type="text" placeholder="ライブ配信タイトル">
+            <label class="field-label">概要</label>
+            <textarea id="app-live-desc" class="field-textarea" style="min-height:68px;" placeholder="配信の説明"></textarea>
+            <div class="form-grid" style="margin-top:6px;">
+              <div>
+                <label class="field-label">公開範囲</label>
+                <select id="app-live-vis" class="field-input">
+                  <option value="public">公開</option>
+                  <option value="unlisted">限定公開</option>
+                  <option value="private">非公開</option>
+                </select>
+              </div>
+              <div>
+                <label class="field-label">配信画質</label>
+                <select id="app-live-quality" class="field-input">
+                  <option value="720" selected>720p / 30fps</option>
+                  <option value="1080">1080p / 30fps</option>
+                  <option value="480">480p / 30fps</option>
+                </select>
+              </div>
+            </div>
+            <label style="display:flex;align-items:center;gap:8px;margin-top:12px;font-size:12.5px;color:#cbd5e1;cursor:pointer;">
+              <input type="checkbox" id="app-live-archive" checked> 終了後にアーカイブを保存
+            </label>
+            <div style="display:flex;flex-direction:column;gap:8px;margin-top:16px;">
+              <button id="btn-app-live-toggle" type="button" class="btn-primary" style="height:42px;font-size:14px;background:#ef4444;color:#fff;">ライブ配信を開始</button>
+              <button id="btn-app-live-copy-url" type="button" class="btn-ghost" style="display:none;height:36px;">視聴URLをコピー</button>
+            </div>
+            <div id="app-live-status-msg" style="margin-top:10px;font-size:12px;color:#94a3b8;line-height:1.5;">カメラまたは画面を選択して開始できます</div>
+          </div>
+        </div>
       </div>
 
       <div id="live-tab-broadcast" style="display:none;">
@@ -382,14 +502,95 @@
       </div>
     </section>
 
+    <!-- 4b. DEDICATED MUSIC PLAYER VIEW -->
+    <section id="view-music" class="view">
+      <div class="music-layout">
+        <div class="music-stage">
+          <div class="music-ambient-bg" id="music-ambient-bg"></div>
+          <div class="music-stage-inner">
+            <div id="music-wp-bar" style="display:none;align-items:center;justify-content:space-between;gap:10px;width:100%;max-width:460px;padding:7px 12px;margin-bottom:10px;border-radius:10px;background:rgba(14,165,233,.14);border:1px solid rgba(56,189,248,.35);font-size:12px;color:#e0f2fe;">
+              <span id="music-wp-status" style="font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">同時視聴中</span>
+              <div style="display:flex;gap:6px;flex-shrink:0;">
+                <button id="btn-music-wp-modal" type="button" class="btn-ghost" style="height:26px;padding:0 9px;font-size:11px;">詳細</button>
+                <button id="btn-music-wp-leave" type="button" class="btn-ghost" style="height:26px;padding:0 9px;font-size:11px;color:#fca5a5;">退出</button>
+              </div>
+            </div>
+            <div class="music-art-wrap">
+              <img id="music-art" class="music-art" alt="">
+              <div id="music-art-placeholder" class="music-art-placeholder">
+                <svg viewBox="0 0 24 24" width="52" height="52" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+              </div>
+            </div>
+            <div class="music-meta">
+              <span id="music-format-badge" class="music-fmt-badge">準備完了</span>
+              <h2 id="music-title" class="music-title">曲を選択してください</h2>
+              <div id="music-artist" class="music-artist">音楽ライブラリまたは動画から再生できます</div>
+            </div>
+            <div class="music-seek-wrap">
+              <input id="music-seek" class="music-range" type="range" min="0" max="100" value="0" step="0.5">
+              <div class="music-times"><span id="music-cur">0:00</span><span id="music-dur">0:00</span></div>
+            </div>
+            <div class="music-controls">
+              <button id="btn-music-shuffle" class="music-ctl-btn" title="シャッフル">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/><line x1="4" y1="4" x2="9" y2="9"/></svg>
+              </button>
+              <button id="btn-music-prev" class="music-ctl-btn" title="前の曲">
+                <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><polygon points="19 20 9 12 19 4 19 20"/><rect x="5" y="4" width="2.5" height="16"/></svg>
+              </button>
+              <button id="btn-music-play" class="music-play-btn" title="再生 / 一時停止">
+                <svg id="music-play-icon" viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><polygon points="7,4 20,12 7,20"/></svg>
+              </button>
+              <button id="btn-music-next" class="music-ctl-btn" title="次の曲">
+                <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><polygon points="5 4 15 12 5 20 5 4"/><rect x="16.5" y="4" width="2.5" height="16"/></svg>
+              </button>
+              <button id="btn-music-repeat" class="music-ctl-btn" title="リピート">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
+              </button>
+            </div>
+            <div class="music-bottom-row">
+              <div class="music-vol-box">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="#94a3b8" stroke-width="2"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
+                <input id="music-vol" class="vol-range" type="range" min="0" max="1" step="0.02" value="1">
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <button id="btn-music-autoplay" class="btn-ghost active" style="height:34px;padding:0 11px;font-size:12px;" title="曲が終わったら次の曲を自動再生">連続再生 ON</button>
+                <button id="btn-music-sleep" class="btn-ghost" style="height:34px;padding:0 11px;font-size:12px;" title="スリープタイマー">スリープ</button>
+                <button id="btn-music-dsp" class="btn-primary" style="height:34px;padding:0 14px;font-size:12px;">サウンド設定</button>
+                <button id="btn-music-to-video" class="btn-ghost" style="height:34px;padding:0 12px;font-size:12px;display:none;">動画で見る</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="music-queue-panel">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;">
+            <h3 style="margin:0;font-size:15px;">音楽ライブラリ・キュー</h3>
+            <div style="display:flex;gap:6px;">
+              <button class="sub-tab active" data-musicfilter="offline" style="height:28px;padding:0 10px;font-size:11.5px;">ダウンロード済み</button>
+              <button class="sub-tab" data-musicfilter="all" style="height:28px;padding:0 10px;font-size:11.5px;">すべて</button>
+            </div>
+          </div>
+          <div id="music-queue-list" class="music-queue-list"></div>
+        </div>
+      </div>
+    </section>
+
     <!-- 5. NATIVE OFFLINE VIEW -->
     <section id="view-offline" class="view">
       <div class="section-head">
         <div>
-          <h2 class="section-title">オフライン保存済み</h2>
+          <h2 class="section-title">ダウンロード済み</h2>
           <div id="offline-summary" style="font-size:12px;color:#8a9bb5;margin-top:3px;">0件 · 0.0 MB</div>
         </div>
-        <button id="btn-offline-settings" class="btn-ghost">保存画質・設定</button>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <button id="btn-offline-open-music" class="btn-primary" style="height:34px;font-size:12px;">音楽プレイヤー</button>
+          <button id="btn-offline-settings" class="btn-ghost" style="height:34px;font-size:12px;">設定</button>
+        </div>
+      </div>
+      <div class="sub-tabs" style="margin-bottom:14px;">
+        <button class="sub-tab active" data-offfilter="all">すべて</button>
+        <button class="sub-tab" data-offfilter="video">動画</button>
+        <button class="sub-tab" data-offfilter="audio">音楽のみ</button>
       </div>
       <div id="offline-grid" class="video-grid"></div>
     </section>
@@ -423,9 +624,19 @@
         <button class="sub-tab" data-searchmode="transcript">字幕セリフ検索</button>
         <button class="sub-tab" id="tab-search-ai" data-searchmode="ai" style="display:none;">AI スマート検索</button>
       </div>
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:14px;">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px;">
         <h2 id="search-heading" class="section-title" style="margin:0;">検索結果</h2>
         <span id="search-count-badge" style="font-size:12px;color:var(--dim);"></span>
+      </div>
+      <div id="search-filter-bar" style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:14px;">
+        <button class="chip active" data-ssort="relevance">関連順</button>
+        <button class="chip" data-ssort="newest">新着順</button>
+        <button class="chip" data-ssort="views">再生数順</button>
+        <span style="width:1px;height:16px;background:rgba(255,255,255,.12);margin:0 4px;"></span>
+        <button class="chip active" data-sdur="all">すべての長さ</button>
+        <button class="chip" data-sdur="short">4分未満</button>
+        <button class="chip" data-sdur="medium">4〜20分</button>
+        <button class="chip" data-sdur="long">20分以上</button>
       </div>
       <div id="search-grid" class="video-grid"></div>
     </section>
@@ -433,9 +644,9 @@
     <!-- 9. NATIVE STUDIO (動画アップロード・マイ動画管理・編集・削除・字幕生成) -->
     <section id="view-studio" class="view">
       <div class="sub-tabs">
-        <button class="sub-tab active" data-studiotab="videos">マイ動画管理</button>
-        <button class="sub-tab" data-studiotab="upload">ファイルアップロード</button>
-        <button class="sub-tab" data-studiotab="url">URLから取得 (YouTube / Web)</button>
+        <button class="sub-tab active" data-studiotab="videos">動画一覧</button>
+        <button class="sub-tab" data-studiotab="upload">アップロード</button>
+        <button class="sub-tab" data-studiotab="url">URLから取得</button>
       </div>
 
       <div id="studio-tab-videos">
@@ -458,6 +669,7 @@
               <label class="field-label">公開範囲</label>
               <select id="up-visibility" class="field-select">
                 <option value="public">公開</option>
+                <option value="friends">フレンド限定</option>
                 <option value="unlisted">限定公開</option>
                 <option value="private">非公開</option>
               </select>
@@ -492,31 +704,32 @@
 
       <div id="studio-tab-url" style="display:none;">
         <div class="panel-card">
-          <h3 style="margin:0 0 12px;">Web動画・プレイリストを URL から取り込み</h3>
-          <label class="field-label">動画 / プレイリスト / チャンネル URL (YouTube・TVer・ABEMA・ニコニコ・X・直リンク対応)</label>
-          <input id="url-dl-input" class="field-input" type="url" placeholder="https://www.youtube.com/watch?v=...">
+          <h3 style="margin:0 0 12px;">URLから取得</h3>
+          <label class="field-label">URL</label>
+          <input id="url-dl-input" class="field-input" type="url" placeholder="https://...">
           <label class="chk-row" style="margin-bottom:8px;">
             <input type="checkbox" id="url-dl-batch">
-            <span>プレイリスト・チャンネルを一括取得する（自動でシリーズ化）</span>
+            <span>プレイリスト・チャンネルを一括取得</span>
           </label>
-          <label class="field-label">タイトル / シリーズ名（空欄なら自動取得）</label>
-          <input id="url-dl-title" class="field-input" type="text" placeholder="任意">
-          <label class="field-label">概要（任意）</label>
-          <textarea id="url-dl-desc" class="field-textarea" placeholder="任意"></textarea>
+          <label class="field-label">タイトル</label>
+          <input id="url-dl-title" class="field-input" type="text" placeholder="空欄で自動設定">
+          <label class="field-label">概要</label>
+          <textarea id="url-dl-desc" class="field-textarea" placeholder="概要"></textarea>
           <div class="form-grid" style="margin-top:10px;">
             <div>
-              <label class="field-label">取得画質の上限</label>
+              <label class="field-label">取得画質</label>
               <select id="url-dl-quality" class="field-select">
-                <option value="1080">1080p (フルHD・推奨)</option>
-                <option value="2160">最高画質 (4K含む)</option>
-                <option value="720">720p (HD)</option>
-                <option value="480">480p (軽量)</option>
+                <option value="1080">1080p</option>
+                <option value="2160">最高画質</option>
+                <option value="720">720p</option>
+                <option value="480">480p</option>
               </select>
             </div>
             <div>
               <label class="field-label">公開範囲</label>
               <select id="url-dl-visibility" class="field-select">
                 <option value="public">公開</option>
+                <option value="friends">フレンド限定</option>
                 <option value="unlisted">限定公開</option>
                 <option value="private">非公開</option>
               </select>
@@ -605,7 +818,7 @@
       </div>
 
       <div id="mp-pass-card" class="panel-card" style="display:none;">
-        <h3 style="margin:0 0 12px;">セキュリティ・生体認証 (Windows Hello)</h3>
+        <h3 style="margin:0 0 12px;">セキュリティ</h3>
         <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 12px;background:rgba(0,168,225,0.08);border:1px solid rgba(0,168,225,0.25);border-radius:10px;margin-bottom:14px;">
           <div>
             <div style="font-size:13px;font-weight:700;">Windows Hello 生体認証ログイン</div>
@@ -622,6 +835,53 @@
           <div><label class="field-label">新しいパスワード</label><input id="mp-new-pass" class="field-input" type="password"></div>
         </div>
         <button id="btn-mp-pass-save" class="btn-ghost" style="margin-top:6px;">パスワードを更新</button>
+      </div>
+    </section>
+
+    <!-- 11.5 NATIVE FRIENDS & PRESENCE VIEW -->
+    <section id="view-friends" class="view">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;">
+        <h2 class="section-title" style="margin:0;">フレンド</h2>
+        <button id="btn-friends-refresh" type="button" class="btn-ghost" style="height:32px;font-size:12px;">更新</button>
+      </div>
+
+      <div class="panel-card">
+        <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;">
+          <div>
+            <div style="font-size:11.5px;color:var(--dim);">フレンドコード</div>
+            <div style="display:flex;align-items:center;gap:8px;margin-top:3px;">
+              <code id="fr-my-code" style="font-size:16px;font-weight:800;color:var(--accent);letter-spacing:0.06em;">---</code>
+              <button id="btn-fr-copy-code" type="button" class="btn-ghost" style="height:28px;padding:0 10px;font-size:11.5px;">コピー</button>
+            </div>
+          </div>
+          <div style="display:flex;gap:8px;flex:1;min-width:260px;max-width:440px;">
+            <input id="fr-add-input" class="field-input" style="margin:0;flex:1;" type="text" placeholder="ユーザー名またはフレンドコード">
+            <button id="btn-fr-add-send" type="button" class="btn-primary" style="height:38px;padding:0 16px;">申請</button>
+          </div>
+        </div>
+        <div id="fr-add-status" style="font-size:12px;color:var(--accent);margin-top:8px;min-height:16px;"></div>
+      </div>
+
+      <div class="panel-card">
+        <h3 style="margin:0 0 10px;font-size:14px;color:var(--accent);">自分のオンライン端末</h3>
+        <div id="fr-own-devices-list" style="font-size:12.5px;color:var(--dim);">読み込み中...</div>
+      </div>
+
+      <div id="fr-incoming-card" class="panel-card" style="display:none;">
+        <h3 style="margin:0 0 10px;font-size:14px;color:#fbbf24;">届いている申請</h3>
+        <div id="fr-incoming-list"></div>
+      </div>
+
+      <div class="panel-card">
+        <h3 style="margin:0 0 10px;font-size:14px;">フレンド</h3>
+        <div id="fr-friends-list" style="font-size:12.5px;color:var(--dim);">読み込み中...</div>
+      </div>
+
+      <div class="panel-card">
+        <h3 style="margin:0 0 10px;font-size:14px;color:var(--accent);">設定</h3>
+        <label class="chk-row"><input type="checkbox" id="fr-set-wp" checked><span>フレンドとの同時視聴</span></label>
+        <label class="chk-row"><input type="checkbox" id="fr-set-online" checked><span>オンライン状態を表示</span></label>
+        <label class="chk-row"><input type="checkbox" id="fr-set-req" checked><span>フレンド申請を受け付ける</span></label>
       </div>
     </section>
 
@@ -644,18 +904,18 @@
           <div>
             <label class="field-label">最大再生画質の上限</label>
             <select id="set-max-q" class="field-select">
-              <option value="0">制限なし (最高画質)</option>
-              <option value="1080">1080p まで</option>
-              <option value="720">720p まで</option>
-              <option value="480">480p まで</option>
-              <option value="360">360p まで</option>
+              <option value="0">制限なし</option>
+              <option value="1080">1080p</option>
+              <option value="720">720p</option>
+              <option value="480">480p</option>
+              <option value="360">360p</option>
             </select>
           </div>
           <div>
-            <label class="field-label">デフォルト再生速度</label>
+            <label class="field-label">再生速度</label>
             <select id="set-speed" class="field-select">
               <option value="0.75">0.75x</option>
-              <option value="1">1.0x (標準)</option>
+              <option value="1">1.0x</option>
               <option value="1.25">1.25x</option>
               <option value="1.5">1.5x</option>
               <option value="1.75">1.75x</option>
@@ -663,31 +923,35 @@
             </select>
           </div>
           <div>
-            <label class="field-label">シーク送り/戻し秒数</label>
+            <label class="field-label">スキップ秒数</label>
             <select id="set-seek" class="field-select">
               <option value="5">5秒</option>
-              <option value="10">10秒 (標準)</option>
+              <option value="10">10秒</option>
               <option value="15">15秒</option>
               <option value="30">30秒</option>
             </select>
           </div>
           <div>
-            <label class="field-label">オフライン保存画質</label>
+            <label class="field-label">ダウンロード画質</label>
             <select id="set-offline-q" class="field-select">
-              <option value="720p">720p (推奨)</option>
-              <option value="1080p">1080p (高画質)</option>
-              <option value="480p">480p (省容量)</option>
-              <option value="360p">360p (最小)</option>
-              <option value="original">オリジナル画質</option>
+              <option value="720p">720p</option>
+              <option value="1080p">1080p</option>
+              <option value="480p">480p</option>
+              <option value="360p">360p</option>
+              <option value="original">オリジナル</option>
             </select>
           </div>
         </div>
         <div style="margin-top:10px;">
-          <label class="chk-row"><input type="checkbox" id="set-auto-next"><span>次の動画・次話を自動再生する</span></label>
-          <label class="chk-row"><input type="checkbox" id="set-auto-skip"><span>検出済みOP/EDを自動スキップする</span></label>
-          <label class="chk-row"><input type="checkbox" id="set-def-sub"><span>デフォルトで字幕を表示する</span></label>
-          <label class="chk-row"><input type="checkbox" id="set-start-tv"><span>起動時に TV モード（TVer/ABEMA風UI・リモコン待機）で開く</span></label>
-          <label class="chk-row"><input type="checkbox" id="set-tray"><span>閉じるボタンでシステムトレイへ格納 (audio.m4a 再生を維持)</span></label>
+          <label class="chk-row"><input type="checkbox" id="set-auto-next"><span>次の動画を自動再生</span></label>
+          <label class="chk-row"><input type="checkbox" id="set-auto-skip"><span>OP・EDを自動スキップ</span></label>
+          <label class="chk-row"><input type="checkbox" id="set-def-sub"><span>字幕を表示</span></label>
+          <label class="chk-row"><input type="checkbox" id="set-start-tv"><span>起動時にTVモードで開く</span></label>
+          <label class="chk-row"><input type="checkbox" id="set-tray"><span>閉じるボタンでトレイに格納</span></label>
+          <div style="display:flex;align-items:center;gap:10px;">
+            <label class="chk-row" style="margin:0;"><input type="checkbox" id="set-notify-sound"><span>通知音を鳴らす（招待・フレンド・チャット）</span></label>
+            <button id="btn-test-notify-sound" type="button" class="btn-ghost" style="height:26px;padding:0 10px;font-size:11.5px;">テスト</button>
+          </div>
         </div>
         <div style="display:flex;gap:10px;margin-top:14px;flex-wrap:wrap;align-items:center;">
           <button id="btn-set-save" class="btn-primary">設定を保存</button>
@@ -731,29 +995,29 @@
         </div>
       </div>
     </section>
-  </main>
 
-  <!-- In-App Bottom Mini-Player Dock (動画再生中にホーム等へ移動した際に下部へ常駐・実動画映像をライブ表示) -->
-  <section id="watch-mini-dock" class="watch-mini-dock">
-    <div class="wmini-prog-track"><div id="wmini-prog-fill" class="wmini-prog-fill"></div></div>
-    <div class="wmini-body">
-      <div id="wmini-meta" class="wmini-meta" title="クリックで再生画面に戻る">
-        <div class="wmini-video-spacer" aria-hidden="true"></div>
-        <div class="wmini-text">
-          <div id="wmini-title" class="wmini-title">再生中</div>
-          <div id="wmini-sub" class="wmini-sub">クリックで再生画面に戻る</div>
+    <!-- In-App Bottom Mini-Player Dock (app-main 内に配置して #view-watch と同一スタッキングコンテキストを共有) -->
+    <section id="watch-mini-dock" class="watch-mini-dock">
+      <div class="wmini-prog-track"><div id="wmini-prog-fill" class="wmini-prog-fill"></div></div>
+      <div class="wmini-body">
+        <div id="wmini-meta" class="wmini-meta">
+          <div class="wmini-video-spacer" aria-hidden="true"></div>
+          <div class="wmini-text">
+            <div id="wmini-title" class="wmini-title">再生中</div>
+            <div id="wmini-sub" class="wmini-sub">再生中</div>
+          </div>
+        </div>
+        <div class="wmini-actions">
+          <button id="wmini-toggle" class="dock-play-btn" title="再生 / 一時停止">
+            <svg id="wmini-play-icon" viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>
+          </button>
+          <button id="wmini-close" class="tb-btn" title="閉じる">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+          </button>
         </div>
       </div>
-      <div class="wmini-actions">
-        <button id="wmini-toggle" class="dock-play-btn" title="再生 / 一時停止">
-          <svg id="wmini-play-icon" viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>
-        </button>
-        <button id="wmini-close" class="tb-btn" title="再生を停止して閉じる">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-        </button>
-      </div>
-    </div>
-  </section>
+    </section>
+  </main>
 
   <!-- Persistent Bottom Now-Playing Audio Dock (audio.m4a) -->
   <section class="audio-dock">
@@ -786,12 +1050,12 @@
     <div class="modal-card">
       <h3>StreamCast にログイン</h3>
       <div id="login-alt-box" style="display:flex;flex-direction:column;gap:8px;margin-bottom:12px;">
-        <button id="btn-login-bio" class="btn-primary" style="display:none;justify-content:center;height:38px;">Windows Hello（生体認証）でログイン</button>
-        <button id="btn-login-google" class="btn-ghost" style="display:none;justify-content:center;height:38px;">Google アカウントでログイン（ブラウザ起動）</button>
+        <button id="btn-login-bio" class="btn-primary" style="display:none;justify-content:center;height:38px;">Windows Hello でログイン</button>
+        <button id="btn-login-google" class="btn-ghost" style="display:none;justify-content:center;height:38px;">Google でログイン</button>
       </div>
       <input id="login-user" class="field-input" type="text" placeholder="ユーザー名">
       <input id="login-pass" class="field-input" type="password" placeholder="パスワード">
-      <input id="login-totp" class="field-input" type="text" placeholder="二段階認証コード (設定時のみ・6桁)">
+      <input id="login-totp" class="field-input" type="text" placeholder="二段階認証コード">
       <div id="login-err" style="color:#ef4444;font-size:12px;min-height:18px;margin-bottom:8px;"></div>
       <div style="display:flex;justify-content:flex-end;gap:8px;">
         <button id="btn-login-cancel" class="btn-ghost">キャンセル</button>
@@ -861,43 +1125,57 @@
     </div>
   </div>
 
-  <!-- Native Watch Party Create / Join / QR Modal -->
+  <!-- Native Watch Party Create / Join / QR Modal (2カラム: 左=QR/URL, 右=端末/フレンド) -->
   <div id="modal-watch-party" class="modal-backdrop">
-    <div class="modal-card" style="max-width:440px;">
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
-        <h3 style="margin:0;">Watch Party（同時視聴）</h3>
-        <button id="btn-wp-modal-close" class="btn-ghost" style="height:30px;padding:0 12px;font-size:12px;">閉じる</button>
+    <div class="modal-card wp-modal-two-col">
+      <div class="wp-modal-topbar">
+        <h3 style="margin:0;font-size:16px;">同時視聴</h3>
+        <button id="btn-wp-modal-close" class="btn-ghost wp-modal-close-btn">閉じる</button>
       </div>
 
-      <div id="wp-modal-active" style="display:none;">
-        <div style="text-align:center;margin-bottom:12px;">
-          <div id="wp-qr-box" class="wp-qr-box"></div>
-          <div style="font-size:11.5px;color:#94a3b8;margin-top:8px;">スマホアプリ・カメラで読み込むとそのまま同時視聴に参加できます</div>
-        </div>
-        <div class="wp-info-row">
-          <span style="color:#94a3b8;font-size:12px;">ルームID</span>
-          <code id="wp-modal-room-id" class="wp-code"></code>
-        </div>
-        <div class="wp-info-row" style="margin-top:6px;">
-          <input id="wp-modal-invite-url" class="field-input" readonly style="font-size:11.5px;height:34px;">
-          <button id="btn-wp-modal-copy" class="btn-primary" style="height:34px;padding:0 12px;font-size:12px;flex-shrink:0;">コピー</button>
-        </div>
-        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;">
-          <button id="btn-wp-modal-leave" class="btn-ghost" style="color:#f87171;">同時視聴を終了</button>
-        </div>
-      </div>
-
-      <div id="wp-modal-idle">
-        <div id="wp-modal-create-box" style="margin-bottom:16px;padding-bottom:14px;border-bottom:1px solid rgba(255,255,255,0.08);">
-          <div style="font-size:12.5px;color:#cbd5e1;margin-bottom:8px;">視聴中の動画で新しい同時視聴ルームを作成します。</div>
-          <button id="btn-wp-modal-create" class="btn-primary" style="width:100%;height:38px;">この動画で Watch Party を開始</button>
-        </div>
-        <div>
-          <label class="field-label" style="margin-top:0;">招待URL または ルームID で参加</label>
-          <input id="wp-join-input" class="field-input" type="text" placeholder="wp_xxxxxxxx または https://.../watch.html?id=...&party=wp_...">
-          <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:10px;">
-            <button id="btn-wp-modal-join" class="btn-primary" style="height:36px;padding:0 18px;">ルームに参加</button>
+      <div class="wp-modal-grid">
+        <!-- 左カラム: QRコード・URL・ルーム操作 -->
+        <div class="wp-modal-left">
+          <div id="wp-modal-active" style="display:none;">
+            <div class="wp-qr-wrap">
+              <div id="wp-qr-box" class="wp-qr-box"></div>
+              <div style="font-size:11.5px;color:#94a3b8;margin-top:8px;">カメラ・アプリで読み込むとすぐ参加できます</div>
+            </div>
+            <div class="wp-left-card">
+              <div class="wp-info-row">
+                <span style="color:#94a3b8;font-size:12px;">ルームID</span>
+                <code id="wp-modal-room-id" class="wp-code"></code>
+              </div>
+              <div class="wp-url-row">
+                <input id="wp-modal-invite-url" class="field-input" readonly>
+                <button id="btn-wp-modal-copy" class="btn-primary wp-copy-btn">コピー</button>
+              </div>
+            </div>
+            <button id="btn-wp-modal-leave" class="wp-leave-full-btn">同時視聴を終了</button>
           </div>
+
+          <div id="wp-modal-idle">
+            <div id="wp-modal-create-box" style="margin-bottom:14px;padding-bottom:12px;border-bottom:1px solid rgba(255,255,255,0.08);">
+              <div style="font-size:12.5px;color:#cbd5e1;margin-bottom:8px;">視聴中の動画で新しい同時視聴ルームを作成します。</div>
+              <button id="btn-wp-modal-create" class="btn-primary" style="width:100%;height:38px;">この動画で Watch Party を開始</button>
+            </div>
+            <div>
+              <label class="field-label" style="margin-top:0;">招待URL または ルームID で参加</label>
+              <div class="wp-url-row" style="margin-top:6px;">
+                <input id="wp-join-input" class="field-input" type="text" placeholder="wp_xxxxxxxx または招待URL">
+                <button id="btn-wp-modal-join" class="btn-primary wp-copy-btn">参加</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 右カラム: オンライン端末 & フレンド招待 -->
+        <div id="wp-modal-devices-section" class="wp-modal-right">
+          <div class="wp-modal-right-head">
+            <strong style="font-size:13px;color:#38bdf8;">自分の端末 / フレンド招待</strong>
+            <button id="btn-wp-refresh-devices" type="button" class="btn-ghost wp-refresh-btn">更新</button>
+          </div>
+          <div id="wp-modal-devices-list" class="wp-modal-devices-scroll">読み込み中...</div>
         </div>
       </div>
     </div>
@@ -965,7 +1243,7 @@
     <!-- TV 検索オーバーレイ -->
     <div id="tv-search-modal" class="tv-search-modal">
       <div class="tv-search-box">
-        <input id="tv-search-input" type="text" placeholder="タイトル・キーワードを入力して Enter（スマホリモコンからも入力可）">
+        <input id="tv-search-input" type="text" placeholder="タイトル・キーワードを検索">
         <button id="btn-tv-search-go" class="btn-primary">検索</button>
         <button id="btn-tv-search-close" class="btn-ghost">閉じる</button>
       </div>
@@ -979,7 +1257,7 @@
   <div id="modal-sub-style" class="modal-backdrop">
     <div class="modal-card wide">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
-        <h3 style="margin:0;">字幕の見た目設定（全端末自動同期）</h3>
+        <h3 style="margin:0;">字幕スタイル</h3>
         <button id="btn-sub-style-close" class="btn-ghost" style="height:30px;padding:0 12px;">閉じる</button>
       </div>
       <div class="sub-preview-stage">
@@ -1043,9 +1321,56 @@
     </div>
   </div>
 
+  <div id="win-wp-invite-banner" class="win-wp-invite-banner" style="display:none;">
+    <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;">
+      <span class="online-dot"></span>
+      <strong style="font-size:13px;color:#38bdf8;">Watch Party の招待が届きました</strong>
+    </div>
+    <div id="win-wpi-text" style="font-size:12.5px;color:#e2e8f0;line-height:1.5;margin-bottom:12px;"></div>
+    <div style="display:flex;justify-content:flex-end;gap:8px;">
+      <button id="btn-win-wpi-decline" type="button" class="btn-ghost" style="height:32px;padding:0 14px;font-size:12px;">辞退</button>
+      <button id="btn-win-wpi-accept" type="button" class="btn-primary" style="height:32px;padding:0 16px;font-size:12px;">承認して参加</button>
+    </div>
+  </div>
+
+  <!-- Download Mode & Quality Choice Modal (動画 / 音楽のみ) -->
+  <div id="modal-dl-choice" class="modal-backdrop">
+    <div class="modal-card" style="max-width:480px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+        <h3 style="margin:0;font-size:16px;">ダウンロード形式を選択</h3>
+        <button id="btn-dl-choice-close" class="btn-ghost" style="height:28px;padding:0 10px;font-size:12px;">閉じる</button>
+      </div>
+      <div id="dl-choice-title" style="font-size:12.5px;color:#94a3b8;margin-bottom:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"></div>
+      <div class="dl-choice-tabs">
+        <button type="button" class="dl-tab active" data-dlmode="video">動画 + 音声</button>
+        <button type="button" class="dl-tab" data-dlmode="audio">音楽のみ</button>
+      </div>
+      <div id="dl-video-options" class="dl-choice-grid">
+        <button type="button" class="dl-opt-card" data-vidq="original"><strong>オリジナル</strong><span>最高画質</span></button>
+        <button type="button" class="dl-opt-card" data-vidq="1080p"><strong>1080p</strong><span>フルHD</span></button>
+        <button type="button" class="dl-opt-card active" data-vidq="720p"><strong>720p</strong><span>バランス</span></button>
+        <button type="button" class="dl-opt-card" data-vidq="480p"><strong>480p</strong><span>省容量</span></button>
+        <button type="button" class="dl-opt-card" data-vidq="360p"><strong>360p</strong><span>軽量</span></button>
+      </div>
+      <div id="dl-audio-options" class="dl-choice-grid" style="display:none;">
+        <button type="button" class="dl-opt-card" data-audq="atmos"><strong>Dolby Atmos</strong><span>E-AC-3 空間オーディオ</span></button>
+        <button type="button" class="dl-opt-card" data-audq="lossless"><strong>ロスレス FLAC</strong><span>最大 24bit / 96kHz</span></button>
+        <button type="button" class="dl-opt-card active" data-audq="opus_hi"><strong>高音質 Opus</strong><span>256kbps 透明感</span></button>
+        <button type="button" class="dl-opt-card" data-audq="aac_hi"><strong>高音質 AAC</strong><span>320kbps 汎用</span></button>
+        <button type="button" class="dl-opt-card" data-audq="standard"><strong>標準 AAC</strong><span>192kbps</span></button>
+        <button type="button" class="dl-opt-card" data-audq="saver"><strong>データ節約 Opus</strong><span>96kbps 低速回線向け</span></button>
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px;">
+        <button id="btn-dl-choice-cancel" type="button" class="btn-ghost">キャンセル</button>
+        <button id="btn-dl-choice-start" type="button" class="btn-primary">ダウンロード開始</button>
+      </div>
+    </div>
+  </div>
+
   <div id="toast" class="toast"></div>
 
   <script src="node_modules/hls.js/dist/hls.min.js"></script>
+  <script src="audio-dsp.js"></script>
   <script src="app.js"></script>
   <script src="player-pro.js"></script>
 </body>

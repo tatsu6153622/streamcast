@@ -1,4 +1,5 @@
-const { app, BrowserWindow, ipcMain, Menu, Tray, globalShortcut, nativeImage, clipboard, dialog, shell, safeStorage, screen } = require('electron');
+const { app, BrowserWindow, ipcMain, Menu, Tray, globalShortcut, nativeImage, clipboard, dialog, shell, safeStorage, screen, desktopCapturer, Notification } = require('electron');
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -30,7 +31,8 @@ const DEFAULT_CONFIG = {
     autoSkipIntro: false,
     defaultSubtitles: true,
     offlineQuality: '720p',
-    alwaysOnTop: false
+    alwaysOnTop: false,
+    notifySound: true
 };
 
 let mainWin = null;
@@ -200,7 +202,9 @@ function authHeaders(cfg, extra = {}) {
     const tok = cleanToken(cfg.authToken);
     if (tok) {
         h['Authorization'] = `Bearer ${tok}`;
-        h['Cookie'] = `sc_auth=${tok}`;
+        const existingCookie = String(h['Cookie'] || h['cookie'] || '').trim();
+        delete h['cookie'];
+        h['Cookie'] = existingCookie ? `${existingCookie}; sc_auth=${tok}` : `sc_auth=${tok}`;
     }
     return h;
 }
@@ -327,14 +331,22 @@ function startLocalStreamProxy() {
                 || /^\/video\/(?:uploads\/|default_thumb\.jpg)/i.test(initialUrl.pathname);
 
             let activeUpReq = null;
-            req.on('close', () => { try { if (activeUpReq) activeUpReq.destroy(); } catch {} });
+            let clientAborted = false;
+            res.on('close', () => {
+                if (!res.writableEnded) {
+                    clientAborted = true;
+                    try { if (activeUpReq) activeUpReq.destroy(); } catch {}
+                }
+            });
 
-            const forward = (targetUrl, hopsLeft, triedThumbFallback) => {
+            const forward = (targetUrl, hopsLeft, triedThumbFallback, retriesLeft = 1, forceClose = false) => {
+                if (clientAborted || res.writableEnded || res.destroyed) return;
                 const mod = targetUrl.protocol === 'https:' ? https : http;
                 // 画像・サムネイルには動画再生用の X-SC-Stream-Key 等を付与しない（別動画キーによる403/不整合を防止）
                 const extraHdrs = isStaticImage ? {} : (isAudio ? activeAudioHeaders : activeStreamHeaders);
                 const upHdrs = authHeaders(cfg, extraHdrs);
                 if (req.headers.range && !isStaticImage) upHdrs['Range'] = req.headers.range;
+                if (forceClose) upHdrs['Connection'] = 'close';
 
                 const upReq = mod.request({
                     hostname: targetUrl.hostname,
@@ -345,13 +357,17 @@ function startLocalStreamProxy() {
                     family: 4,
                     timeout: isStaticImage ? 12000 : 30000
                 }, (upRes) => {
+                    if (clientAborted || res.writableEnded || res.destroyed) {
+                        upRes.resume();
+                        return;
+                    }
                     const code = upRes.statusCode || 502;
                     // 301/302/307/308 リダイレクト追従
                     if ([301, 302, 307, 308].includes(code) && upRes.headers.location && hopsLeft > 0) {
                         upRes.resume();
                         try {
                             const nextUrl = new URL(upRes.headers.location, targetUrl);
-                            return forward(nextUrl, hopsLeft - 1, triedThumbFallback);
+                            return forward(nextUrl, hopsLeft - 1, triedThumbFallback, retriesLeft, false);
                         } catch {}
                     }
                     // thumb_sm.webp が未生成(404)の場合は自動で thumbnail.jpg へフォールバック
@@ -360,7 +376,7 @@ function startLocalStreamProxy() {
                         try {
                             const fbUrl = new URL(targetUrl.href);
                             fbUrl.pathname = fbUrl.pathname.replace(/\/thumb_sm\.webp$/i, '/thumbnail.jpg');
-                            return forward(fbUrl, hopsLeft, true);
+                            return forward(fbUrl, hopsLeft, true, retriesLeft, false);
                         } catch {}
                     }
                     const outHdrs = { ...upRes.headers, 'access-control-allow-origin': '*' };
@@ -370,20 +386,53 @@ function startLocalStreamProxy() {
                         outHdrs['cache-control'] = 'private, max-age=300';
                     }
                     if (!res.headersSent) res.writeHead(code, outHdrs);
+                    // ヘッダ受信後、長時間ストリーミング (direct.mp4 / compat リマックス / 音声等) は無通信タイムアウトで誤切断されないよう解除
+                    if (!isStaticImage && code >= 200 && code < 300) {
+                        try { upReq.setTimeout(0); } catch {}
+                        try { if (upReq.socket) upReq.socket.setTimeout(0); } catch {}
+                    }
+                    if (code >= 400 && !isStaticImage) {
+                        queueWinClientError({
+                            category: 'http',
+                            level: code >= 500 ? 'error' : 'warn',
+                            message: `StreamProxy HTTP ${code} ${req.method} ${targetUrl.pathname}`,
+                            url: targetUrl.href,
+                            httpMethod: req.method,
+                            httpStatus: code
+                        });
+                    }
                     upRes.pipe(res);
                 });
                 activeUpReq = upReq;
                 upReq.on('timeout', () => {
+                    if (clientAborted || res.writableEnded || res.destroyed) return;
+                    if (res.headersSent) return; // すでに配信開始済みのストリームは強制切断しない
+                    if (retriesLeft > 0) {
+                        try { upReq.destroy(); } catch {}
+                        return forward(targetUrl, hopsLeft, triedThumbFallback, retriesLeft - 1, true);
+                    }
+                    if (!isStaticImage) {
+                        queueWinClientError({ category: 'network', level: 'warn', message: `StreamProxy timeout ${targetUrl.pathname}`, url: targetUrl.href, httpMethod: req.method });
+                    }
                     try { upReq.destroy(new Error('timeout')); } catch {}
                 });
-                upReq.on('error', () => {
+                upReq.on('error', (err) => {
+                    if (clientAborted || res.writableEnded || res.destroyed) return;
+                    const errMsg = err && err.message ? String(err.message) : '';
+                    const isTransient = /socket hang up|ECONNRESET|EPIPE|ETIMEDOUT/i.test(errMsg) || (err && ['ECONNRESET', 'EPIPE', 'ETIMEDOUT'].includes(err.code));
+                    if (!res.headersSent && retriesLeft > 0 && isTransient) {
+                        return forward(targetUrl, hopsLeft, triedThumbFallback, retriesLeft - 1, true);
+                    }
+                    if (!isStaticImage) {
+                        queueWinClientError({ category: 'network', level: 'error', message: `StreamProxy error ${targetUrl.pathname}: ${errMsg}`, url: targetUrl.href, httpMethod: req.method });
+                    }
                     if (!res.headersSent) res.writeHead(502);
-                    res.end();
+                    try { res.end(); } catch {}
                 });
                 upReq.end();
             };
 
-            forward(initialUrl, 3, false);
+            forward(initialUrl, 3, false, 1, false);
         });
         streamProxyServer.listen(0, '127.0.0.1', () => {
             streamProxyPort = streamProxyServer.address().port;
@@ -528,7 +577,7 @@ function toggleMiniAlwaysOnTop(forceState = null) {
 }
 
 function createBgAudioWindow() {
-    if (bgAudioWin && !bgAudioWin.isDestroyed()) return;
+    if (bgAudioWin && !bgAudioWin.isDestroyed()) return bgAudioWin;
     bgAudioWin = new BrowserWindow({
         show: false,
         width: 300,
@@ -541,6 +590,19 @@ function createBgAudioWindow() {
         }
     });
     bgAudioWin.loadFile(path.join(__dirname, 'bg-audio.html'));
+    return bgAudioWin;
+}
+
+function ensureBgAudioWindowReady() {
+    const win = createBgAudioWindow();
+    if (!win || win.isDestroyed()) return Promise.resolve(null);
+    if (!win.webContents.isLoading()) return Promise.resolve(win);
+    return new Promise((resolve) => {
+        const done = () => resolve(win);
+        win.webContents.once('did-finish-load', done);
+        win.webContents.once('did-fail-load', done);
+        setTimeout(done, 4000);
+    });
 }
 
 function createMainWindow() {
@@ -595,7 +657,7 @@ ipcMain.handle('app:api', async (_ev, { method = 'GET', path: apiPath = '', body
         const cfg = loadConfig();
         const url = `${cfg.serverUrl}/video${apiPath}`;
         const resp = await fetchJson(url, method, authHeaders(cfg, extraHdrs || {}), body);
-        if (apiPath === '/api/login' && resp.ok && resp.data && !resp.data.requireTotp) {
+        if (apiPath === '/api/login' && resp.ok && resp.data && !resp.data.requireTotp && !resp.data.mustChangePassword) {
             const jwtFromBody = cleanToken(resp.data && resp.data.accessToken);
             const jwtFromCookie = cleanToken(extractScAuthCookie(resp.headers && resp.headers['set-cookie']));
             const jwt = jwtFromBody || jwtFromCookie || cleanToken(resp.data && resp.data.token);
@@ -604,6 +666,15 @@ ipcMain.handle('app:api', async (_ev, { method = 'GET', path: apiPath = '', body
         if (apiPath === '/api/users/me/password' && resp.ok) {
             const newJwt = cleanToken(extractScAuthCookie(resp.headers && resp.headers['set-cookie']));
             if (newJwt) saveConfig({ authToken: newJwt });
+        }
+        // トークン失効 (token_version 更新・パスワード変更・ログアウト等) を検知したら即座に無効セッションを破棄してUIへ通知
+        if (resp.status === 401 && cleanToken(cfg.authToken) && apiPath !== '/api/login' && resp.data && resp.data.requireLoginModal) {
+            saveConfig({ authToken: '', cachedUser: null });
+            stopPresenceWs();
+            stopMainTvWs();
+            if (mainWin && !mainWin.isDestroyed()) {
+                mainWin.webContents.send('app:auth-expired', { path: apiPath });
+            }
         }
         return { ok: resp.ok, status: resp.status, data: resp.data };
     } catch (e) {
@@ -848,7 +919,6 @@ ipcMain.handle('studio:upload-video', async (_ev, payload) => {
     const { filePath, title, description, visibility, category, rating } = payload || {};
     if (!filePath || !fs.existsSync(filePath)) return { ok: false, error: 'ファイルが見つかりません' };
     const cfg = loadConfig();
-    const boundary = '----StreamCastBoundary' + crypto.randomBytes(8).toString('hex');
     const filename = path.basename(filePath);
     const fileSize = fs.statSync(filePath).size;
 
@@ -860,6 +930,110 @@ ipcMain.handle('studio:upload-video', async (_ev, payload) => {
         rating: rating || 'G'
     };
 
+    // 25MB以上はチャンク分割アップロード (最大50GB・自動リトライ対応)
+    if (fileSize >= 25 * 1024 * 1024) {
+        try {
+            const chunkSize = fileSize >= 2 * 1024 * 1024 * 1024 ? 16 * 1024 * 1024 : 8 * 1024 * 1024;
+            const totalChunks = Math.ceil(fileSize / chunkSize);
+            const initResp = await fetchJson(
+                `${cfg.serverUrl}/video/api/upload/chunk/init`,
+                'POST',
+                authHeaders(cfg),
+                { filename, totalSize: fileSize, totalChunks }
+            );
+            if (!initResp.ok || !initResp.data || !initResp.data.uploadId) {
+                return { ok: false, error: (initResp.data && initResp.data.error) || `チャンク初期化失敗 (HTTP ${initResp.status})` };
+            }
+            const uploadId = initResp.data.uploadId;
+            const fh = await fs.promises.open(filePath, 'r');
+            let sentBytes = 0;
+            try {
+                for (let idx = 0; idx < totalChunks; idx++) {
+                    const offset = idx * chunkSize;
+                    const len = Math.min(chunkSize, fileSize - offset);
+                    const buf = Buffer.allocUnsafe(len);
+                    await fh.read(buf, 0, len, offset);
+
+                    let uploaded = false;
+                    let lastErr = '';
+                    for (let attempt = 1; attempt <= 4; attempt++) {
+                        try {
+                            const bnd = '----ScChunk' + crypto.randomBytes(6).toString('hex');
+                            const partHead = Buffer.from(
+                                `--${bnd}\r\nContent-Disposition: form-data; name="chunkIndex"\r\n\r\n${idx}\r\n` +
+                                `--${bnd}\r\nContent-Disposition: form-data; name="totalChunks"\r\n\r\n${totalChunks}\r\n` +
+                                `--${bnd}\r\nContent-Disposition: form-data; name="chunk"; filename="part_${idx}"\r\nContent-Type: application/octet-stream\r\n\r\n`,
+                                'utf8'
+                            );
+                            const partTail = Buffer.from(`\r\n--${bnd}--\r\n`, 'utf8');
+                            const totalPartLen = partHead.length + buf.length + partTail.length;
+                            const u = new URL(`${cfg.serverUrl}/video/api/upload/chunk/${encodeURIComponent(uploadId)}`);
+                            const mod = u.protocol === 'https:' ? https : http;
+                            const r = await new Promise((resP, rejP) => {
+                                const cReq = mod.request({
+                                    hostname: u.hostname,
+                                    port: u.port || (u.protocol === 'https:' ? 443 : 80),
+                                    path: u.pathname + u.search,
+                                    method: 'POST',
+                                    headers: {
+                                        ...authHeaders(cfg),
+                                        'Content-Type': `multipart/form-data; boundary=${bnd}`,
+                                        'Content-Length': totalPartLen
+                                    },
+                                    timeout: 120000
+                                }, (cRes) => {
+                                    const ch = [];
+                                    cRes.on('data', d => ch.push(d));
+                                    cRes.on('end', () => {
+                                        const raw = Buffer.concat(ch).toString('utf8');
+                                        let j = {};
+                                        try { j = JSON.parse(raw); } catch {}
+                                        resP({ ok: cRes.statusCode >= 200 && cRes.statusCode < 300, status: cRes.statusCode, data: j });
+                                    });
+                                });
+                                cReq.on('timeout', () => { try { cReq.destroy(new Error('timeout')); } catch {} });
+                                cReq.on('error', rejP);
+                                cReq.write(partHead);
+                                cReq.write(buf);
+                                cReq.end(partTail);
+                            });
+                            if (r.ok) { uploaded = true; break; }
+                            lastErr = (r.data && r.data.error) || `HTTP ${r.status}`;
+                        } catch (ce) {
+                            lastErr = ce && ce.message ? ce.message : '通信エラー';
+                        }
+                        if (attempt < 4) await new Promise(r => setTimeout(r, 1200 * attempt));
+                    }
+                    if (!uploaded) return { ok: false, error: `チャンク #${idx + 1}/${totalChunks} 送信失敗: ${lastErr}` };
+                    sentBytes += len;
+                    const pct = Math.min(99, Math.round((sentBytes * 100) / fileSize));
+                    if (mainWin && !mainWin.isDestroyed()) {
+                        mainWin.webContents.send('studio:upload-progress', { pct, sent: sentBytes, total: fileSize });
+                    }
+                }
+            } finally {
+                await fh.close();
+            }
+
+            const compResp = await fetchJson(
+                `${cfg.serverUrl}/video/api/upload/chunk/${encodeURIComponent(uploadId)}/complete`,
+                'POST',
+                authHeaders(cfg),
+                { totalChunks, ...fields }
+            );
+            if (!compResp.ok) {
+                return { ok: false, error: (compResp.data && compResp.data.error) || `結合失敗 (HTTP ${compResp.status})` };
+            }
+            if (mainWin && !mainWin.isDestroyed()) {
+                mainWin.webContents.send('studio:upload-progress', { pct: 100, sent: fileSize, total: fileSize });
+            }
+            return { ok: true, status: compResp.status, data: compResp.data };
+        } catch (err) {
+            return { ok: false, error: err && err.message ? err.message : 'アップロードエラー' };
+        }
+    }
+
+    const boundary = '----StreamCastBoundary' + crypto.randomBytes(8).toString('hex');
     const headChunks = [];
     for (const [k, v] of Object.entries(fields)) {
         headChunks.push(Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="${k}"\r\n\r\n${v}\r\n`, 'utf8'));
@@ -919,19 +1093,37 @@ ipcMain.handle('studio:upload-video', async (_ev, payload) => {
 // ─── PC オフライン保存・再生マネージャー ───
 ipcMain.handle('offline:list', () => loadOfflineIndex());
 
+function findOfflineAudioPath(videoId, item) {
+    const dir = path.join(offlineBaseDir(), String(videoId || ''));
+    const candidates = [];
+    if (item && item.audioFilename) candidates.push(path.join(dir, path.basename(String(item.audioFilename))));
+    candidates.push(
+        path.join(dir, 'audio.flac'),
+        path.join(dir, 'audio.mp4'),
+        path.join(dir, 'audio.webm'),
+        path.join(dir, 'audio.m4a')
+    );
+    for (const f of candidates) {
+        try {
+            if (fs.existsSync(f) && fs.statSync(f).size > 1024) return f;
+        } catch {}
+    }
+    return '';
+}
+
 ipcMain.handle('offline:get-paths', (_ev, videoId) => {
     const dir = path.join(offlineBaseDir(), String(videoId || ''));
     const videoFile = path.join(dir, 'video.mp4');
-    const audioFile = path.join(dir, 'audio.m4a');
     const thumbFile = path.join(dir, 'thumb.jpg');
     const item = loadOfflineIndex().find(x => x.videoId === videoId) || null;
+    const audioFile = findOfflineAudioPath(videoId, item);
     const subs = (item && Array.isArray(item.subtitleFiles) ? item.subtitleFiles : [])
         .map(fn => ({ filename: fn, url: pathToFileURL(path.join(dir, fn)).href }))
         .filter(s => fs.existsSync(path.join(dir, s.filename)));
     return {
         item,
         videoUrl: fs.existsSync(videoFile) ? pathToFileURL(videoFile).href : '',
-        audioUrl: fs.existsSync(audioFile) ? pathToFileURL(audioFile).href : '',
+        audioUrl: audioFile ? pathToFileURL(audioFile).href : '',
         thumbUrl: fs.existsSync(thumbFile) ? pathToFileURL(thumbFile).href : '',
         subtitles: subs
     };
@@ -951,51 +1143,89 @@ ipcMain.handle('offline:clear-all', () => {
 });
 
 ipcMain.handle('offline:download', async (_ev, payload) => {
-    const { videoId, title, uploaderName, thumbUrl, durationSec } = payload || {};
+    const { videoId, title, uploaderName, thumbUrl, durationSec, mode, quality: reqQuality, audioQuality: reqAudioQ } = payload || {};
     if (!videoId) return { ok: false, message: '動画IDが不正です' };
     const cfg = loadConfig();
-    const quality = cfg.offlineQuality || '720p';
+    const dlMode = mode === 'audio' ? 'audio' : 'video';
+    const quality = reqQuality || cfg.offlineQuality || '720p';
+    const audioQuality = reqAudioQ || cfg.audioQuality || 'opus_hi';
     const dir = path.join(offlineBaseDir(), videoId);
     fs.mkdirSync(dir, { recursive: true });
 
-    upsertOfflineItem({
-        videoId, title: title || videoId, uploaderName: uploaderName || '',
-        durationSec: Number(durationSec || 0), quality, status: 'downloading',
-        progress: 2, sizeBytes: 0, subtitleFiles: [], savedAt: Date.now()
-    });
+    const baseMeta = {
+        videoId,
+        title: title || videoId,
+        uploaderName: uploaderName || '',
+        durationSec: Number(durationSec || 0),
+        mediaType: dlMode,
+        quality: dlMode === 'audio' ? audioQuality : quality,
+        audioQuality,
+        audioFilename: 'audio.m4a',
+        audioCodec: '',
+        audioLabel: '',
+        audioBitrateKbps: 0,
+        audioSampleRate: 0,
+        audioChannels: 2,
+        subtitleFiles: [],
+        savedAt: Date.now()
+    };
+
+    upsertOfflineItem({ ...baseMeta, status: 'downloading', progress: 2, sizeBytes: 0 });
 
     (async () => {
         try {
-            const pkgResp = await fetchJson(
-                `${cfg.serverUrl}/video/api/app/videos/${encodeURIComponent(videoId)}/offline-package?q=${encodeURIComponent(quality)}`,
-                'GET',
-                authHeaders(cfg)
-            );
+            const pkgUrl = `${cfg.serverUrl}/video/api/app/videos/${encodeURIComponent(videoId)}/offline-package?q=${encodeURIComponent(quality)}&mode=${encodeURIComponent(dlMode)}&audioQuality=${encodeURIComponent(audioQuality)}`;
+            const pkgResp = await fetchJson(pkgUrl, 'GET', authHeaders(cfg));
             if (!pkgResp.ok || !pkgResp.data) {
                 const msg = (pkgResp.data && pkgResp.data.error) || `HTTP ${pkgResp.status}`;
                 throw new Error(pkgResp.status === 401 ? 'ログインが必要です' : msg);
             }
             const pkg = pkgResp.data;
             const dlHeaders = authHeaders(cfg, pkg.headers || {});
+            const audioFilename = path.basename(String(pkg.audioFilename || 'audio.m4a'));
+            const enrichedMeta = {
+                ...baseMeta,
+                quality: dlMode === 'audio' ? (pkg.audioLabel || audioQuality) : quality,
+                audioQuality: pkg.audioQuality || audioQuality,
+                audioFilename,
+                audioCodec: pkg.audioCodec || '',
+                audioLabel: pkg.audioLabel || '',
+                audioBitrateKbps: Number(pkg.audioBitrateKbps || 0),
+                audioSampleRate: Number(pkg.audioSampleRate || 0),
+                audioChannels: Number(pkg.audioChannels || 2)
+            };
             let totalSize = 0;
 
             if (thumbUrl) {
                 try { await downloadFileToDisk(thumbUrl, authHeaders(cfg), path.join(dir, 'thumb.jpg')); } catch {}
             }
+
+            if (dlMode === 'audio') {
+                if (!pkg.audioDownloadUrl) throw new Error('音声ダウンロードURLが空です');
+                let lastEmit = 0;
+                totalSize += await downloadFileToDisk(pkg.audioDownloadUrl, dlHeaders, path.join(dir, audioFilename), (readB, totalB) => {
+                    const now = Date.now();
+                    if (now - lastEmit < 350) return;
+                    lastEmit = now;
+                    const pct = totalB > 0 ? Math.min(99, Math.max(5, Math.floor((readB * 98) / totalB))) : Math.min(95, 10 + Math.floor(readB / (256 * 1024)));
+                    upsertOfflineItem({ ...enrichedMeta, status: 'downloading', progress: pct, sizeBytes: readB });
+                });
+                upsertOfflineItem({ ...enrichedMeta, status: 'done', progress: 100, sizeBytes: totalSize });
+                return;
+            }
+
             const savedSubs = [];
             for (const s of (pkg.subtitles || [])) {
                 if (s && s.url && s.filename) {
                     try { await downloadFileToDisk(s.url, dlHeaders, path.join(dir, s.filename)); savedSubs.push(s.filename); } catch {}
                 }
             }
+            enrichedMeta.subtitleFiles = savedSubs;
+
             if (pkg.audioDownloadUrl) {
-                try { totalSize += await downloadFileToDisk(pkg.audioDownloadUrl, dlHeaders, path.join(dir, 'audio.m4a')); } catch {}
+                try { totalSize += await downloadFileToDisk(pkg.audioDownloadUrl, dlHeaders, path.join(dir, audioFilename)); } catch {}
             }
-            upsertOfflineItem({
-                videoId, title: title || videoId, uploaderName: uploaderName || '',
-                durationSec: Number(durationSec || 0), quality, status: 'downloading',
-                progress: 15, sizeBytes: totalSize, subtitleFiles: savedSubs, savedAt: Date.now()
-            });
+            upsertOfflineItem({ ...enrichedMeta, status: 'downloading', progress: 15, sizeBytes: totalSize });
 
             if (!pkg.videoDownloadUrl) throw new Error('動画ダウンロードURLが空です');
             let lastEmit = 0;
@@ -1004,28 +1234,19 @@ ipcMain.handle('offline:download', async (_ev, payload) => {
                 if (now - lastEmit < 500) return;
                 lastEmit = now;
                 const pct = totalB > 0 ? Math.min(99, 15 + Math.floor((readB * 84) / totalB)) : Math.min(95, 15 + Math.floor(readB / (1024 * 1024)));
-                upsertOfflineItem({
-                    videoId, title: title || videoId, uploaderName: uploaderName || '',
-                    durationSec: Number(durationSec || 0), quality, status: 'downloading',
-                    progress: pct, sizeBytes: totalSize + readB, subtitleFiles: savedSubs, savedAt: Date.now()
-                });
+                upsertOfflineItem({ ...enrichedMeta, status: 'downloading', progress: pct, sizeBytes: totalSize + readB });
             });
 
-            upsertOfflineItem({
-                videoId, title: title || videoId, uploaderName: uploaderName || '',
-                durationSec: Number(durationSec || 0), quality, status: 'done',
-                progress: 100, sizeBytes: totalSize, subtitleFiles: savedSubs, savedAt: Date.now()
-            });
+            upsertOfflineItem({ ...enrichedMeta, status: 'done', progress: 100, sizeBytes: totalSize });
         } catch (err) {
-            upsertOfflineItem({
-                videoId, title: title || videoId, uploaderName: uploaderName || '',
-                durationSec: Number(durationSec || 0), quality, status: 'error',
-                error: err.message || 'エラー', progress: 0, sizeBytes: 0, subtitleFiles: [], savedAt: Date.now()
-            });
+            upsertOfflineItem({ ...baseMeta, status: 'error', error: err.message || 'エラー', progress: 0, sizeBytes: 0 });
         }
     })();
 
-    return { ok: true, message: `オフライン保存を開始しました (${quality})` };
+    return {
+        ok: true,
+        message: dlMode === 'audio' ? `音楽のみダウンロードを開始しました` : `オフライン保存を開始しました (${quality})`
+    };
 });
 
 ipcMain.on('app:copy-text', (_ev, txt) => clipboard.writeText(String(txt || '')));
@@ -1049,62 +1270,92 @@ ipcMain.on('win:toggle-max', () => {
 ipcMain.on('win:close', () => { if (mainWin) mainWin.close(); });
 
 ipcMain.on('shell:audio-toggle', () => { if (bgAudioWin && !bgAudioWin.isDestroyed()) bgAudioWin.webContents.send('bg-audio-toggle'); });
+ipcMain.on('shell:audio-set-playing', (_ev, playing) => { if (bgAudioWin && !bgAudioWin.isDestroyed()) bgAudioWin.webContents.send('bg-audio-set-playing', Boolean(playing)); });
 ipcMain.on('shell:audio-stop', () => { if (bgAudioWin && !bgAudioWin.isDestroyed()) bgAudioWin.webContents.send('bg-audio-stop'); });
 ipcMain.on('shell:audio-seek', (_ev, sec) => { if (bgAudioWin && !bgAudioWin.isDestroyed()) bgAudioWin.webContents.send('bg-audio-seek', Number(sec)); });
+ipcMain.on('shell:audio-rate', (_ev, rate) => { if (bgAudioWin && !bgAudioWin.isDestroyed()) bgAudioWin.webContents.send('bg-audio-rate', Number(rate)); });
 ipcMain.on('shell:audio-volume', (_ev, vol) => { if (bgAudioWin && !bgAudioWin.isDestroyed()) bgAudioWin.webContents.send('bg-audio-volume', Number(vol)); });
+ipcMain.on('shell:audio-dsp-update', (_ev, dspCfg) => { if (bgAudioWin && !bgAudioWin.isDestroyed()) bgAudioWin.webContents.send('bg-audio-dsp-update', dspCfg); });
 
-// ─── Background Audio (audio.m4a ONLY — オフライン優先 + ローカルプロキシ経由) ───
+// ─── Background & Music Player Audio (オフライン優先 + マルチコーデック・ハイレゾ対応) ───
 ipcMain.handle('desktop:start-bg-audio', async (_ev, payloadIn) => {
     try {
         const p = typeof payloadIn === 'string' ? JSON.parse(payloadIn) : payloadIn;
         if (!p || !p.videoId) return { ok: false };
         const cfg = loadConfig();
 
-        const localAudio = path.join(offlineBaseDir(), p.videoId, 'audio.m4a');
+        const offItem = loadOfflineIndex().find(x => x.videoId === p.videoId && x.status === 'done') || null;
+        const localAudio = !p.forceOnline ? findOfflineAudioPath(p.videoId, offItem) : '';
         const localThumb = path.join(offlineBaseDir(), p.videoId, 'thumb.jpg');
-        if (fs.existsSync(localAudio) && fs.statSync(localAudio).size > 1024) {
-            createBgAudioWindow();
+        if (localAudio) {
+            await ensureBgAudioWindowReady();
+            const fmtLabel = (offItem && offItem.audioLabel) ? `${offItem.audioLabel} · オフライン` : 'オフライン音声';
             currentBgAudio = {
                 ...currentBgAudio, active: true, playing: true, videoId: p.videoId,
-                title: p.title || '音声再生', artist: `${p.artist || 'StreamCast'} (オフライン)`,
-                thumbnailUrl: fs.existsSync(localThumb) ? pathToFileURL(localThumb).href : (p.thumbnailUrl || '')
+                title: p.title || (offItem && offItem.title) || '音声再生',
+                artist: p.artist || (offItem && offItem.uploaderName) || 'StreamCast',
+                thumbnailUrl: fs.existsSync(localThumb) ? pathToFileURL(localThumb).href : (p.thumbnailUrl || ''),
+                formatLabel: fmtLabel,
+                currentTime: Number(p.positionSec || 0),
+                offline: true
             };
             bgAudioWin.webContents.send('bg-audio-play', {
                 videoId: p.videoId, audioUrl: pathToFileURL(localAudio).href,
                 title: currentBgAudio.title, artist: currentBgAudio.artist,
-                thumbnailUrl: currentBgAudio.thumbnailUrl, positionSec: Number(p.positionSec || 0)
+                thumbnailUrl: currentBgAudio.thumbnailUrl, formatLabel: fmtLabel,
+                offline: true, positionSec: Number(p.positionSec || 0),
+                autoPlay: p.autoPlay !== false,
+                dspConfig: p.dspConfig || null
             });
             if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('shell:audio-state', currentBgAudio);
             rebuildTrayMenu();
-            return { ok: true, offline: true };
+            return { ok: true, offline: true, formatLabel: fmtLabel };
         }
 
+        const audioProfile = p.audioProfile || (p.dspConfig && p.dspConfig.audioQuality) || 'auto';
         const resp = await fetchJson(
             `${cfg.serverUrl}/video/api/app/videos/${encodeURIComponent(p.videoId)}/playback-bundle`,
             'POST',
             authHeaders(cfg),
-            { deviceId: getOrCreateWinDeviceId(cfg) }
+            { deviceId: getOrCreateWinDeviceId(cfg), audioProfile, supportsAtmos: Boolean(p.supportsAtmos) }
         );
         const pb = resp && resp.data && resp.data.playback;
         if (!pb || !pb.audioOnlyUrl) return { ok: false };
 
         await startLocalStreamProxy();
         activeAudioHeaders = { 'X-SC-Client': 'native_app', ...(pb.headers || {}) };
-        const proxiedAudioUrl = toProxiedUrl(pb.audioOnlyUrl, true);
-        createBgAudioWindow();
+        let fallbackAudioUrl = pb.audioOnlyUrl;
+        let targetAudioUrl = pb.audioOnlyHlsUrl || pb.audioOnlyUrl;
+        let fmtLabel = pb.audioOnlyLabel || 'AAC 192k';
+        if (p.tierHlsUrl || p.tierUrl) {
+            targetAudioUrl = p.tierHlsUrl || p.tierUrl;
+            fallbackAudioUrl = p.tierUrl || pb.audioOnlyUrl;
+            if (p.formatLabel) fmtLabel = p.formatLabel;
+        }
+        const proxiedAudioUrl = toProxiedUrl(targetAudioUrl, true);
+        const proxiedFallbackUrl = (fallbackAudioUrl && fallbackAudioUrl !== targetAudioUrl)
+            ? toProxiedUrl(fallbackAudioUrl, true)
+            : '';
+        await ensureBgAudioWindowReady();
         currentBgAudio = {
             ...currentBgAudio, active: true, playing: true, videoId: p.videoId,
             title: p.title || '音声再生', artist: p.artist || 'StreamCast',
-            thumbnailUrl: p.thumbnailUrl || ''
+            thumbnailUrl: p.thumbnailUrl || '',
+            formatLabel: fmtLabel,
+            currentTime: Number(p.positionSec || 0),
+            offline: false
         };
         bgAudioWin.webContents.send('bg-audio-play', {
-            videoId: p.videoId, audioUrl: proxiedAudioUrl,
+            videoId: p.videoId, audioUrl: proxiedAudioUrl, fallbackAudioUrl: proxiedFallbackUrl,
             title: currentBgAudio.title, artist: currentBgAudio.artist,
-            thumbnailUrl: currentBgAudio.thumbnailUrl, positionSec: Number(p.positionSec || 0)
+            thumbnailUrl: currentBgAudio.thumbnailUrl, formatLabel: fmtLabel,
+            offline: false, positionSec: Number(p.positionSec || 0),
+            autoPlay: p.autoPlay !== false,
+            dspConfig: p.dspConfig || null
         });
         if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('shell:audio-state', currentBgAudio);
         rebuildTrayMenu();
-        return { ok: true };
+        return { ok: true, formatLabel: fmtLabel, audioMeta: pb.audioMeta || null, audioStreams: pb.audioStreams || [] };
     } catch (e) {
         return { ok: false, error: e.message };
     }
@@ -1586,7 +1837,303 @@ app.on('window-all-closed', () => {
     app.quit();
 });
 
+// ─── アプリ直接ライブ配信 (WSS -> Server FFmpeg -> RTMP) ───────
+let liveIngestWs = null;
+
+function stopLiveIngestWs(sendStop = true) {
+    const ws = liveIngestWs;
+    liveIngestWs = null;
+    if (!ws) return;
+    try {
+        if (sendStop && ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'stop' }));
+        }
+    } catch {}
+    try { ws.close(); } catch {}
+}
+
+ipcMain.handle('live:get-desktop-sources', async () => {
+    try {
+        const list = await desktopCapturer.getSources({
+            types: ['screen', 'window'],
+            thumbnailSize: { width: 240, height: 135 },
+            fetchWindowIcons: false
+        });
+        return {
+            ok: true,
+            sources: list.map((s) => ({
+                id: s.id,
+                name: s.name,
+                kind: String(s.id || '').startsWith('screen:') ? 'screen' : 'window',
+                thumbnailDataUrl: s.thumbnail ? s.thumbnail.toDataURL() : ''
+            }))
+        };
+    } catch (e) {
+        return { ok: false, error: e && e.message ? e.message : '画面ソースを取得できませんでした', sources: [] };
+    }
+});
+
+ipcMain.handle('live:ingest-start', async (_ev, payload = {}) => {
+    stopLiveIngestWs(false);
+    const cfg = loadConfig();
+    if (!cfg.authToken) return { ok: false, error: 'ライブ配信を行うにはログインしてください' };
+    try {
+        const base = String(cfg.serverUrl || '').replace(/\/+$/, '');
+        const u = new URL(base);
+        const wsProto = u.protocol === 'https:' ? 'wss:' : 'ws:';
+        const fmt = payload.format === 'flv' ? 'flv' : 'webm';
+        const hasAudio = payload.hasAudio === false ? '0' : '1';
+        const bitrate = Math.max(500, Math.min(6000, parseInt(payload.bitrate, 10) || 2500));
+        const wsUrl = `${wsProto}//${u.host}/video/ws/live-ingest?format=${fmt}&hasAudio=${hasAudio}&bitrate=${bitrate}`;
+
+        return await new Promise((resolve) => {
+            let settled = false;
+            const ws = new WebSocket(wsUrl, {
+                headers: {
+                    'Authorization': `Bearer ${cfg.authToken}`,
+                    'User-Agent': APP_UA
+                }
+            });
+            liveIngestWs = ws;
+            const emit = (evObj) => {
+                if (mainWin && !mainWin.isDestroyed()) {
+                    mainWin.webContents.send('live:ingest-event', evObj);
+                }
+            };
+            const done = (res) => {
+                if (settled) return;
+                settled = true;
+                resolve(res);
+            };
+            const t = setTimeout(() => done({ ok: false, error: '配信サーバー接続タイムアウト' }), 12000);
+            ws.on('open', () => {
+                clearTimeout(t);
+                try {
+                    ws.send(JSON.stringify({
+                        type: 'start',
+                        format: fmt,
+                        hasAudio: payload.hasAudio !== false,
+                        bitrate,
+                        title: String(payload.title || ''),
+                        description: String(payload.description || ''),
+                        visibility: String(payload.visibility || 'public'),
+                        saveArchive: Boolean(payload.saveArchive)
+                    }));
+                } catch {}
+                done({ ok: true });
+            });
+            ws.on('message', (data) => {
+                try {
+                    const obj = JSON.parse(data.toString('utf8'));
+                    emit(obj);
+                } catch {}
+            });
+            ws.on('error', (err) => {
+                clearTimeout(t);
+                const msg = (err && err.message) || '配信WebSocketエラー';
+                emit({ type: 'error', error: msg });
+                done({ ok: false, error: msg });
+            });
+            ws.on('close', () => {
+                clearTimeout(t);
+                if (liveIngestWs === ws) liveIngestWs = null;
+                emit({ type: 'closed' });
+                done({ ok: false, error: '配信サーバーから切断されました' });
+            });
+        });
+    } catch (e) {
+        return { ok: false, error: (e && e.message) || '配信接続に失敗しました' };
+    }
+});
+
+ipcMain.on('live:ingest-chunk', (_ev, ab) => {
+    if (!liveIngestWs || liveIngestWs.readyState !== WebSocket.OPEN) return;
+    if (liveIngestWs.bufferedAmount > 4 * 1024 * 1024) return;
+    try {
+        const buf = Buffer.isBuffer(ab) ? ab : Buffer.from(ab);
+        if (buf.length > 0) liveIngestWs.send(buf, { binary: true });
+    } catch {}
+});
+
+ipcMain.on('live:ingest-stop', () => {
+    stopLiveIngestWs(true);
+});
+
+// ─── リアルタイムプレゼンス & フレンド/端末間 Watch Party 招待 WebSocket ───
+let presenceWs = null;
+let presenceReconnectTimer = null;
+let presenceHbTimer = null;
+let presenceWantActive = false;
+let presenceLastActivity = { type: 'idle', videoId: '', videoTitle: '' };
+
+function stopPresenceWs() {
+    presenceWantActive = false;
+    clearTimeout(presenceReconnectTimer); presenceReconnectTimer = null;
+    clearInterval(presenceHbTimer); presenceHbTimer = null;
+    if (presenceWs) {
+        const old = presenceWs;
+        presenceWs = null;
+        try { old.close(); } catch {}
+    }
+}
+
+function sendPresencePayload(type) {
+    if (!presenceWs || presenceWs.readyState !== WebSocket.OPEN) return;
+    const cfg = loadConfig();
+    const devId = getOrCreateWinDeviceId(cfg);
+    const devName = `${os.hostname() || 'Windows PC'} (Windows)`;
+    try {
+        presenceWs.send(JSON.stringify({
+            type,
+            deviceId: devId,
+            deviceName: devName,
+            platform: 'windows',
+            activity: presenceLastActivity
+        }));
+    } catch {}
+}
+
+function startPresenceWs() {
+    const cfg = loadConfig();
+    if (!cleanToken(cfg.authToken)) { stopPresenceWs(); return; }
+    presenceWantActive = true;
+    if (presenceWs && (presenceWs.readyState === WebSocket.OPEN || presenceWs.readyState === WebSocket.CONNECTING)) {
+        sendPresencePayload('presence_update');
+        return;
+    }
+    clearTimeout(presenceReconnectTimer);
+    try {
+        const base = String(cfg.serverUrl || '').replace(/\/+$/, '');
+        const u = new URL(base);
+        const wsProto = u.protocol === 'https:' ? 'wss:' : 'ws:';
+        const wsUrl = `${wsProto}//${u.host}/video/ws`;
+        const ws = new WebSocket(wsUrl, { headers: authHeaders(cfg) });
+        presenceWs = ws;
+
+        ws.on('open', () => {
+            sendPresencePayload('presence_hello');
+            clearInterval(presenceHbTimer);
+            presenceHbTimer = setInterval(() => sendPresencePayload('presence_update'), 25000);
+        });
+        ws.on('message', (raw) => {
+            try {
+                const msg = JSON.parse(raw.toString('utf8'));
+                if (mainWin && !mainWin.isDestroyed()) {
+                    mainWin.webContents.send('presence:event', msg);
+                }
+            } catch {}
+        });
+        ws.on('close', () => {
+            if (presenceWs === ws) presenceWs = null;
+            clearInterval(presenceHbTimer); presenceHbTimer = null;
+            if (presenceWantActive) {
+                presenceReconnectTimer = setTimeout(() => startPresenceWs(), 6000);
+            }
+        });
+        ws.on('error', () => {
+            try { ws.close(); } catch {}
+        });
+    } catch {
+        if (presenceWantActive) {
+            presenceReconnectTimer = setTimeout(() => startPresenceWs(), 8000);
+        }
+    }
+}
+
+ipcMain.handle('presence:start', () => {
+    startPresenceWs();
+    return { ok: true, deviceId: getOrCreateWinDeviceId(loadConfig()) };
+});
+ipcMain.on('presence:update-activity', (_ev, act) => {
+    if (act && typeof act === 'object') presenceLastActivity = act;
+    sendPresencePayload('presence_update');
+});
+ipcMain.on('presence:stop', () => stopPresenceWs());
+ipcMain.handle('presence:get-device-id', () => getOrCreateWinDeviceId(loadConfig()));
+ipcMain.on('app:notify-alert', (_ev, payload = {}) => {
+    try {
+        const title = String(payload.title || 'StreamCast').slice(0, 80);
+        const body = String(payload.body || '').slice(0, 200);
+        const unfocused = !mainWin || mainWin.isDestroyed() || !mainWin.isVisible() || mainWin.isMinimized() || !mainWin.isFocused();
+        if (mainWin && !mainWin.isDestroyed() && unfocused) {
+            try { mainWin.flashFrame(true); } catch {}
+        }
+        if (unfocused && Notification && Notification.isSupported()) {
+            const n = new Notification({ title, body, silent: true });
+            n.on('click', () => {
+                if (mainWin && !mainWin.isDestroyed()) {
+                    if (mainWin.isMinimized()) mainWin.restore();
+                    mainWin.show();
+                    mainWin.focus();
+                }
+            });
+            n.show();
+        }
+    } catch {}
+});
+
+// ─── Windows アプリ詳細エラー自動収集バッチ送信 (/api/client-errors/report) ───
+const winErrorQueue = [];
+const winRecentErrFp = new Map();
+let winErrorFlushTimer = null;
+
+function flushWinClientErrors() {
+    clearTimeout(winErrorFlushTimer);
+    winErrorFlushTimer = null;
+    if (!winErrorQueue.length) return;
+    const batch = winErrorQueue.splice(0, 20);
+    try {
+        const cfg = loadConfig();
+        const base = String(cfg.serverUrl || '').replace(/\/+$/, '');
+        if (!base) return;
+        fetchJson(`${base}/video/api/client-errors/report`, 'POST', authHeaders(cfg), { events: batch }).catch(() => {});
+    } catch {}
+}
+
+function queueWinClientError(ev) {
+    try {
+        if (!ev) return;
+        const url = String(ev.url || '');
+        if (url.includes('/api/client-errors/report')) return;
+        const now = Date.now();
+        const fp = `${ev.category || ''}|${ev.httpStatus || 0}|${url.split('?')[0]}|${String(ev.message || '').slice(0, 80)}`;
+        const prev = winRecentErrFp.get(fp);
+        if (prev && (now - prev) < 4000) return;
+        winRecentErrFp.set(fp, now);
+        if (winRecentErrFp.size > 100) winRecentErrFp.clear();
+        winErrorQueue.push({
+            platform: 'windows',
+            category: ev.category || 'app_error',
+            level: ev.level || 'error',
+            message: String(ev.message || '').slice(0, 1000),
+            url: url.slice(0, 900),
+            pageUrl: String(ev.pageUrl || 'windows-app').slice(0, 240),
+            httpMethod: ev.httpMethod || '',
+            httpStatus: Number(ev.httpStatus) || 0,
+            stack: String(ev.stack || '').slice(0, 3500),
+            appVersion: app.getVersion(),
+            deviceInfo: `Windows ${os.release()} (${os.arch()}) / Electron ${process.versions.electron}`,
+            sessionId: APP_SESSION_ID,
+            context: ev.context || {}
+        });
+        if (winErrorQueue.length >= 10) flushWinClientErrors();
+        else if (!winErrorFlushTimer) winErrorFlushTimer = setTimeout(flushWinClientErrors, 4000);
+    } catch {}
+}
+
+ipcMain.on('app:report-error', (_ev, payload) => queueWinClientError(payload));
+process.on('uncaughtException', (err) => {
+    queueWinClientError({ category: 'crash', level: 'fatal', message: err && err.message ? err.message : String(err), stack: err && err.stack ? err.stack : '' });
+    flushWinClientErrors();
+});
+process.on('unhandledRejection', (reason) => {
+    queueWinClientError({ category: 'unhandled_rejection', level: 'error', message: reason && reason.message ? reason.message : String(reason), stack: reason && reason.stack ? reason.stack : '' });
+});
+
 app.on('will-quit', () => {
+    flushWinClientErrors();
+    stopPresenceWs();
+    stopLiveIngestWs(true);
     stopMainTvWs();
     stopWatchPartyWs();
     globalShortcut.unregisterAll();

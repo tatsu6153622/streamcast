@@ -18,12 +18,15 @@ contextBridge.exposeInMainWorld('ScApp', {
     pickVideoFile: () => ipcRenderer.invoke('studio:pick-video'),
     uploadVideoFile: (payload) => ipcRenderer.invoke('studio:upload-video', payload),
     onUploadProgress: (cb) => ipcRenderer.on('studio:upload-progress', (_e, p) => cb(p)),
-    // audio.m4a バックグラウンド音声
+    // audio.m4a / ハイレゾ音楽バックグラウンド音声 + DSP同期
     startBgAudio: (payload) => ipcRenderer.invoke('desktop:start-bg-audio', payload),
     audioToggle: () => ipcRenderer.send('shell:audio-toggle'),
+    audioSetPlaying: (playing) => ipcRenderer.send('shell:audio-set-playing', Boolean(playing)),
     audioStop: () => ipcRenderer.send('shell:audio-stop'),
     audioSeek: (sec) => ipcRenderer.send('shell:audio-seek', sec),
+    audioRate: (rate) => ipcRenderer.send('shell:audio-rate', rate),
     audioVolume: (vol) => ipcRenderer.send('shell:audio-volume', vol),
+    audioDspUpdate: (cfg) => ipcRenderer.send('shell:audio-dsp-update', cfg),
     // PC オフライン保存・再生
     offlineList: () => ipcRenderer.invoke('offline:list'),
     offlineDownload: (payload) => ipcRenderer.invoke('offline:download', payload),
@@ -50,6 +53,20 @@ contextBridge.exposeInMainWorld('ScApp', {
     wpDisconnect: () => ipcRenderer.send('wp:disconnect'),
     wpMakeQr: (text) => ipcRenderer.invoke('wp:make-qr', text),
     onWpEvent: (cb) => ipcRenderer.on('wp:event', (_e, ev) => cb(ev)),
+    // フレンド・オンライン端末プレゼンス・Watch Party 即時開始/招待
+    presenceStart: () => ipcRenderer.invoke('presence:start'),
+    presenceUpdateActivity: (act) => ipcRenderer.send('presence:update-activity', act),
+    presenceStop: () => ipcRenderer.send('presence:stop'),
+    getDeviceId: () => ipcRenderer.invoke('presence:get-device-id'),
+    onPresenceEvent: (cb) => ipcRenderer.on('presence:event', (_e, ev) => cb(ev)),
+    notifyAlert: (payload) => ipcRenderer.send('app:notify-alert', payload),
+    reportError: (ev) => ipcRenderer.send('app:report-error', ev),
+    // アプリ直接ライブ配信 (カメラ / 画面録画 -> WSS -> Server FFmpeg -> RTMP)
+    getDesktopSources: () => ipcRenderer.invoke('live:get-desktop-sources'),
+    liveIngestStart: (payload) => ipcRenderer.invoke('live:ingest-start', payload),
+    liveIngestChunk: (buf) => ipcRenderer.send('live:ingest-chunk', buf),
+    liveIngestStop: () => ipcRenderer.send('live:ingest-stop'),
+    onLiveIngestEvent: (cb) => ipcRenderer.on('live:ingest-event', (_e, ev) => cb(ev)),
     // Windows Hello 生体認証 & システムブラウザ Google ログイン
     authBioStatus: () => ipcRenderer.invoke('auth:bio-status'),
     authBioRegister: (payload) => ipcRenderer.invoke('auth:bio-register', payload),
@@ -61,6 +78,7 @@ contextBridge.exposeInMainWorld('ScApp', {
     winClose: () => ipcRenderer.send('win:close'),
     onAudioState: (cb) => ipcRenderer.on('shell:audio-state', (_e, st) => cb(st)),
     onConfigUpdated: (cb) => ipcRenderer.on('app:config-updated', (_e, cfg) => cb(cfg)),
+    onAuthExpired: (cb) => ipcRenderer.on('app:auth-expired', (_e, info) => cb(info)),
     onMiniChanged: (cb) => ipcRenderer.on('app:mini-changed', (_e, mini) => cb(mini)),
     onToggleTvMode: (cb) => ipcRenderer.on('app:toggle-tv-mode', () => cb()),
     onOpenSettingsView: (cb) => ipcRenderer.on('app:open-settings-view', () => cb()),

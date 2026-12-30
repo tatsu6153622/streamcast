@@ -3,13 +3,20 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
     <!-- スマホ / タブレット / Android TV の単一APK共通対応 -->
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
@@ -91,6 +98,13 @@
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:exported="false" />
         <activity
+            android:name=".ui.BroadcastActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:exported="false" />
+        <activity
+            android:name=".ui.FriendsActivity"
+            android:exported="false" />
+        <activity
             android:name=".ui.PlaylistActivity"
             android:exported="false" />
         <activity
@@ -98,7 +112,15 @@
             android:exported="false" />
         <activity
             android:name=".ui.StudioActivity"
-            android:exported="false" />
+            android:exported="true"
+            android:launchMode="singleTop">
+            <!-- YouTube / Abema / X / ブラウザ等の「共有」から直接 StreamCast へ自動ダウンロード -->
+            <intent-filter android:label="StreamCast にダウンロード">
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity>
         <activity
             android:name=".ui.RemoteActivity"
             android:exported="false" />
@@ -111,6 +133,9 @@
         <activity
             android:name=".offline.OfflinePlayerActivity"
             android:configChanges="orientation|screenSize|keyboardHidden"
+            android:exported="false" />
+        <activity
+            android:name=".audio.MusicPlayerActivity"
             android:exported="false" />
         <activity
             android:name=".ui.SettingsActivity"
@@ -138,16 +163,23 @@
             android:screenOrientation="landscape"
             android:theme="@style/Theme.StreamCast.Tv" />
 
+        <!-- アプリ直接ライブ配信サービス (カメラ / 画面録画 Foreground Service) -->
+        <service
+            android:name=".live.LiveBroadcastService"
+            android:exported="false"
+            android:foregroundServiceType="camera|microphone|mediaProjection" />
+
         <!-- オフライン動画バックグラウンド保存サービス (アプリを閉じても継続) -->
         <service
             android:name=".offline.OfflineDownloadService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
-        <!-- 音声ファイル (audio.m4a) 専用バックグラウンド再生サービス -->
+        <!-- 音声専用バックグラウンド再生サービス (アプリを閉じても継続) -->
         <service
             android:name=".audio.BackgroundAudioService"
             android:exported="true"
+            android:stopWithTask="false"
             android:foregroundServiceType="mediaPlayback">
             <intent-filter>
                 <action android:name="androidx.media3.session.MediaSessionService" />

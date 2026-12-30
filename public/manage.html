@@ -144,6 +144,10 @@
                     <i class="fas fa-plug text-sm w-5 text-center text-sky-400"></i>
                     <span>プラグイン連携</span>
                 </button>
+                <button onclick="switchView('errors'); toggleSidebar(false);" id="nav-errors" class="hidden w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-gray-400 hover:text-white hover:bg-white/5 transition-colors">
+                    <i class="fas fa-bug text-sm w-5 text-center text-red-400"></i>
+                    <span>エラー収集ログ</span>
+                </button>
                 <a href="/video/tasks.html" id="nav-tasks" class="hidden w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-gray-400 hover:text-white hover:bg-white/5 transition-colors">
                     <i class="fas fa-layer-group text-sm w-5 text-center text-sky-400"></i>
                     <span>処理モニター</span>
@@ -205,6 +209,7 @@
             <button onclick="switchView('storage')" id="mob-nav-storage" class="hidden px-3 py-1.5 rounded-full bg-white/5 text-gray-300 shrink-0">容量</button>
             <button onclick="switchView('users')" id="mob-nav-users" class="hidden px-3 py-1.5 rounded-full bg-white/5 text-gray-300 shrink-0">ユーザー</button>
             <button onclick="switchView('plugins')" id="mob-nav-plugins" class="hidden px-3 py-1.5 rounded-full bg-white/5 text-gray-300 shrink-0">プラグイン</button>
+            <button onclick="switchView('errors')" id="mob-nav-errors" class="hidden px-3 py-1.5 rounded-full bg-red-500/15 text-red-300 shrink-0">エラーログ</button>
             <a href="/video/tasks.html" id="mob-nav-tasks" class="hidden px-3 py-1.5 rounded-full bg-sky-500/15 text-sky-300 shrink-0">モニター</a>
         </div>
 
@@ -290,7 +295,7 @@
 
                     <div onclick="switchView('live')" class="cursor-pointer bg-[#141e33] hover:border-red-400/40 border border-[#1f2d47] rounded-2xl p-5 shadow-xl transition-colors">
                         <div class="flex items-center justify-between text-gray-400 text-xs font-bold mb-2">
-                            <span>OBS ライブ配信 (RTMP)</span>
+                            <span>ライブ配信</span>
                             <i class="fas fa-broadcast-tower text-red-500"></i>
                         </div>
                         <div class="text-2xl font-black text-white flex items-center gap-2">
@@ -443,6 +448,7 @@
                         <select id="video-filter-status" onchange="onVideoFilterChanged()" class="bg-black/40 border border-[#1f2d47] rounded-xl px-3 py-1.5 text-xs text-white focus:outline-none focus:border-[#00a8e1]">
                             <option value="all">すべての公開状態</option>
                             <option value="public">公開 (Public)</option>
+                            <option value="friends">フレンド限定</option>
                             <option value="specific">特定ユーザー限定</option>
                             <option value="shared">リンク共有のみ</option>
                             <option value="private">非公開 (Private)</option>
@@ -565,6 +571,42 @@
             <!-- 3. OBS ライブ配信 コントロールセンター -->
             <!-- ========================================== -->
             <section id="view-live" class="hidden space-y-6">
+                <!-- ブラウザ直接ライブ配信 (Tailscale 不要・HTTPS 443 経由) -->
+                <div class="bg-[#141e33] border border-[#00a8e1]/30 rounded-2xl p-6 shadow-xl space-y-4">
+                    <div class="flex flex-wrap items-center justify-between gap-2 border-b border-[#1f2d47] pb-3">
+                        <div class="flex items-center gap-2.5">
+                            <i class="fas fa-video text-[#00a8e1]"></i>
+                            <h3 class="font-bold text-sm text-white">ブラウザからライブ配信</h3>
+                        </div>
+                        <div class="flex items-center gap-2">
+                            <span id="web-live-pill" class="px-2.5 py-1 rounded-full bg-white/10 text-gray-300 text-[11px] font-bold">待機中</span>
+                            <span id="web-live-clock" class="font-mono text-xs text-gray-400">00:00:00</span>
+                        </div>
+                    </div>
+                    <div class="grid grid-cols-1 lg:grid-cols-[1.2fr_1fr] gap-4 items-start">
+                        <div class="space-y-2.5">
+                            <div class="relative aspect-video bg-black rounded-xl overflow-hidden border border-white/10">
+                                <video id="web-live-preview" autoplay muted playsinline class="w-full h-full object-contain bg-black"></video>
+                            </div>
+                            <div class="flex flex-wrap items-center gap-2">
+                                <button type="button" id="btn-web-live-cam" onclick="selectWebLiveSource('camera')" class="px-3 py-1.5 rounded-lg bg-[#00a8e1] text-[#050a14] font-bold text-xs">カメラ</button>
+                                <button type="button" id="btn-web-live-scr" onclick="selectWebLiveSource('screen')" class="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-white font-semibold text-xs">画面共有</button>
+                                <select id="web-live-quality" class="bg-black/45 border border-white/15 rounded-lg px-2.5 py-1.5 text-xs text-white">
+                                    <option value="720" selected>720p / 30fps</option>
+                                    <option value="1080">1080p / 30fps</option>
+                                    <option value="480">480p / 30fps</option>
+                                </select>
+                            </div>
+                        </div>
+                        <div class="space-y-3 bg-black/25 border border-white/10 rounded-xl p-4">
+                            <button type="button" id="btn-web-live-toggle" onclick="toggleWebDirectBroadcast()" class="w-full py-2.5 rounded-xl bg-red-600 hover:bg-red-500 text-white font-extrabold text-sm shadow-lg transition-colors">
+                                ライブ配信を開始
+                            </button>
+                            <div id="web-live-status" class="text-[11.5px] text-gray-400">ソースを選択して開始できます</div>
+                        </div>
+                    </div>
+                </div>
+
                 <!-- リアルタイム受信ステータス & プレビューモニター -->
                 <div class="bg-[#141e33] border border-[#1f2d47] rounded-2xl p-6 shadow-xl space-y-4">
                     <div class="flex flex-wrap items-center justify-between gap-2 border-b border-[#1f2d47] pb-3">
@@ -743,22 +785,21 @@
                             <div>
                                 <label class="block text-xs font-bold text-gray-300 mb-1">公開範囲</label>
                                 <select id="live-meta-vis" class="w-full bg-black/40 border border-[#1f2d47] rounded-xl p-2.5 text-xs text-white focus:outline-none focus:border-[#00a8e1]">
-                                    <option value="public">公開 (誰でも視聴可能)</option>
-                                    <option value="unlisted">限定公開 (URLを知っている人のみ)</option>
+                                    <option value="public">公開</option>
+                                    <option value="unlisted">限定公開</option>
                                 </select>
                             </div>
                         </div>
 
-                        <!-- 限定公開パスワード (任意) -->
+                        <!-- 限定公開パスワード -->
                         <div>
-                            <label class="block text-xs font-bold text-gray-300 mb-1">配信パスワード (任意)</label>
-                            <input type="text" id="live-meta-password" placeholder="合言葉やパスワードを設定 (空欄でパスワード不要)" class="w-full bg-black/40 border border-[#1f2d47] rounded-xl p-2.5 text-xs text-white focus:outline-none focus:border-[#00a8e1]">
-                            <p class="text-[10px] text-gray-500 mt-0.5">※設定すると、視聴時にこのパスワードの入力が必要になります。</p>
+                            <label class="block text-xs font-bold text-gray-300 mb-1">配信パスワード</label>
+                            <input type="text" id="live-meta-password" placeholder="空欄でパスワードなし" class="w-full bg-black/40 border border-[#1f2d47] rounded-xl p-2.5 text-xs text-white focus:outline-none focus:border-[#00a8e1]">
                         </div>
 
                         <!-- 配信予定時刻 -->
                         <div>
-                            <label class="block text-xs font-bold text-gray-300 mb-1">配信予定日時 (任意)</label>
+                            <label class="block text-xs font-bold text-gray-300 mb-1">配信予定日時</label>
                             <input type="datetime-local" id="live-meta-sched" class="w-full bg-black/40 border border-[#1f2d47] rounded-xl p-2.5 text-xs text-white focus:outline-none focus:border-[#00a8e1]">
                         </div>
 
@@ -938,8 +979,8 @@
                                 <span id="stat-hw-badge" class="text-[10px] font-mono text-cyan-300 truncate">検出中...</span>
                             </label>
                             <select id="sys-hw-accel" class="w-full bg-black/50 border border-[#1f2d47] rounded-lg px-2.5 py-2 text-white">
-                                <option value="auto">自動検出 (推奨)</option>
-                                <option value="cpu">CPUのみ (libx264)</option>
+                                <option value="auto">自動</option>
+                                <option value="cpu">CPU</option>
                                 <option value="nvenc">NVIDIA NVENC</option>
                                 <option value="qsv">Intel QSV</option>
                                 <option value="vaapi">Linux VAAPI</option>
@@ -948,8 +989,8 @@
                         <div class="bg-black/30 border border-[#1f2d47] rounded-xl p-3 space-y-1.5">
                             <label class="font-bold text-gray-200 block">新規投稿の変換方式</label>
                             <select id="sys-ondemand-enabled" class="w-full bg-black/50 border border-[#1f2d47] rounded-lg px-2.5 py-2 text-white">
-                                <option value="0">事前一括変換 (即時再生優先)</option>
-                                <option value="1">リアルタイム変換 (省容量)</option>
+                                <option value="0">事前変換</option>
+                                <option value="1">オンデマンド変換</option>
                             </select>
                             <div class="flex items-center justify-between gap-1.5 pt-0.5 text-[11px] text-gray-400">
                                 <span>先頭事前変換</span>
@@ -962,34 +1003,34 @@
                         <div class="bg-black/30 border border-[#1f2d47] rounded-xl p-3 space-y-1.5">
                             <label class="font-bold text-gray-200 block">新規登録の初期権限</label>
                             <select id="sys-default-role" class="w-full bg-black/50 border border-[#1f2d47] rounded-lg px-2.5 py-2 text-white">
-                                <option value="uploader">投稿可能 (uploader)</option>
-                                <option value="viewer">視聴のみ (viewer・安全)</option>
+                                <option value="uploader">投稿者</option>
+                                <option value="viewer">視聴のみ</option>
                             </select>
                         </div>
                     </div>
 
-                    <!-- 詳細チューニング (折りたたみでスッキリ) -->
+                    <!-- 詳細設定 -->
                     <details class="bg-black/25 border border-white/10 rounded-xl overflow-hidden group">
                         <summary class="px-4 py-2.5 cursor-pointer select-none text-xs font-bold text-gray-300 hover:text-white flex items-center justify-between">
-                            <span class="flex items-center gap-2"><i class="fas fa-wrench text-gray-400"></i>詳細チューニング（CPU・DL制御・コーデック・自動整理・Webhook）</span>
+                            <span class="flex items-center gap-2"><i class="fas fa-wrench text-gray-400"></i>詳細設定</span>
                             <i class="fas fa-chevron-down text-[10px] text-gray-400 group-open:rotate-180 transition-transform"></i>
                         </summary>
                         <div class="p-4 pt-2 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 text-xs border-t border-white/5">
                             <div class="bg-black/30 border border-[#1f2d47] rounded-xl p-3 space-y-1.5">
-                                <label class="font-bold text-gray-200 block">CPU制御 (スレッド上限 / スロットル%)</label>
+                                <label class="font-bold text-gray-200 block">CPU制御</label>
                                 <div class="grid grid-cols-2 gap-2">
                                     <div>
-                                        <span class="text-[10px] text-gray-400 block">スレッド (0=自動)</span>
+                                        <span class="text-[10px] text-gray-400 block">スレッド</span>
                                         <input type="number" id="sys-ffmpeg-threads" min="0" max="64" value="0" class="w-full bg-black/50 border border-[#1f2d47] rounded-lg px-2.5 py-1.5 text-white font-mono">
                                     </div>
                                     <div>
-                                        <span class="text-[10px] text-gray-400 block">CPU上限 (%)</span>
+                                        <span class="text-[10px] text-gray-400 block">CPU上限 %</span>
                                         <input type="number" id="sys-cpu-throttle" min="20" max="100" value="85" class="w-full bg-black/50 border border-[#1f2d47] rounded-lg px-2.5 py-1.5 text-white font-mono">
                                     </div>
                                 </div>
                             </div>
                             <div class="bg-black/30 border border-[#1f2d47] rounded-xl p-3 space-y-1.5">
-                                <label class="font-bold text-gray-200 block">DL制御 (同時数 / 待ち上限 / 空きGB)</label>
+                                <label class="font-bold text-gray-200 block">ダウンロード制御</label>
                                 <div class="grid grid-cols-3 gap-1.5">
                                     <div>
                                         <span class="text-[10px] text-gray-400 block">同時DL</span>
@@ -1025,7 +1066,7 @@
                                 <label class="font-bold text-gray-200 block">コーデック & ROMキャッシュ</label>
                                 <div class="grid grid-cols-2 gap-1.5">
                                     <select id="sys-hls-codec" class="w-full bg-black/50 border border-[#1f2d47] rounded-lg px-2 py-1.5 text-white text-xs">
-                                        <option value="h264">H.264 (互換)</option>
+                                        <option value="h264">H.264</option>
                                         <option value="hevc">H.265 / HEVC</option>
                                     </select>
                                     <div class="flex items-center gap-1">
@@ -1035,7 +1076,7 @@
                                 </div>
                                 <label class="flex items-center gap-1.5 cursor-pointer text-gray-300 text-[11px]">
                                     <input type="checkbox" id="sys-loudnorm" class="rounded bg-black/40 border-[#1f2d47]">
-                                    <span>音量均一化 (EBU R128)</span>
+                                    <span>音量均一化</span>
                                 </label>
                             </div>
                             <div class="bg-black/30 border border-[#1f2d47] rounded-xl p-3 space-y-1.5">
@@ -1048,7 +1089,7 @@
                                 </div>
                             </div>
                             <div class="bg-black/30 border border-[#1f2d47] rounded-xl p-3 space-y-1.5">
-                                <label class="font-bold text-gray-200 block">Webhook 通知 (Discord / Slack)</label>
+                                <label class="font-bold text-gray-200 block">Webhook 通知</label>
                                 <div class="flex gap-1.5">
                                     <input type="url" id="sys-webhook-url" placeholder="https://discord.com/api/webhooks/..." class="flex-1 min-w-0 bg-black/50 border border-[#1f2d47] rounded-lg px-2.5 py-1.5 text-white text-xs">
                                     <button type="button" onclick="testWebhookNotification()" class="bg-white/10 hover:bg-white/20 text-white px-2.5 py-1.5 rounded-lg text-[11px] font-semibold shrink-0">テスト</button>
@@ -1680,6 +1721,61 @@
             </section>
 
             <!-- ========================================== -->
+            <!-- 11.5 クライアント詳細エラー収集ダッシュボード (Web / Windows / Android / iPad 統合) -->
+            <section id="view-errors" class="hidden space-y-4">
+                <div class="bg-[#141e33] border border-[#1f2d47] rounded-2xl p-4 sm:p-5 shadow-xl space-y-3">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                            <h2 class="text-base font-bold text-white flex items-center gap-2">
+                                <i class="fas fa-bug text-red-400"></i>
+                                <span>クライアント詳細エラー収集ログ (Web / Windows / Android)</span>
+                            </h2>
+                            <p class="text-xs text-gray-400 mt-0.5">ブラウザの XHR/fetch (403/404等)・JS例外・プレイヤー障害、および Windows/Android アプリのクラッシュや通信エラーを自動収集します（保存先: DB &amp; <code>logs/client-errors.jsonl</code>）。</p>
+                        </div>
+                        <div class="flex flex-wrap items-center gap-1.5">
+                            <button type="button" onclick="loadClientErrorLogs()" class="px-3 py-1.5 rounded-lg bg-[#00a8e1] hover:bg-[#1a98ff] text-[#050a14] font-bold text-xs">更新</button>
+                            <a href="/video/api/admin/client-errors/export?format=jsonl" target="_blank" class="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-white font-semibold text-xs">JSONL DL</a>
+                            <a href="/video/api/admin/client-errors/export?format=json" target="_blank" class="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-white font-semibold text-xs">JSON DL</a>
+                            <button type="button" onclick="clearClientErrorLogs('resolved')" class="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-gray-200 font-semibold text-xs">解決済みを削除</button>
+                            <button type="button" onclick="clearClientErrorLogs('all')" class="px-3 py-1.5 rounded-lg bg-red-500/20 hover:bg-red-500/30 text-red-300 font-bold text-xs">全消去</button>
+                        </div>
+                    </div>
+
+                    <div class="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                        <select id="err-filter-plat" onchange="loadClientErrorLogs()" class="bg-black/40 border border-white/15 rounded-lg px-2.5 py-1.5 text-xs text-white">
+                            <option value="all">端末: すべて</option>
+                            <option value="web">Web</option>
+                            <option value="windows">Windows アプリ</option>
+                            <option value="android">Android アプリ</option>
+                            <option value="ipad">iPad</option>
+                        </select>
+                        <select id="err-filter-cat" onchange="loadClientErrorLogs()" class="bg-black/40 border border-white/15 rounded-lg px-2.5 py-1.5 text-xs text-white">
+                            <option value="all">種別: すべて</option>
+                            <option value="xhr">XHR (HLS/セグメント等)</option>
+                            <option value="http">HTTP API</option>
+                            <option value="player_error">プレイヤーエラー</option>
+                            <option value="js_error">JS例外</option>
+                            <option value="unhandled_rejection">Promise未捕捉</option>
+                            <option value="console_error">Consoleエラー</option>
+                            <option value="crash">クラッシュ</option>
+                            <option value="network">ネットワーク障害</option>
+                        </select>
+                        <select id="err-filter-res" onchange="loadClientErrorLogs()" class="bg-black/40 border border-white/15 rounded-lg px-2.5 py-1.5 text-xs text-white">
+                            <option value="0" selected>状態: 未解決のみ</option>
+                            <option value="all">状態: すべて</option>
+                            <option value="1">状態: 解決済み</option>
+                        </select>
+                        <input id="err-filter-q" type="text" onkeydown="if(event.key==='Enter')loadClientErrorLogs()" placeholder="URL・エラー文・ユーザー検索..." class="col-span-2 bg-black/40 border border-white/15 rounded-lg px-3 py-1.5 text-xs text-white">
+                    </div>
+
+                    <div id="err-top-grouped" class="flex flex-wrap gap-1.5 text-[11px]"></div>
+                </div>
+
+                <div id="err-logs-list" class="space-y-2.5">
+                    <div class="text-xs text-gray-400 p-4">読み込み中...</div>
+                </div>
+            </section>
+
             <!-- 11. プラグイン連携ハブ (管理者限定・全6プラグイン 個別 ON/OFF & 即実行ワークベンチ) -->
             <!-- ========================================== -->
             <section id="view-plugins" class="hidden space-y-4">
@@ -2106,6 +2202,7 @@
                         <select id="edit-vis" onchange="toggleEditVisExtras()" class="w-full bg-black/40 border border-[#1f2d47] rounded-xl p-2.5 text-white focus:outline-none focus:border-[#00a8e1]">
                             <option value="public">公開 (Public)</option>
                             <option value="shared">リンク共有のみ (Unlisted)</option>
+                            <option value="friends">フレンド限定 (Friends)</option>
                             <option value="specific">特定ユーザー限定 (Specific)</option>
                             <option value="private">非公開 (Private)</option>
                             <option value="password">パスワード保護</option>
@@ -2548,6 +2645,16 @@
                 const qt = document.getElementById('dash-quick-tasks');
                 const navTasks = document.getElementById('nav-tasks');
                 const mobTasks = document.getElementById('mob-nav-tasks');
+                const navErrors = document.getElementById('nav-errors');
+                const mobErrors = document.getElementById('mob-nav-errors');
+                if (navErrors) {
+                    if (!isAdmin) navErrors.remove();
+                    else navErrors.classList.remove('hidden');
+                }
+                if (mobErrors) {
+                    if (!isAdmin) mobErrors.remove();
+                    else mobErrors.classList.remove('hidden');
+                }
                 if (qb) {
                     if (!isAdmin) qb.remove();
                     else { qb.classList.remove('hidden'); qb.classList.add('flex'); }
@@ -2753,8 +2860,8 @@
         // ビュー切り替え (コンテンツ系3タブとシステム設定サブタブを統合制御)
         function switchView(viewName) {
             const isAdmin = Boolean(currentUser && currentUser.role === 'admin');
-            const adminViews = ['encoding', 'categories', 'users', 'storage', 'plugins'];
-            const allViews = ['dashboard', 'videos', 'live', 'scheduled', 'playlists', 'analytics', 'encoding', 'categories', 'users', 'storage', 'plugins'];
+            const adminViews = ['encoding', 'categories', 'users', 'storage', 'plugins', 'errors'];
+            const allViews = ['dashboard', 'videos', 'live', 'scheduled', 'playlists', 'analytics', 'encoding', 'categories', 'users', 'storage', 'plugins', 'errors'];
             if (!allViews.includes(viewName) || (adminViews.includes(viewName) && !isAdmin)) {
                 viewName = 'dashboard';
             }
@@ -2795,7 +2902,8 @@
                 categories: 'システム設定 / カテゴリ',
                 storage: 'ストレージ管理',
                 users: 'ユーザー・セキュリティ',
-                plugins: 'プラグイン連携'
+                plugins: 'プラグイン連携',
+                errors: 'エラー収集ログ'
             };
             const pt = document.getElementById('page-title');
             if (pt) pt.textContent = titleMap[viewName] || '管理画面';
@@ -2809,7 +2917,7 @@
                 }
             });
 
-            ['dashboard', 'videos', 'live', 'analytics', 'encoding', 'storage', 'users', 'plugins'].forEach(nk => {
+            ['dashboard', 'videos', 'live', 'analytics', 'encoding', 'storage', 'users', 'plugins', 'errors'].forEach(nk => {
                 const btn = document.getElementById(`nav-${nk}`);
                 const mobBtn = document.getElementById(`mob-nav-${nk}`);
                 const active = (nk === navKey);
@@ -2836,6 +2944,7 @@
             if (primaryView === 'playlists') loadPlaylists();
             if (primaryView === 'analytics') loadStudioAnalytics(currentAnalyticsDays);
             if (primaryView === 'plugins') loadPluginHub();
+            if (primaryView === 'errors') loadClientErrorLogs();
             if (primaryView === 'scheduled') renderScheduledList();
             if (primaryView === 'encoding') {
                 switchEncodingSubTab(openCategoriesSub ? 'categories' : currentEncodingSubTab);
@@ -3140,11 +3249,18 @@
             try {
                 const res = await fetch('/video/api/admin/videos', { headers: authHeader });
                 let list = [];
-                if (res.ok) {
+                if (res.ok && String(res.headers.get('content-type') || '').includes('json')) {
                     list = await res.json();
-                } else {
+                } else if (res.status === 401 || res.status === 403 || res.status === 404) {
                     const fallback = await fetch('/video/api/videos', { headers: authHeader });
-                    list = await fallback.json();
+                    if (fallback.ok && String(fallback.headers.get('content-type') || '').includes('json')) {
+                        list = await fallback.json();
+                    } else {
+                        return;
+                    }
+                } else {
+                    // 502/503 等の一時的なサーバー再起動中は既存テーブルを維持して JSON パースエラーを防ぐ
+                    return;
                 }
 
                 allVideos = list;
@@ -4343,6 +4459,25 @@
                 const pHolder = document.getElementById('live-preview-placeholder');
                 const pOverlay = document.getElementById('live-preview-overlay-info');
 
+                if (data.liveId && currentLiveStreamData) {
+                    const changed = currentLiveStreamData.id !== data.liveId;
+                    currentLiveStreamData.id = data.liveId;
+                    if (data.watchUrl) {
+                        currentLiveStreamData.watchUrl = data.watchUrl;
+                        const wl = document.getElementById('live-watch-link');
+                        if (wl) wl.href = data.watchUrl;
+                    }
+                    if (data.hlsPlayUrl) {
+                        currentLiveStreamData.hlsPlayUrl = data.hlsPlayUrl;
+                        const hl = document.getElementById('live-hls-url');
+                        if (hl) hl.value = data.hlsPlayUrl;
+                    }
+                    if (changed && livePreviewHls) {
+                        try { livePreviewHls.destroy(); } catch {}
+                        livePreviewHls = null;
+                    }
+                }
+
                 if (data.isLive) {
                     // OBS 接続中
                     badge.className = 'flex items-center gap-2 text-xs font-bold px-3 py-1 rounded-full bg-red-600/20 text-red-400 border border-red-500/40 whitespace-nowrap shrink-0';
@@ -4354,18 +4489,33 @@
 
                     startLiveTimer(data.startedAt);
 
-                    // プレビュープレイヤー起動 (Hls.js)
+                    // プレビュープレイヤー起動 (Hls.js・初回404時の自動再接続対応)
                     const playUrl = currentLiveStreamData.hlsPlayUrl;
                     if (Hls.isSupported()) {
                         if (!livePreviewHls) {
-                            livePreviewHls = new Hls({ enableWorker: true, lowLatencyMode: true });
+                            livePreviewHls = new Hls({
+                                enableWorker: true,
+                                lowLatencyMode: true,
+                                liveSyncDurationCount: 2,
+                                liveMaxLatencyDurationCount: 5,
+                                manifestLoadingMaxRetry: 8,
+                                manifestLoadingRetryDelay: 1500
+                            });
                             livePreviewHls.loadSource(playUrl);
                             livePreviewHls.attachMedia(pVideo);
                             livePreviewHls.on(Hls.Events.MANIFEST_PARSED, () => pVideo.play().catch(()=>{}));
+                            livePreviewHls.on(Hls.Events.ERROR, (_ev, errData) => {
+                                if (errData && errData.fatal) {
+                                    try { livePreviewHls.destroy(); } catch {}
+                                    livePreviewHls = null;
+                                }
+                            });
                         }
                     } else if (pVideo.canPlayType('application/vnd.apple.mpegurl')) {
-                        pVideo.src = playUrl;
-                        pVideo.play().catch(()=>{});
+                        if (!pVideo.src || !pVideo.src.includes(playUrl)) {
+                            pVideo.src = playUrl;
+                            pVideo.play().catch(()=>{});
+                        }
                     }
                 } else {
                     // 待機中
@@ -4381,7 +4531,10 @@
                         livePreviewHls = null;
                     }
                     pVideo.pause();
-                    pVideo.src = '';
+                    if (pVideo.hasAttribute('src')) {
+                        pVideo.removeAttribute('src');
+                        pVideo.load();
+                    }
 
                     stopLiveTimer();
                 }
@@ -7551,13 +7704,19 @@
             const box = document.getElementById('plg-gemini-user-overrides-list');
             if (!box) return;
             try {
-                const res = await fetch('/video/api/admin/plugins/ai-users', { headers: { 'Authorization': `Bearer ${token}` }, cache: 'no-store' });
-                if (!res.ok) { box.textContent = 'ユーザー一覧を取得できませんでした'; return; }
+                const tok = localStorage.getItem('token');
+                const headers = {};
+                if (tok && tok !== 'cookie-session') headers['Authorization'] = `Bearer ${tok}`;
+                let res = await fetch('/video/api/admin/plugins/ai-users', { headers, credentials: 'same-origin', cache: 'no-store' });
+                if (!res.ok) {
+                    res = await fetch('/video/api/admin/users', { headers, credentials: 'same-origin', cache: 'no-store' });
+                }
+                if (!res.ok) { box.textContent = 'ユーザー一覧を取得できませんでした (HTTP ' + res.status + ')'; return; }
                 const data = await res.json();
-                window.__geminiAiUsers = Array.isArray(data.users) ? data.users : [];
+                window.__geminiAiUsers = Array.isArray(data) ? data : (Array.isArray(data.users) ? data.users : []);
                 renderGeminiAiUserOverrides();
-            } catch {
-                box.textContent = 'ユーザー一覧の読み込みに失敗しました';
+            } catch (e) {
+                box.textContent = 'ユーザー一覧の読み込みに失敗しました: ' + (e && e.message ? e.message : '');
             }
         }
 
@@ -7602,6 +7761,239 @@
                     </select>
                 </div>`;
             }).join('');
+        }
+
+        // ─── ブラウザ直接ライブ配信 (HTTPS 443 WSS -> FFmpeg -> RTMP / Tailscale 不要) ───
+        const webLiveState = { mode: 'camera', active: false, stream: null, ws: null, recorder: null, timer: null, startedAt: 0 };
+
+        async function selectWebLiveSource(mode) {
+            if (webLiveState.active) { uiToast('配信中はソースを切り替えられません', 'error'); return; }
+            webLiveState.mode = mode;
+            const bCam = document.getElementById('btn-web-live-cam');
+            const bScr = document.getElementById('btn-web-live-scr');
+            if (bCam) bCam.className = mode === 'camera' ? 'px-3 py-1.5 rounded-lg bg-[#00a8e1] text-[#050a14] font-bold text-xs' : 'px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-white font-semibold text-xs';
+            if (bScr) bScr.className = mode === 'screen' ? 'px-3 py-1.5 rounded-lg bg-[#00a8e1] text-[#050a14] font-bold text-xs' : 'px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-white font-semibold text-xs';
+            await startWebLivePreview();
+        }
+
+        function stopWebLiveStreamTracks() {
+            if (webLiveState.stream) {
+                try { webLiveState.stream.getTracks().forEach(t => t.stop()); } catch {}
+                webLiveState.stream = null;
+            }
+            const pv = document.getElementById('web-live-preview');
+            if (pv) pv.srcObject = null;
+        }
+
+        async function startWebLivePreview() {
+            stopWebLiveStreamTracks();
+            const q = Number(document.getElementById('web-live-quality')?.value || 720);
+            const w = q === 1080 ? 1920 : (q === 480 ? 854 : 1280);
+            const h = q === 1080 ? 1080 : (q === 480 ? 480 : 720);
+            const stEl = document.getElementById('web-live-status');
+            try {
+                let st;
+                if (webLiveState.mode === 'screen') {
+                    st = await navigator.mediaDevices.getDisplayMedia({ video: { width: { ideal: w }, height: { ideal: h }, frameRate: { ideal: 30 } }, audio: true });
+                } else {
+                    st = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: w }, height: { ideal: h }, frameRate: { ideal: 30 } }, audio: true });
+                }
+                webLiveState.stream = st;
+                const pv = document.getElementById('web-live-preview');
+                if (pv) { pv.srcObject = st; pv.play().catch(() => {}); }
+                if (stEl) stEl.textContent = 'プレビュー準備完了。「ライブ配信を開始」を押してください。';
+                return true;
+            } catch (e) {
+                if (stEl) stEl.textContent = 'カメラ/画面の取得に失敗: ' + (e && e.message ? e.message : e);
+                return false;
+            }
+        }
+
+        function stopWebDirectBroadcast(msg) {
+            webLiveState.active = false;
+            clearInterval(webLiveState.timer);
+            webLiveState.timer = null;
+            if (webLiveState.recorder) {
+                try { if (webLiveState.recorder.state !== 'inactive') webLiveState.recorder.stop(); } catch {}
+                webLiveState.recorder = null;
+            }
+            if (webLiveState.ws) {
+                try { if (webLiveState.ws.readyState === WebSocket.OPEN) webLiveState.ws.send(JSON.stringify({ type: 'stop' })); } catch {}
+                try { webLiveState.ws.close(); } catch {}
+                webLiveState.ws = null;
+            }
+            const btn = document.getElementById('btn-web-live-toggle');
+            const pill = document.getElementById('web-live-pill');
+            const stEl = document.getElementById('web-live-status');
+            const clk = document.getElementById('web-live-clock');
+            if (btn) { btn.disabled = false; btn.textContent = '● Tailscale なしでライブ配信を開始'; btn.className = 'w-full py-2.5 rounded-xl bg-red-600 hover:bg-red-500 text-white font-extrabold text-sm shadow-lg transition-colors'; }
+            if (pill) { pill.textContent = '待機中'; pill.className = 'px-2.5 py-1 rounded-full bg-white/10 text-gray-300 text-[11px] font-bold'; }
+            if (clk) clk.textContent = '00:00:00';
+            if (stEl) stEl.textContent = msg || 'ライブ配信を終了しました。';
+        }
+
+        async function toggleWebDirectBroadcast() {
+            if (webLiveState.active) { stopWebDirectBroadcast('ライブ配信を終了しました。'); return; }
+            if (!webLiveState.stream) {
+                const ok = await startWebLivePreview();
+                if (!ok) return;
+            }
+            const btn = document.getElementById('btn-web-live-toggle');
+            const pill = document.getElementById('web-live-pill');
+            const stEl = document.getElementById('web-live-status');
+            const q = Number(document.getElementById('web-live-quality')?.value || 720);
+            const bitrate = q === 1080 ? 4200 : (q === 480 ? 1200 : 2500);
+            const title = (document.getElementById('live-title')?.value || '').trim() || 'ライブ配信';
+            const description = (document.getElementById('live-desc')?.value || '').trim();
+            const visibility = document.getElementById('live-visibility')?.value || 'public';
+            const saveArchive = Boolean(document.getElementById('live-save-archive')?.checked);
+            if (btn) { btn.disabled = true; btn.textContent = '接続中...'; }
+
+            const tok = localStorage.getItem('token');
+            const headers = { 'Content-Type': 'application/json' };
+            if (tok && tok !== 'cookie-session') headers['Authorization'] = `Bearer ${tok}`;
+            const prepRes = await fetch('/video/api/live/app-broadcast/prepare', {
+                method: 'POST', headers, credentials: 'same-origin',
+                body: JSON.stringify({ title, description, visibility, saveArchive })
+            });
+            const prepData = await prepRes.json().catch(() => ({}));
+            if (!prepRes.ok) {
+                stopWebDirectBroadcast(prepData.error || '配信準備に失敗しました');
+                return;
+            }
+            const wsProto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+            const hasAudio = webLiveState.stream.getAudioTracks().length > 0;
+            const tokQ = (tok && tok !== 'cookie-session') ? `&token=${encodeURIComponent(tok)}` : '';
+            const ws = new WebSocket(`${wsProto}//${location.host}/video/ws/live-ingest?format=webm&hasAudio=${hasAudio ? '1' : '0'}&bitrate=${bitrate}${tokQ}`);
+            ws.binaryType = 'arraybuffer';
+            webLiveState.ws = ws;
+
+            ws.onopen = () => {
+                ws.send(JSON.stringify({ type: 'start', format: 'webm', hasAudio, bitrate, title, description, visibility, saveArchive }));
+                const mimes = hasAudio
+                    ? ['video/webm;codecs=vp8,opus', 'video/webm;codecs=h264,opus', 'video/webm']
+                    : ['video/webm;codecs=vp8', 'video/webm;codecs=h264', 'video/webm'];
+                const mimeType = mimes.find(m => MediaRecorder.isTypeSupported(m)) || 'video/webm';
+                const recOpts = { mimeType, videoBitsPerSecond: bitrate * 1000 };
+                if (hasAudio) recOpts.audioBitsPerSecond = 128000;
+                const rec = new MediaRecorder(webLiveState.stream, recOpts);
+                rec.ondataavailable = async (ev) => {
+                    if (!webLiveState.active || !ev.data || ev.data.size === 0 || ws.readyState !== WebSocket.OPEN) return;
+                    if (ws.bufferedAmount > 4 * 1024 * 1024) return;
+                    ws.send(await ev.data.arrayBuffer());
+                };
+                webLiveState.recorder = rec;
+                webLiveState.active = true;
+                webLiveState.startedAt = Date.now();
+                rec.start(400);
+                if (btn) { btn.disabled = false; btn.textContent = '■ ライブ配信を終了'; btn.className = 'w-full py-2.5 rounded-xl bg-slate-700 hover:bg-slate-600 text-white font-extrabold text-sm shadow-lg transition-colors'; }
+                if (pill) { pill.textContent = '● LIVE 配信中'; pill.className = 'px-2.5 py-1 rounded-full bg-red-600 text-white text-[11px] font-bold'; }
+                if (stEl) stEl.textContent = 'HTTPS (443) 経由で直接配信中（Tailscale 不要）。約2〜4秒で視聴可能になります。';
+                webLiveState.timer = setInterval(() => {
+                    const sec = Math.floor((Date.now() - webLiveState.startedAt) / 1000);
+                    const hh = String(Math.floor(sec / 3600)).padStart(2, '0');
+                    const mm = String(Math.floor((sec % 3600) / 60)).padStart(2, '0');
+                    const ss = String(sec % 60).padStart(2, '0');
+                    const clk = document.getElementById('web-live-clock');
+                    if (clk) clk.textContent = `${hh}:${mm}:${ss}`;
+                }, 1000);
+            };
+            ws.onmessage = (ev) => {
+                try {
+                    const d = JSON.parse(ev.data);
+                    if (d.type === 'ready' && d.watchUrl && stEl) {
+                        stEl.innerHTML = `HTTPS (443) 経由で配信中 · <a href="${d.watchUrl}" target="_blank" class="text-[#00a8e1] underline font-bold">視聴ページを開く</a>`;
+                    } else if (d.type === 'stats' && webLiveState.active && stEl) {
+                        const mb = ((Number(d.bytesSent) || 0) / (1024 * 1024)).toFixed(1);
+                        const linkHtml = d.watchUrl ? ` · <a href="${d.watchUrl}" target="_blank" class="text-[#00a8e1] underline font-bold">視聴ページを開く</a>` : '';
+                        stEl.innerHTML = `HTTPS (443) 配信中 (${mb} MB 送信済)${linkHtml}`;
+                    } else if (d.type === 'error' && webLiveState.active) {
+                        stopWebDirectBroadcast('配信エラー: ' + (d.error || ''));
+                    }
+                } catch {}
+            };
+            ws.onerror = () => { if (webLiveState.active) stopWebDirectBroadcast('配信接続エラー'); };
+            ws.onclose = () => { if (webLiveState.active) stopWebDirectBroadcast('サーバーから切断されました'); };
+        }
+
+        async function loadClientErrorLogs() {
+            const listEl = document.getElementById('err-logs-list');
+            const grpEl = document.getElementById('err-top-grouped');
+            if (!listEl) return;
+            const plat = document.getElementById('err-filter-plat')?.value || 'all';
+            const cat = document.getElementById('err-filter-cat')?.value || 'all';
+            const resv = document.getElementById('err-filter-res')?.value || '0';
+            const q = (document.getElementById('err-filter-q')?.value || '').trim();
+            listEl.innerHTML = '<div class="text-xs text-gray-400 p-4">読み込み中...</div>';
+            try {
+                const params = new URLSearchParams({ platform: plat, category: cat, resolved: resv, limit: '200' });
+                if (q) params.set('q', q);
+                const r = await fetch(`/video/api/admin/client-errors?${params.toString()}`);
+                const d = await r.json().catch(() => ({}));
+                if (!r.ok) { listEl.innerHTML = `<div class="text-xs text-red-400 p-4">${escapeHtml(d.error || '取得失敗')}</div>`; return; }
+                const grp = Array.isArray(d.topGrouped) ? d.topGrouped : [];
+                if (grpEl) {
+                    grpEl.innerHTML = grp.length ? grp.slice(0, 8).map(g => `
+                        <button type="button" onclick="document.getElementById('err-filter-q').value='${escapeHtml(String(g.url || g.message || '').split('?')[0].slice(0, 48)).replace(/'/g, '')}';loadClientErrorLogs();" class="px-2.5 py-1 rounded-full bg-red-500/15 border border-red-500/30 text-red-200 hover:bg-red-500/25">
+                            <span class="font-bold">[${escapeHtml(g.platform)}/${escapeHtml(g.category)}${g.http_status ? ' ' + g.http_status : ''}]</span>
+                            ${escapeHtml(String(g.message || '').slice(0, 42))} <span class="text-red-400 font-mono">×${g.occurrences}</span>
+                        </button>
+                    `).join('') : '<span class="text-gray-500">未解決の頻発エラーはありません</span>';
+                }
+                const items = Array.isArray(d.items) ? d.items : [];
+                if (!items.length) {
+                    listEl.innerHTML = '<div class="bg-[#141e33] border border-[#1f2d47] rounded-2xl p-6 text-center text-xs text-gray-400">該当するクライアントエラーログはありません。</div>';
+                    return;
+                }
+                listEl.innerHTML = items.map(it => {
+                    const lvlColor = it.level === 'fatal' || it.level === 'crash' ? 'bg-red-600 text-white' : (it.level === 'error' ? 'bg-red-500/20 text-red-300 border border-red-500/40' : 'bg-amber-500/20 text-amber-300 border border-amber-500/40');
+                    let prettyCtx = it.context_json || '{}';
+                    try { prettyCtx = JSON.stringify(JSON.parse(it.context_json || '{}'), null, 2); } catch {}
+                    return `
+                        <details class="bg-[#141e33] border ${it.resolved ? 'border-white/10 opacity-65' : 'border-red-500/25'} rounded-xl p-3 text-xs">
+                            <summary class="cursor-pointer list-none flex flex-wrap items-center justify-between gap-2">
+                                <div class="flex flex-wrap items-center gap-1.5 min-w-0 flex-1">
+                                    <span class="px-2 py-0.5 rounded font-bold text-[10px] ${lvlColor}">${escapeHtml(it.level || 'error')}</span>
+                                    <span class="px-2 py-0.5 rounded bg-sky-500/20 text-sky-300 font-bold text-[10px]">${escapeHtml(it.platform || 'web')}</span>
+                                    <span class="px-2 py-0.5 rounded bg-white/10 text-gray-200 font-mono text-[10px]">${escapeHtml(it.category || '')}${it.http_status ? ' ' + it.http_status : ''}</span>
+                                    <span class="text-white font-semibold break-all">${escapeHtml(it.message || '')}</span>
+                                </div>
+                                <div class="flex items-center gap-2 shrink-0 text-[10.5px] text-gray-400 font-mono">
+                                    <span>${escapeHtml(it.username || 'guest')}</span>
+                                    <span>${escapeHtml(String(it.created_at || '').slice(0, 19))}</span>
+                                </div>
+                            </summary>
+                            <div class="mt-3 pt-3 border-t border-white/10 space-y-2 text-[11.5px]">
+                                ${it.url ? `<div><span class="text-gray-400">対象URL:</span> <code class="text-sky-300 break-all">${escapeHtml(it.http_method ? it.http_method + ' ' : '')}${escapeHtml(it.url)}</code></div>` : ''}
+                                ${it.page_url ? `<div><span class="text-gray-400">発生ページ:</span> <code class="text-gray-300 break-all">${escapeHtml(it.page_url)}</code></div>` : ''}
+                                <div class="text-gray-400">端末: <span class="text-gray-200">${escapeHtml(it.device_info || '-')}</span> · App: <span class="text-gray-200">${escapeHtml(it.app_version || '-')}</span> · IP: <span class="text-gray-200">${escapeHtml(it.client_ip || '-')}</span></div>
+                                ${it.stack ? `<pre class="bg-black/50 border border-white/10 rounded-lg p-2.5 text-[10.5px] text-red-200 overflow-x-auto whitespace-pre-wrap">${escapeHtml(it.stack)}</pre>` : ''}
+                                <pre class="bg-black/40 border border-white/10 rounded-lg p-2.5 text-[10.5px] text-gray-300 overflow-x-auto whitespace-pre-wrap">${escapeHtml(prettyCtx)}</pre>
+                                <div class="flex flex-wrap gap-2 pt-1">
+                                    <button type="button" onclick="resolveClientError(${it.id}, ${it.resolved ? 'false' : 'true'}, false)" class="px-3 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 font-bold text-[11px]">${it.resolved ? '未解決に戻す' : '解決済みにする'}</button>
+                                    ${!it.resolved ? `<button type="button" onclick="resolveClientError(${it.id}, true, true)" class="px-3 py-1 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 font-bold text-[11px]">同種エラーを一括解決</button>` : ''}
+                                </div>
+                            </div>
+                        </details>
+                    `;
+                }).join('');
+            } catch (e) {
+                listEl.innerHTML = `<div class="text-xs text-red-400 p-4">読込エラー: ${escapeHtml(e.message || e)}</div>`;
+            }
+        }
+
+        async function resolveClientError(id, resolved, byFingerprint) {
+            await fetch(`/video/api/admin/client-errors/${id}/resolve`, {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ resolved, byFingerprint })
+            });
+            loadClientErrorLogs();
+        }
+
+        async function clearClientErrorLogs(mode) {
+            if (mode === 'all' && !confirm('すべてのクライアントエラーログを削除しますか？')) return;
+            await fetch(`/video/api/admin/client-errors?mode=${encodeURIComponent(mode)}`, { method: 'DELETE' });
+            loadClientErrorLogs();
         }
 
         function buildPluginSettingsPayload() {

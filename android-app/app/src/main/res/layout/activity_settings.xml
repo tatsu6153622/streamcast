@@ -193,7 +193,7 @@
                     android:id="@+id/sw_pip_enabled"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:text="ホーム移動時に小窓再生 (PiP) に切り替える"
+                    android:text="ホーム移動時にピクチャ・イン・ピクチャへ切替"
                     android:textColor="@color/sc_text" />
             </LinearLayout>
 
@@ -249,7 +249,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="10dp"
-                    android:text="低速回線向け高速起動 (初期バッファ短縮)"
+                    android:text="低速回線モード"
                     android:textColor="@color/sc_text" />
             </LinearLayout>
 
@@ -297,7 +297,14 @@
                     android:id="@+id/sw_auto_bg_audio"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:text="画面を閉じたら自動で音声(audio.m4a)のバックグラウンド再生へ切替"
+                    android:text="バックグラウンド音声再生"
+                    android:textColor="@color/sc_text" />
+
+                <com.google.android.material.switchmaterial.SwitchMaterial
+                    android:id="@+id/sw_notify_sound"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="通知音を鳴らす（招待・フレンド・チャット）"
                     android:textColor="@color/sc_text" />
 
                 <LinearLayout
@@ -330,10 +337,26 @@
             </LinearLayout>
 
             <Button
+                android:id="@+id/btn_audio_dsp_settings"
+                style="@style/Widget.Material3.Button.TonalButton"
+                android:layout_width="match_parent"
+                android:layout_height="46dp"
+                android:layout_marginTop="16dp"
+                android:text="サウンド・イコライザー・空間オーディオ" />
+
+            <Button
+                android:id="@+id/btn_open_music_player"
+                style="@style/Widget.Material3.Button.OutlinedButton"
+                android:layout_width="match_parent"
+                android:layout_height="44dp"
+                android:layout_marginTop="8dp"
+                android:text="音楽プレイヤーを開く" />
+
+            <Button
                 android:id="@+id/btn_save_settings"
                 android:layout_width="match_parent"
                 android:layout_height="48dp"
-                android:layout_marginTop="20dp"
+                android:layout_marginTop="14dp"
                 android:text="設定を保存" />
 
             <Button

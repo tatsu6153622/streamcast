@@ -300,6 +300,10 @@
                     })
                 });
                 const data = await res.json();
+                if (res.ok && data && data.mustChangePassword) {
+                    window.location.replace('/');
+                    return;
+                }
                 if (res.ok && (data.authenticated || data.token)) {
                     finishLoginSuccess(data);
                 } else {
@@ -359,6 +363,10 @@
                     })
                 });
                 const data = await verRes.json();
+                if (verRes.ok && data && data.mustChangePassword) {
+                    window.location.replace('/');
+                    return;
+                }
                 if (verRes.ok && (data.authenticated || data.token)) {
                     finishLoginSuccess(data);
                 } else {
@@ -441,6 +449,10 @@
                         document.getElementById('totp-code')?.focus();
                     }
                     if (!res.ok) showAlert(data.error || '二段階認証コードを確認してください');
+                    return;
+                }
+                if (res.ok && data && data.mustChangePassword) {
+                    window.location.replace('/');
                     return;
                 }
                 if (res.ok && (data.authenticated || data.token)) {

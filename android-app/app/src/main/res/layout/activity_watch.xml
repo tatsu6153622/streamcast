@@ -215,6 +215,18 @@
             android:textStyle="bold"
             android:visibility="gone" />
 
+        <!-- Watch Party 右側うっすらチャットオーバーレイ (全画面対応・自動フェードアウト) -->
+        <LinearLayout
+            android:id="@+id/ll_wp_chat_overlay"
+            android:layout_width="250dp"
+            android:layout_height="wrap_content"
+            android:layout_gravity="top|end"
+            android:layout_marginTop="44dp"
+            android:layout_marginEnd="12dp"
+            android:orientation="vertical"
+            android:clickable="false"
+            android:focusable="false" />
+
         <!-- 統計情報 (Stats for Nerds) -->
         <TextView
             android:id="@+id/tv_stats_overlay"
@@ -242,15 +254,24 @@
             android:visibility="gone" />
 
         <!-- OP / ED スキップフローティングボタン -->
-        <Button
+        <TextView
             android:id="@+id/btn_watch_skip_intro"
             android:layout_width="wrap_content"
             android:layout_height="36dp"
             android:layout_gravity="bottom|end"
             android:layout_marginEnd="14dp"
-            android:layout_marginBottom="54dp"
-            android:text="OPをスキップ"
+            android:layout_marginBottom="66dp"
+            android:background="@drawable/bg_glass_skip_btn"
+            android:clickable="true"
+            android:elevation="6dp"
+            android:focusable="true"
+            android:gravity="center"
+            android:paddingStart="16dp"
+            android:paddingEnd="16dp"
+            android:text="OPをスキップ ▶▶"
+            android:textColor="#FFFFFF"
             android:textSize="12sp"
+            android:textStyle="bold"
             android:visibility="gone" />
 
         <!-- モダン シネマHUD (タップで表示/3秒後自動非表示) -->
@@ -365,6 +386,53 @@
                     android:textStyle="bold" />
             </LinearLayout>
 
+            <!-- シーク時サムネイルプレビューカード (seek.vtt + sprite.jpg 連動) -->
+            <LinearLayout
+                android:id="@+id/watch_seek_preview_card"
+                android:layout_width="168dp"
+                android:layout_height="wrap_content"
+                android:layout_gravity="bottom|start"
+                android:layout_marginBottom="66dp"
+                android:background="@drawable/bg_badge_dark"
+                android:elevation="8dp"
+                android:gravity="center_horizontal"
+                android:orientation="vertical"
+                android:padding="4dp"
+                android:visibility="gone">
+
+                <ImageView
+                    android:id="@+id/iv_watch_seek_preview"
+                    android:layout_width="160dp"
+                    android:layout_height="90dp"
+                    android:background="#000000"
+                    android:scaleType="centerCrop"
+                    android:contentDescription="シークプレビュー" />
+
+                <TextView
+                    android:id="@+id/tv_watch_seek_chapter"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="3dp"
+                    android:ellipsize="end"
+                    android:gravity="center"
+                    android:maxLines="1"
+                    android:textColor="#38BDF8"
+                    android:textSize="10sp"
+                    android:textStyle="bold"
+                    android:visibility="gone" />
+
+                <TextView
+                    android:id="@+id/tv_watch_seek_time"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="1dp"
+                    android:fontFamily="monospace"
+                    android:text="0:00"
+                    android:textColor="#FFFFFF"
+                    android:textSize="11sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
             <!-- 下部シークバー＋時刻＋チャプター＋ズーム＋全画面 -->
             <LinearLayout
                 android:layout_width="match_parent"
@@ -445,12 +513,12 @@
             </LinearLayout>
         </FrameLayout>
 
-        <!-- 次の動画・次話 5秒カウントダウンオーバーレイ -->
+        <!-- 次の動画・次話 5秒カウントダウンオーバーレイ (Web版統一デザイン: サムネイル + カウントダウン) -->
         <LinearLayout
             android:id="@+id/next_ep_overlay"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
-            android:background="#E005080F"
+            android:background="#E605080F"
             android:gravity="center"
             android:orientation="vertical"
             android:padding="16dp"
@@ -464,14 +532,23 @@
                 android:textSize="11sp"
                 android:textStyle="bold" />
 
+            <ImageView
+                android:id="@+id/iv_next_ep_thumb"
+                android:layout_width="176dp"
+                android:layout_height="99dp"
+                android:layout_marginTop="8dp"
+                android:background="#0F172A"
+                android:scaleType="centerCrop"
+                android:contentDescription="次の動画のサムネイル" />
+
             <TextView
                 android:id="@+id/tv_next_ep_title"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
+                android:layout_marginTop="8dp"
                 android:gravity="center"
                 android:textColor="#FFFFFF"
-                android:textSize="15sp"
+                android:textSize="14sp"
                 android:textStyle="bold"
                 android:maxLines="2"
                 android:ellipsize="end" />
@@ -480,10 +557,20 @@
                 android:id="@+id/tv_next_ep_timer"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:text="5秒後に再生します"
+                android:layout_marginTop="4dp"
+                android:text="5秒後に自動再生します"
                 android:textColor="#CBD5E1"
                 android:textSize="12sp" />
+
+            <ProgressBar
+                android:id="@+id/pb_next_ep_countdown"
+                style="?android:attr/progressBarStyleHorizontal"
+                android:layout_width="176dp"
+                android:layout_height="4dp"
+                android:layout_marginTop="6dp"
+                android:max="50"
+                android:progress="50"
+                android:progressTint="@color/sc_accent" />
 
             <LinearLayout
                 android:layout_width="wrap_content"
@@ -594,6 +681,27 @@
             android:textSize="11sp"
             android:textStyle="bold" />
     </LinearLayout>
+
+    <!-- 管理者限定: デバイス別遅延モニターチップ -->
+    <HorizontalScrollView
+        android:id="@+id/hsv_wp_admin_drifts"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="#0B1E33"
+        android:scrollbars="none"
+        android:paddingStart="10dp"
+        android:paddingEnd="10dp"
+        android:paddingTop="4dp"
+        android:paddingBottom="5dp"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:id="@+id/ll_wp_admin_drifts"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:gravity="center_vertical" />
+    </HorizontalScrollView>
                 </LinearLayout>
             </FrameLayout>
 
@@ -849,11 +957,24 @@
                     android:ellipsize="end" />
 
                 <TextView
+                    android:id="@+id/tv_watch_desc_toggle"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:paddingTop="2dp"
+                    android:paddingBottom="2dp"
+                    android:text="もっと見る"
+                    android:textColor="#38BDF8"
+                    android:textSize="12sp"
+                    android:textStyle="bold"
+                    android:visibility="gone" />
+
+                <TextView
                     android:id="@+id/tv_watch_ai_note"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="6dp"
-                    android:text="※この動画の概要欄には AI によって自動生成された内容が含まれます。"
+                    android:text="AIによる自動生成を含みます"
                     android:textColor="#94A3B8"
                     android:textSize="11sp"
                     android:visibility="gone" />

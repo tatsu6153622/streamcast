@@ -31,6 +31,9 @@ object AppDiagReporter {
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
     @Volatile
     private var installed = false
+    @Volatile
+    var appContext: Context? = null
+        private set
 
     private val diagClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -41,6 +44,7 @@ object AppDiagReporter {
     }
 
     fun install(app: Application) {
+        appContext = app.applicationContext
         if (installed) return
         installed = true
         val prevHandler = Thread.getDefaultUncaughtExceptionHandler()
@@ -64,6 +68,13 @@ object AppDiagReporter {
                     return@thread
                 }
                 val payload = JSONObject(raw)
+                postUnifiedErrorBlocking(
+                    appCtx,
+                    category = "crash",
+                    level = "fatal",
+                    message = payload.optString("message", "Android Crash").take(1000),
+                    stack = payload.optString("message", "").take(3500)
+                )
                 val (ok, _) = postPayloadBlocking(appCtx, payload)
                 if (ok) {
                     pending.delete()
@@ -76,8 +87,40 @@ object AppDiagReporter {
         val appCtx = context.applicationContext
         thread(name = "sc-diag-report", isDaemon = true) {
             try {
+                postUnifiedErrorBlocking(appCtx, category = "app_error", level = level, message = message)
                 val payload = buildPayload(appCtx, level, message)
                 postPayloadBlocking(appCtx, payload)
+            } catch (_: Throwable) {}
+        }
+    }
+
+    fun reportDetailedError(
+        context: Context,
+        category: String,
+        level: String = "error",
+        message: String,
+        url: String = "",
+        httpMethod: String = "",
+        httpStatus: Int = 0,
+        stack: String = "",
+        extraContext: JSONObject? = null
+    ) {
+        if (Build.FINGERPRINT.equals("robolectric", ignoreCase = true)) return
+        if (url.contains("/api/client-errors/report")) return
+        val appCtx = context.applicationContext
+        thread(name = "sc-err-report", isDaemon = true) {
+            try {
+                postUnifiedErrorBlocking(
+                    context = appCtx,
+                    category = category,
+                    level = level,
+                    message = message,
+                    url = url,
+                    httpMethod = httpMethod,
+                    httpStatus = httpStatus,
+                    stack = stack,
+                    extraContext = extraContext
+                )
             } catch (_: Throwable) {}
         }
     }
@@ -143,6 +186,60 @@ object AppDiagReporter {
         val payload = buildPayload(context, "crash", msg)
         File(context.filesDir, PENDING_CRASH_FILE).writeText(payload.toString(), Charsets.UTF_8)
         File(context.filesDir, LAST_CRASH_FILE).writeText(msg.take(1800), Charsets.UTF_8)
+    }
+
+    private fun postUnifiedErrorBlocking(
+        context: Context,
+        category: String,
+        level: String,
+        message: String,
+        url: String = "",
+        httpMethod: String = "",
+        httpStatus: Int = 0,
+        stack: String = "",
+        extraContext: JSONObject? = null
+    ): Boolean {
+        return try {
+            val prefs = AppPrefs(context)
+            val base = prefs.serverUrl.trim().trimEnd('/')
+            val platform = when {
+                prefs.isTvDevice() -> "android-tv"
+                prefs.isTablet() -> "android-tablet"
+                else -> "android-phone"
+            }
+            val cfg = context.resources.configuration
+            val dm = context.resources.displayMetrics
+            val devInfo = "${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE}/SDK${Build.VERSION.SDK_INT}, ${dm.widthPixels}x${dm.heightPixels}px, sw${cfg.smallestScreenWidthDp}dp)"
+            val ctxObj = extraContext ?: JSONObject()
+            val payload = JSONObject().apply {
+                put("platform", platform)
+                put("category", category)
+                put("level", level)
+                put("message", message.take(1200))
+                put("url", url.take(900))
+                put("pageUrl", "android:$platform")
+                put("httpMethod", httpMethod.take(12))
+                put("httpStatus", httpStatus)
+                put("stack", stack.take(3500))
+                put("appVersion", "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+                put("deviceInfo", devInfo.take(170))
+                put("context", ctxObj)
+            }
+            val reqBuilder = Request.Builder()
+                .url("$base/video/api/client-errors/report")
+                .post(payload.toString().toRequestBody(jsonMedia))
+                .header("User-Agent", StreamCastApi.ANDROID_UA)
+                .header("X-SC-Client", "native_app")
+                .header("X-SC-Device-Id", prefs.getOrCreateDeviceId(if (prefs.isTvDevice()) "tv" else "mob"))
+            val tok = prefs.authToken.trim()
+            if (tok.isNotBlank()) {
+                reqBuilder.header("Authorization", "Bearer $tok")
+                reqBuilder.header("Cookie", "sc_auth=$tok")
+            }
+            diagClient.newCall(reqBuilder.build()).execute().use { it.isSuccessful }
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     private fun postPayloadBlocking(context: Context, payload: JSONObject): Pair<Boolean, String> {

@@ -45,7 +45,9 @@ class OfflineDownloadService : Service() {
         val thumbUrl: String,
         val durationSec: Double,
         val quality: String,
-        val token: String
+        val token: String,
+        val mode: String = "video",
+        val audioQuality: String = "opus_hi"
     )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -82,7 +84,9 @@ class OfflineDownloadService : Service() {
             thumbUrl = intent?.getStringExtra(EXTRA_THUMB_URL) ?: "",
             durationSec = intent?.getDoubleExtra(EXTRA_DURATION, 0.0) ?: 0.0,
             quality = intent?.getStringExtra(EXTRA_QUALITY) ?: prefs.offlineQuality,
-            token = intent?.getStringExtra(EXTRA_TOKEN) ?: prefs.authToken
+            token = intent?.getStringExtra(EXTRA_TOKEN) ?: prefs.authToken,
+            mode = intent?.getStringExtra(EXTRA_MODE) ?: "video",
+            audioQuality = intent?.getStringExtra(EXTRA_AUDIO_QUALITY) ?: prefs.audioDownloadQuality
         )
 
         // Android 12+ 5秒ルール厳守: onStartCommand 内で即座に startForeground 実行
@@ -156,7 +160,7 @@ class OfflineDownloadService : Service() {
 
         try {
             notifyProgress(2, "ダウンロード情報を取得中...")
-            val (pkg, errReason) = api.getOfflinePackage(job.videoId, job.quality, job.token)
+            val (pkg, errReason) = api.getOfflinePackage(job.videoId, job.quality, job.token, job.mode, job.audioQuality)
             if (pkg == null) {
                 val hint = if (errReason.contains("401")) "ログインが必要です" else errReason.ifBlank { "パッケージ取得失敗" }
                 throw IllegalStateException(hint)
@@ -165,6 +169,9 @@ class OfflineDownloadService : Service() {
             val vObj = pkg.optJSONObject("video")
             val desc = StreamCastApi.safeStr(vObj, "description")
             val realDur = vObj?.optDouble("duration", job.durationSec)?.takeIf { it > 0 } ?: job.durationSec
+            val audioFileName = File(StreamCastApi.safeStr(pkg, "audioFilename", "audio.m4a")).name.ifBlank { "audio.m4a" }
+            val audioCodec = StreamCastApi.safeStr(pkg, "audioCodec", "")
+            val audioLabel = StreamCastApi.safeStr(pkg, "audioLabel", "")
 
             val headersObj = pkg.optJSONObject("headers")
             val headers = mutableMapOf<String, String>()
@@ -190,6 +197,25 @@ class OfflineDownloadService : Service() {
                 try { downloadToFileWithRetry(job.thumbUrl, emptyMap(), repo.getThumbFile(job.videoId), allowResume = false) } catch (_: Exception) {}
             }
 
+            // 音楽のみダウンロードモード
+            if (job.mode == "audio") {
+                if (audioUrl.isBlank()) throw IllegalStateException("音声ダウンロードURLが空です")
+                var lastPct = 5
+                val totalAudio = downloadToFileWithRetry(audioUrl, headers, repo.getAudioFile(job.videoId, audioFileName), allowResume = true) { readBytes, totalBytes ->
+                    val pct = if (totalBytes > 0) 5 + ((readBytes * 94) / totalBytes).toInt()
+                    else (10 + (readBytes / (256 * 1024)).toInt()).coerceAtMost(95)
+                    if (pct >= lastPct + 3) {
+                        lastPct = pct
+                        val clamped = pct.coerceAtMost(99)
+                        updateRepo(job, realDur, "downloading", clamped, readBytes, emptyList(), desc, "", audioFileName, audioCodec, audioLabel)
+                        notifyProgress(clamped, "音楽を保存中... $clamped%")
+                    }
+                }
+                updateRepo(job, realDur, "done", 100, totalAudio, emptyList(), desc, "", audioFileName, audioCodec, audioLabel)
+                showResultNotification(job.videoId.hashCode(), "音楽の保存が完了しました", "${job.title} ($audioLabel)")
+                return
+            }
+
             // 3. 字幕 (.vtt) 保存
             val savedSubs = mutableListOf<String>()
             val subsArr = pkg.optJSONArray("subtitles")
@@ -208,15 +234,15 @@ class OfflineDownloadService : Service() {
                 }
             }
 
-            // 4. 音声専用ファイル (audio.m4a) 保存 — バックグラウンド音声再生用
+            // 4. 音声専用ファイル保存 — 音楽プレイヤー・バックグラウンド再生用
             var totalSize = 0L
             if (audioUrl.isNotBlank()) {
                 notifyProgress(8, "音声トラックを保存中...")
                 try {
-                    totalSize += downloadToFileWithRetry(audioUrl, headers, repo.getAudioFile(job.videoId), allowResume = true)
+                    totalSize += downloadToFileWithRetry(audioUrl, headers, repo.getAudioFile(job.videoId, audioFileName), allowResume = true)
                 } catch (_: Exception) {}
             }
-            updateRepo(job, realDur, "downloading", 15, totalSize, savedSubs, desc, "")
+            updateRepo(job, realDur, "downloading", 15, totalSize, savedSubs, desc, "", audioFileName, audioCodec, audioLabel)
 
             // 5. 動画本体 (.mp4) 保存（Rangeレジューム＋最大3回リトライ対応）
             if (videoUrl.isBlank()) throw IllegalStateException("動画ダウンロードURLが空です")
@@ -229,12 +255,12 @@ class OfflineDownloadService : Service() {
                     lastPct = pct
                     lastBytesEmit = readBytes
                     val clamped = pct.coerceAtMost(99)
-                    updateRepo(job, realDur, "downloading", clamped, totalSize + readBytes, savedSubs, desc, "")
+                    updateRepo(job, realDur, "downloading", clamped, totalSize + readBytes, savedSubs, desc, "", audioFileName, audioCodec, audioLabel)
                     notifyProgress(clamped, "オフライン保存中... $clamped%")
                 }
             }
 
-            updateRepo(job, realDur, "done", 100, totalSize, savedSubs, desc, "")
+            updateRepo(job, realDur, "done", 100, totalSize, savedSubs, desc, "", audioFileName, audioCodec, audioLabel)
             showResultNotification(job.videoId.hashCode(), "オフライン保存完了", job.title)
         } catch (e: Exception) {
             val msg = e.message ?: "通信エラー"
@@ -251,7 +277,10 @@ class OfflineDownloadService : Service() {
         bytes: Long,
         subs: List<String>,
         desc: String,
-        err: String
+        err: String,
+        audioFileName: String = "audio.m4a",
+        audioCodec: String = "",
+        audioLabel: String = ""
     ) {
         repo.upsert(
             OfflineVideoItem(
@@ -259,13 +288,17 @@ class OfflineDownloadService : Service() {
                 title = job.title,
                 uploaderName = job.uploaderName,
                 durationSec = dur,
-                quality = job.quality,
+                quality = if (job.mode == "audio") audioLabel.ifBlank { job.quality } else job.quality,
                 status = status,
                 progress = pct,
                 sizeBytes = bytes,
                 subtitleFiles = subs,
                 description = desc,
-                errorMessage = err
+                errorMessage = err,
+                mediaType = job.mode,
+                audioFileName = audioFileName,
+                audioCodec = audioCodec,
+                audioLabel = audioLabel
             )
         )
         OfflineDownloadManager.notifyListeners()
@@ -389,6 +422,8 @@ class OfflineDownloadService : Service() {
         private const val EXTRA_DURATION = "duration"
         private const val EXTRA_QUALITY = "quality"
         private const val EXTRA_TOKEN = "token"
+        private const val EXTRA_MODE = "mode"
+        private const val EXTRA_AUDIO_QUALITY = "audio_quality"
 
         fun enqueue(
             context: Context,
@@ -398,7 +433,9 @@ class OfflineDownloadService : Service() {
             thumbUrl: String,
             durationSec: Double,
             quality: String,
-            token: String
+            token: String,
+            mode: String = "video",
+            audioQuality: String = "opus_hi"
         ) {
             val intent = Intent(context.applicationContext, OfflineDownloadService::class.java).apply {
                 putExtra(EXTRA_VIDEO_ID, videoId)
@@ -408,6 +445,8 @@ class OfflineDownloadService : Service() {
                 putExtra(EXTRA_DURATION, durationSec)
                 putExtra(EXTRA_QUALITY, quality)
                 putExtra(EXTRA_TOKEN, token)
+                putExtra(EXTRA_MODE, mode)
+                putExtra(EXTRA_AUDIO_QUALITY, audioQuality)
             }
             ContextCompat.startForegroundService(context.applicationContext, intent)
         }

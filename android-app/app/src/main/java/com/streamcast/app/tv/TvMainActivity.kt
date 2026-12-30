@@ -536,9 +536,9 @@ class TvMainActivity : AppCompatActivity() {
         }
 
         binding.tvHeroDesc.text = when {
-            item.matchSnippet.isNotBlank() -> "💬 「${item.matchSnippet}」"
+            item.matchSnippet.isNotBlank() -> "「${item.matchSnippet}」"
             item.description.isNotBlank() -> item.description
-            item.uploader.isNotBlank() -> "配信: ${item.uploader}"
+            item.uploader.isNotBlank() -> item.uploader
             else -> "StreamCast"
         }
     }
@@ -608,25 +608,25 @@ class TvMainActivity : AppCompatActivity() {
         } else {
             actions.add("▶ 再生する" to { openTvPlayer(item.id, -1.0) })
         }
-        actions.add("ウォッチパーティーを作成（QRコード＋コード表示）" to {
+        actions.add("同時視聴を開始" to {
             launchWatchPartyForVideo(item.id, item.title)
         })
-        actions.add("☆ マイリストに追加 / 削除" to {
+        actions.add("マイリストに追加 / 削除" to {
             lifecycleScope.launch {
                 val (_, msg) = api.toggleWatchlist(item.id)
                 Toast.makeText(this@TvMainActivity, msg, Toast.LENGTH_SHORT).show()
                 loadTvHome(silent = true)
             }
         })
-        actions.add("高評価（いいね）" to {
+        actions.add("高評価" to {
             lifecycleScope.launch {
                 val (_, msg) = api.rateVideo(item.id, "like")
                 Toast.makeText(this@TvMainActivity, msg, Toast.LENGTH_SHORT).show()
             }
         })
-        actions.add("コメントを見る・投稿する" to { showVideoCommentsDialog(item.id, item.title) })
+        actions.add("コメント" to { showVideoCommentsDialog(item.id, item.title) })
         if (item.uploaderId.isNotBlank()) {
-            actions.add("チャンネルを見る (${item.uploader.ifBlank { "投稿者" }})" to {
+            actions.add("チャンネルを開く" to {
                 openChannelView(item.uploaderId, item.uploader)
             })
         }
@@ -811,14 +811,24 @@ class TvMainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             val data = api.getTvHome()
             if (prefs.authToken.isNotBlank()) {
-                cachedWatchHistory = api.getWatchHistory(false)
                 val boot = api.getBootstrap()
-                boot?.optJSONArray("profiles")?.let { cachedProfiles = it }
-                boot?.optJSONObject("activeProfile")?.let { ap ->
-                    val apName = StreamCastApi.safeStr(ap, "name")
-                    if (apName.isNotBlank()) {
-                        prefs.activeProfileName = apName
-                        updateLoginLabel()
+                if (boot != null && !boot.optBoolean("authenticated", false)) {
+                    prefs.authToken = ""
+                    prefs.cachedUserJson = ""
+                    cachedWatchHistory = JSONArray()
+                    cachedProfiles = JSONArray()
+                    com.streamcast.app.network.PresenceSessionManager.disconnect()
+                    updateLoginLabel()
+                    Toast.makeText(this@TvMainActivity, "セッションの有効期限が切れました。再ログインしてください", Toast.LENGTH_LONG).show()
+                } else {
+                    cachedWatchHistory = api.getWatchHistory(false)
+                    boot?.optJSONArray("profiles")?.let { cachedProfiles = it }
+                    boot?.optJSONObject("activeProfile")?.let { ap ->
+                        val apName = StreamCastApi.safeStr(ap, "name")
+                        if (apName.isNotBlank()) {
+                            prefs.activeProfileName = apName
+                            updateLoginLabel()
+                        }
                     }
                 }
             } else {

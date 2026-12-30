@@ -1,0 +1,456 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <title>フレンド - StreamCast</title>
+    <link rel="manifest" href="/video/manifest.json">
+    <meta name="theme-color" content="#080c14">
+    <link rel="icon" type="image/svg+xml" href="/video/favicon.svg">
+    <link rel="icon" type="image/png" sizes="32x32" href="/video/favicon-32x32.png">
+    <link rel="apple-touch-icon" sizes="180x180" href="/video/apple-touch-icon.png">
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css">
+    <script src="/video/common.js"></script>
+    <style>
+        body {
+            background-color: #080c14;
+            color: #f3f4f6;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Hiragino Sans", "Noto Sans JP", sans-serif;
+            min-height: 100vh;
+        }
+        .card {
+            background: #101829;
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            border-radius: 16px;
+        }
+        .switch-input {
+            appearance: none;
+            width: 40px;
+            height: 22px;
+            border-radius: 999px;
+            background: rgba(255, 255, 255, 0.14);
+            position: relative;
+            cursor: pointer;
+            transition: background 0.18s ease;
+            flex-shrink: 0;
+        }
+        .switch-input::after {
+            content: "";
+            position: absolute;
+            top: 3px;
+            left: 3px;
+            width: 16px;
+            height: 16px;
+            border-radius: 50%;
+            background: #fff;
+            transition: transform 0.18s ease;
+        }
+        .switch-input:checked {
+            background: #00a8e1;
+        }
+        .switch-input:checked::after {
+            transform: translateX(18px);
+        }
+    </style>
+</head>
+<body class="pb-16">
+    <header class="sticky top-0 z-40 h-14 bg-[#080c14]/95 backdrop-blur-xl border-b border-white/10 px-4 sm:px-6 flex items-center justify-between gap-3">
+        <div class="flex items-center gap-3 min-w-0">
+            <a href="/video/" class="w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white text-sm transition-colors shrink-0" title="ホーム">
+                <i class="fas fa-arrow-left"></i>
+            </a>
+            <a href="/video/" class="flex items-center gap-1.5 shrink-0">
+                <i class="fas fa-play-circle text-[#00a8e1] text-lg"></i>
+                <span class="text-lg font-black tracking-tight text-white">Stream<span class="text-[#00a8e1]">Cast</span></span>
+            </a>
+            <span class="text-sm font-bold text-gray-300 border-l border-white/15 pl-3">フレンド</span>
+        </div>
+
+        <div class="flex items-center gap-2 shrink-0">
+            <button type="button" id="btn-refresh" class="h-9 px-3 rounded-full bg-white/10 hover:bg-white/15 text-xs font-bold text-gray-200 flex items-center gap-1.5 transition-colors">
+                <i class="fas fa-sync-alt text-[11px]"></i>
+                <span class="hidden sm:inline">更新</span>
+            </button>
+            <a href="/video/" class="h-9 px-3.5 rounded-full bg-white/10 hover:bg-white/15 text-xs font-bold text-white flex items-center gap-1.5 transition-colors">
+                <i class="fas fa-home text-[11px]"></i>
+                <span class="hidden sm:inline">ホーム</span>
+            </a>
+        </div>
+    </header>
+
+    <main class="max-w-4xl mx-auto px-4 sm:px-6 pt-6 space-y-5">
+        <!-- 未ログイン表示 -->
+        <section id="auth-required" class="hidden card p-10 text-center space-y-4">
+            <div class="w-12 h-12 mx-auto rounded-full bg-[#00a8e1]/15 text-[#00a8e1] flex items-center justify-center text-xl">
+                <i class="fas fa-user-friends"></i>
+            </div>
+            <h1 class="text-lg font-bold text-white">ログインが必要です</h1>
+            <p class="text-xs text-gray-400">フレンド管理やオンライン端末の確認にはログインしてください。</p>
+            <div>
+                <a href="/video/login.html" class="inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-[#00a8e1] hover:bg-[#1a98ff] text-black text-xs font-bold transition-colors">
+                    ログイン
+                </a>
+            </div>
+        </section>
+
+        <div id="friends-content" class="hidden space-y-5">
+            <!-- 上段: フレンドコード + 申請フォーム -->
+            <section class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div class="card p-5 flex flex-col justify-between gap-3">
+                    <div class="text-xs font-bold text-gray-400">自分のフレンドコード</div>
+                    <div class="flex items-center justify-between gap-3 bg-black/35 border border-white/10 rounded-xl px-4 py-3">
+                        <code id="my-friend-code" class="text-lg font-black text-[#00a8e1] tracking-wider select-all">---</code>
+                        <button type="button" id="btn-copy-code" class="px-3 py-1.5 rounded-lg bg-[#00a8e1]/15 hover:bg-[#00a8e1]/25 text-[#00a8e1] text-xs font-bold transition-colors shrink-0">
+                            コピー
+                        </button>
+                    </div>
+                </div>
+
+                <div class="card p-5 flex flex-col justify-between gap-3">
+                    <div class="text-xs font-bold text-gray-400">フレンドを追加</div>
+                    <form id="add-friend-form" class="flex gap-2">
+                        <input id="add-friend-input" type="text" placeholder="ユーザー名またはフレンドコード" class="flex-1 min-w-0 bg-black/40 border border-white/15 focus:border-[#00a8e1] rounded-xl px-3.5 py-2.5 text-sm text-white placeholder-gray-500 focus:outline-none">
+                        <button type="submit" class="px-5 py-2.5 rounded-xl bg-[#00a8e1] hover:bg-[#1a98ff] text-black text-xs font-extrabold transition-colors shrink-0">
+                            申請
+                        </button>
+                    </form>
+                    <div id="add-friend-msg" class="text-xs min-h-[16px] text-[#00a8e1]"></div>
+                </div>
+            </section>
+
+            <!-- 届いているフレンド申請 -->
+            <section id="incoming-section" class="hidden card p-5 space-y-3 border-amber-400/30">
+                <div class="flex items-center justify-between">
+                    <h2 class="text-sm font-bold text-amber-300">届いている申請</h2>
+                    <span id="incoming-count" class="text-xs font-mono text-amber-300">0</span>
+                </div>
+                <div id="incoming-list" class="space-y-2"></div>
+            </section>
+
+            <!-- オンライン一覧 (自分の端末 + オンライン中のフレンド) -->
+            <section class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <div class="card p-5 space-y-3">
+                    <div class="flex items-center justify-between">
+                        <h2 class="text-sm font-bold text-white">自分のオンライン端末</h2>
+                        <span id="own-dev-count" class="text-xs font-mono text-gray-400">0</span>
+                    </div>
+                    <div id="own-devices-list" class="space-y-2 text-xs text-gray-400">読み込み中...</div>
+                </div>
+
+                <div class="card p-5 space-y-3">
+                    <div class="flex items-center justify-between">
+                        <h2 class="text-sm font-bold text-white">オンラインのフレンド</h2>
+                        <span id="online-friends-count" class="text-xs font-mono text-emerald-400">0</span>
+                    </div>
+                    <div id="online-friends-list" class="space-y-2 text-xs text-gray-400">読み込み中...</div>
+                </div>
+            </section>
+
+            <!-- フレンド一覧 -->
+            <section class="card p-5 space-y-3">
+                <div class="flex items-center justify-between">
+                    <h2 class="text-sm font-bold text-white">フレンド一覧</h2>
+                    <span id="friends-count" class="text-xs font-mono text-gray-400">0</span>
+                </div>
+                <div id="friends-list" class="space-y-2 text-xs text-gray-400">読み込み中...</div>
+            </section>
+
+            <!-- 送信済みの申請 -->
+            <section id="outgoing-section" class="hidden card p-5 space-y-3">
+                <div class="flex items-center justify-between">
+                    <h2 class="text-sm font-bold text-gray-300">送信済みの申請</h2>
+                    <span id="outgoing-count" class="text-xs font-mono text-gray-400">0</span>
+                </div>
+                <div id="outgoing-list" class="space-y-2"></div>
+            </section>
+
+            <!-- 設定 -->
+            <section class="card p-5 space-y-4">
+                <h2 class="text-sm font-bold text-white">プライバシー設定</h2>
+                <div class="divide-y divide-white/10 text-sm">
+                    <label class="flex items-center justify-between gap-4 py-3 first:pt-0 cursor-pointer">
+                        <span class="text-gray-200">フレンドとの同時視聴</span>
+                        <input type="checkbox" id="set-allow-wp" class="switch-input" checked>
+                    </label>
+                    <label class="flex items-center justify-between gap-4 py-3 cursor-pointer">
+                        <span class="text-gray-200">オンライン状態を表示</span>
+                        <input type="checkbox" id="set-show-online" class="switch-input" checked>
+                    </label>
+                    <label class="flex items-center justify-between gap-4 py-3 cursor-pointer">
+                        <span class="text-gray-200">フレンド申請を受け付ける</span>
+                        <input type="checkbox" id="set-allow-req" class="switch-input" checked>
+                    </label>
+                    <div class="flex items-center justify-between gap-4 py-3 last:pb-0">
+                        <div class="flex items-center gap-3">
+                            <span class="text-gray-200">通知音</span>
+                            <button type="button" id="btn-test-notify-sound" class="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/15 text-[11px] font-bold text-[#00a8e1] transition-colors">テスト</button>
+                        </div>
+                        <input type="checkbox" id="set-notify-sound" class="switch-input" checked>
+                    </div>
+                </div>
+            </section>
+        </div>
+    </main>
+
+    <script>
+        function esc(s) {
+            return String(s == null ? '' : s)
+                .replace(/&/g, '&amp;').replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+        }
+
+        function platLabel(p) {
+            if (p === 'windows') return 'Windows';
+            if (p === 'android_tv') return 'TV';
+            if (p === 'android') return 'Android';
+            if (p === 'ipad') return 'iPad';
+            return 'Web';
+        }
+
+        function getBrowserDeviceId() {
+            try {
+                let id = localStorage.getItem('sc_browser_device_id');
+                if (!id) {
+                    id = 'web_' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+                    localStorage.setItem('sc_browser_device_id', id);
+                }
+                return id;
+            } catch {
+                return '';
+            }
+        }
+
+        function toast(msg, color = '#00a8e1') {
+            if (typeof window.scShowFloatingToast === 'function') {
+                window.scShowFloatingToast(msg, color);
+                return;
+            }
+            const el = document.createElement('div');
+            el.style.cssText = `position:fixed;bottom:24px;left:50%;transform:translateX(-50%);z-index:9999;padding:10px 18px;border-radius:999px;background:#0f172a;border:1px solid ${color};color:#fff;font-size:12.5px;font-weight:700;box-shadow:0 12px 30px rgba(0,0,0,0.5);`;
+            el.textContent = msg;
+            document.body.appendChild(el);
+            setTimeout(() => el.remove(), 2600);
+        }
+
+        async function loadFriendsPage() {
+            const authEl = document.getElementById('auth-required');
+            const contentEl = document.getElementById('friends-content');
+
+            try {
+                const meRes = await fetch('/video/api/auth/me', { cache: 'no-store' });
+                const me = await meRes.json().catch(() => ({}));
+                if (!me || !me.loggedIn) {
+                    authEl.classList.remove('hidden');
+                    contentEl.classList.add('hidden');
+                    return;
+                }
+                authEl.classList.add('hidden');
+                contentEl.classList.remove('hidden');
+
+                const [fRes, pRes] = await Promise.all([
+                    fetch('/video/api/friends', { cache: 'no-store' }),
+                    fetch(`/video/api/presence/devices?excludeDeviceId=${encodeURIComponent(getBrowserDeviceId())}`, { cache: 'no-store' })
+                ]);
+                if (!fRes.ok) return;
+                const d = await fRes.json();
+                const p = pRes.ok ? await pRes.json() : { ownDevices: [] };
+
+                document.getElementById('my-friend-code').textContent = d.myFriendCode || '---';
+                const s = d.settings || {};
+                document.getElementById('set-allow-wp').checked = s.allow_friend_watch_party !== false;
+                document.getElementById('set-show-online').checked = s.show_online_status !== false;
+                document.getElementById('set-allow-req').checked = s.allow_friend_requests !== false;
+
+                // 届いている申請
+                const incoming = Array.isArray(d.incoming) ? d.incoming : [];
+                const incSec = document.getElementById('incoming-section');
+                document.getElementById('incoming-count').textContent = String(incoming.length);
+                if (incoming.length > 0) {
+                    incSec.classList.remove('hidden');
+                    document.getElementById('incoming-list').innerHTML = incoming.map(r => `
+                        <div class="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl bg-amber-500/10 border border-amber-400/25">
+                            <div class="min-w-0">
+                                <div class="text-sm font-bold text-white truncate">${esc(r.displayName || r.username)}</div>
+                                <div class="text-[11px] text-gray-400">@${esc(r.username)}</div>
+                            </div>
+                            <div class="flex items-center gap-2 shrink-0">
+                                <button type="button" data-accept="${r.friendshipId}" class="px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-black text-xs font-extrabold transition-colors">承認</button>
+                                <button type="button" data-decline="${r.friendshipId}" class="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-gray-200 text-xs font-bold transition-colors">辞退</button>
+                            </div>
+                        </div>
+                    `).join('');
+                } else {
+                    incSec.classList.add('hidden');
+                }
+
+                // 自分のオンライン端末
+                const ownDevs = Array.isArray(p.ownDevices) ? p.ownDevices : [];
+                document.getElementById('own-dev-count').textContent = String(ownDevs.length);
+                document.getElementById('own-devices-list').innerHTML = ownDevs.length
+                    ? ownDevs.map(dev => {
+                        const joined = Boolean(dev.inParty);
+                        return `
+                        <div class="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl ${joined ? 'bg-sky-500/15 border border-sky-400/50' : 'bg-white/[0.04] border border-white/10'}">
+                            <div class="min-w-0">
+                                <div class="flex items-center gap-2">
+                                    <span class="w-2 h-2 rounded-full ${joined ? 'bg-sky-400' : 'bg-emerald-400'} shrink-0"></span>
+                                    <span class="text-sm font-bold text-white truncate">${esc(dev.deviceName)}</span>
+                                </div>
+                                <div class="text-[11px] ${joined ? 'text-sky-300' : 'text-gray-400'} mt-0.5">${platLabel(dev.platform)}${joined ? ' · 参加中' : (dev.activity && dev.activity.videoTitle ? ' · 視聴中: ' + esc(dev.activity.videoTitle) : ' · オンライン')}</div>
+                            </div>
+                            ${joined
+                                ? `<span class="px-3 py-1 rounded-lg bg-sky-500/25 border border-sky-400/50 text-sky-300 text-xs font-extrabold shrink-0">参加中</span>`
+                                : (dev.activity && dev.activity.videoId ? `<a href="/video/watch.html?id=${encodeURIComponent(dev.activity.videoId)}" class="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-white text-xs font-bold shrink-0">開く</a>` : '')
+                            }
+                        </div>`;
+                    }).join('')
+                    : '<div class="py-4 text-center text-gray-500">オンラインの端末はありません</div>';
+
+                // フレンド一覧 & オンラインのフレンド
+                const friends = Array.isArray(d.friends) ? d.friends : [];
+                const onlineFriends = friends.filter(f => f.online);
+                document.getElementById('online-friends-count').textContent = String(onlineFriends.length);
+                document.getElementById('online-friends-list').innerHTML = onlineFriends.length
+                    ? onlineFriends.map(f => `
+                        <div class="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl bg-emerald-500/[0.07] border border-emerald-500/20">
+                            <div class="min-w-0">
+                                <div class="flex items-center gap-2">
+                                    <span class="w-2 h-2 rounded-full bg-emerald-400 shrink-0"></span>
+                                    <span class="text-sm font-bold text-white truncate">${esc(f.displayName || f.username)}</span>
+                                </div>
+                                <div class="text-[11px] text-gray-300 mt-0.5 truncate">${f.activity && f.activity.videoTitle ? '視聴中: ' + esc(f.activity.videoTitle) : 'オンライン'}</div>
+                            </div>
+                            ${f.activity && f.activity.videoId ? `<a href="/video/watch.html?id=${encodeURIComponent(f.activity.videoId)}" class="px-3 py-1.5 rounded-lg bg-[#00a8e1] hover:bg-[#1a98ff] text-black text-xs font-extrabold shrink-0">視聴</a>` : ''}
+                        </div>
+                    `).join('')
+                    : '<div class="py-4 text-center text-gray-500">オンラインのフレンドはいません</div>';
+
+                document.getElementById('friends-count').textContent = String(friends.length);
+                document.getElementById('friends-list').innerHTML = friends.length
+                    ? friends.map(f => `
+                        <div class="flex items-center justify-between gap-3 px-3.5 py-3 rounded-xl bg-white/[0.03] border border-white/10">
+                            <div class="flex items-center gap-3 min-w-0">
+                                <span class="w-2.5 h-2.5 rounded-full ${f.online ? 'bg-emerald-400' : 'bg-gray-600'} shrink-0"></span>
+                                <div class="min-w-0">
+                                    <div class="flex items-center gap-2">
+                                        <a href="/video/channel.html?id=${encodeURIComponent(f.userId)}" class="text-sm font-bold text-white hover:text-[#00a8e1] truncate transition-colors">${esc(f.displayName || f.username)}</a>
+                                        <span class="text-[11px] text-gray-500">@${esc(f.username)}</span>
+                                    </div>
+                                    <div class="text-[11px] text-gray-400 mt-0.5 truncate">
+                                        ${f.online ? (f.activity && f.activity.videoTitle ? '視聴中: ' + esc(f.activity.videoTitle) : 'オンライン') : 'オフライン'}${!f.allowFriendWatchParty ? ' · 同時視聴オフ' : ''}
+                                    </div>
+                                </div>
+                            </div>
+                            <button type="button" data-remove="${f.userId}" class="px-3 py-1.5 rounded-lg border border-red-500/30 hover:bg-red-500/15 text-red-400 text-xs font-bold shrink-0 transition-colors">解除</button>
+                        </div>
+                    `).join('')
+                    : '<div class="py-6 text-center text-gray-500">フレンドはいません</div>';
+
+                // 送信済みの申請
+                const outgoing = Array.isArray(d.outgoing) ? d.outgoing : [];
+                const outSec = document.getElementById('outgoing-section');
+                document.getElementById('outgoing-count').textContent = String(outgoing.length);
+                if (outgoing.length > 0) {
+                    outSec.classList.remove('hidden');
+                    document.getElementById('outgoing-list').innerHTML = outgoing.map(r => `
+                        <div class="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl bg-white/[0.03] border border-white/10">
+                            <div class="min-w-0">
+                                <div class="text-sm font-bold text-white truncate">${esc(r.displayName || r.username)}</div>
+                                <div class="text-[11px] text-gray-500">@${esc(r.username)} · 承認待ち</div>
+                            </div>
+                        </div>
+                    `).join('');
+                } else {
+                    outSec.classList.add('hidden');
+                }
+
+                // イベントバインド
+                document.querySelectorAll('[data-accept]').forEach(btn => {
+                    btn.onclick = async () => {
+                        await fetch(`/video/api/friends/${btn.dataset.accept}/accept`, { method: 'POST' });
+                        toast('承認しました', '#10b981');
+                        loadFriendsPage();
+                    };
+                });
+                document.querySelectorAll('[data-decline]').forEach(btn => {
+                    btn.onclick = async () => {
+                        await fetch(`/video/api/friends/${btn.dataset.decline}/decline`, { method: 'POST' });
+                        loadFriendsPage();
+                    };
+                });
+                document.querySelectorAll('[data-remove]').forEach(btn => {
+                    btn.onclick = async () => {
+                        if (!confirm('フレンドを解除しますか？')) return;
+                        await fetch(`/video/api/friends/${btn.dataset.remove}`, { method: 'DELETE' });
+                        toast('解除しました', '#94a3b8');
+                        loadFriendsPage();
+                    };
+                });
+            } catch {}
+        }
+
+        document.getElementById('btn-refresh').onclick = () => loadFriendsPage();
+        document.getElementById('btn-copy-code').onclick = () => {
+            const code = document.getElementById('my-friend-code').textContent.trim();
+            if (!code || code === '---') return;
+            navigator.clipboard?.writeText(code);
+            toast('コピーしました', '#10b981');
+        };
+        document.getElementById('add-friend-form').onsubmit = async (e) => {
+            e.preventDefault();
+            const inp = document.getElementById('add-friend-input');
+            const msgEl = document.getElementById('add-friend-msg');
+            const q = (inp.value || '').trim();
+            if (!q) return;
+            const res = await fetch('/video/api/friends/request', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ query: q })
+            });
+            const d = await res.json().catch(() => ({}));
+            msgEl.textContent = d.message || d.error || '';
+            msgEl.className = `text-xs min-h-[16px] ${res.ok ? 'text-emerald-400' : 'text-red-400'}`;
+            if (res.ok) {
+                inp.value = '';
+                loadFriendsPage();
+            }
+        };
+
+        async function saveFriendSettings() {
+            await fetch('/video/api/friends/settings', {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    allow_friend_watch_party: document.getElementById('set-allow-wp').checked,
+                    show_online_status: document.getElementById('set-show-online').checked,
+                    allow_friend_requests: document.getElementById('set-allow-req').checked
+                })
+            });
+            toast('保存しました', '#10b981');
+        }
+        document.getElementById('set-allow-wp').onchange = saveFriendSettings;
+        document.getElementById('set-show-online').onchange = saveFriendSettings;
+        document.getElementById('set-allow-req').onchange = saveFriendSettings;
+
+        const notifySoundEl = document.getElementById('set-notify-sound');
+        if (notifySoundEl && window.StreamCastSound) {
+            notifySoundEl.checked = window.StreamCastSound.isEnabled();
+            notifySoundEl.onchange = () => {
+                window.StreamCastSound.setEnabled(notifySoundEl.checked);
+                if (notifySoundEl.checked) window.StreamCastSound.play('invite', { force: true });
+                toast(notifySoundEl.checked ? '通知音をオンにしました' : '通知音をオフにしました', '#10b981');
+            };
+        }
+        const testSoundBtn = document.getElementById('btn-test-notify-sound');
+        if (testSoundBtn) {
+            testSoundBtn.onclick = () => {
+                if (window.StreamCastSound) window.StreamCastSound.play('invite', { force: true });
+            };
+        }
+
+        loadFriendsPage();
+        setInterval(loadFriendsPage, 20000);
+    </script>
+</body>
+</html>

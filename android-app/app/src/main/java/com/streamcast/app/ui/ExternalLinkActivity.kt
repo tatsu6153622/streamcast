@@ -240,7 +240,7 @@ class ExternalLinkActivity : AppCompatActivity() {
             textView: TextView,
             rawText: String,
             serverUrl: String,
-            maxUrlLen: Int = 52,
+            maxUrlLen: Int = 34,
             onPlainTap: (() -> Unit)? = null
         ) {
             val serverHost = try { Uri.parse(serverUrl).host?.lowercase().orEmpty() } catch (_: Exception) { "" }
@@ -265,7 +265,8 @@ class ExternalLinkActivity : AppCompatActivity() {
 
                 val safeUri = parseSafeHttpUri(rawUrl)
                 if (safeUri != null) {
-                    val display = if (rawUrl.length > maxUrlLen) rawUrl.take(maxUrlLen - 1) + "…" else rawUrl
+                    val compact = rawUrl.replace(Regex("^https?://(?:www\\.)?", RegexOption.IGNORE_CASE), "")
+                    val display = if (compact.length > maxUrlLen) compact.take(maxUrlLen - 1) + "…" else compact
                     val spanStart = ssb.length
                     ssb.append(display)
                     val spanEnd = ssb.length

@@ -78,17 +78,17 @@
 
                     <div>
                         <label class="block text-xs font-bold text-gray-300 mb-1">タイトル <span class="text-red-400">*</span></label>
-                        <input id="title" type="text" placeholder="タイトルを入力（空欄時はファイル名を使用）" class="w-full bg-black/40 border border-white/10 p-3 rounded-lg text-sm text-white focus:outline-none focus:border-[#00a8e1]">
+                        <input id="title" type="text" placeholder="タイトル" class="w-full bg-black/40 border border-white/10 p-3 rounded-lg text-sm text-white focus:outline-none focus:border-[#00a8e1]">
                     </div>
 
                     <div>
                         <label class="block text-xs font-bold text-gray-300 mb-1">説明文</label>
-                        <textarea id="description" placeholder="動画の概要やメモを入力" rows="3" class="w-full bg-black/40 border border-white/10 p-3 rounded-lg text-sm text-white focus:outline-none focus:border-[#00a8e1] resize-none"></textarea>
+                        <textarea id="description" placeholder="概要を入力" rows="3" class="w-full bg-black/40 border border-white/10 p-3 rounded-lg text-sm text-white focus:outline-none focus:border-[#00a8e1] resize-none"></textarea>
                     </div>
 
                     <div>
                         <label class="block text-xs font-bold text-gray-300 mb-1">タグ</label>
-                        <input id="tags" type="text" placeholder="カンマ区切り (例: アニメ, 音楽, ライブ)" class="w-full bg-black/40 border border-white/10 p-2.5 rounded-lg text-xs text-white focus:outline-none focus:border-[#00a8e1]">
+                        <input id="tags" type="text" placeholder="カンマ区切りで入力" class="w-full bg-black/40 border border-white/10 p-2.5 rounded-lg text-xs text-white focus:outline-none focus:border-[#00a8e1]">
                     </div>
 
                     <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -107,8 +107,8 @@
                         <div>
                             <label class="block text-xs font-bold text-gray-300 mb-1">視聴制限</label>
                             <select id="rating" class="w-full bg-black/40 border border-white/10 p-2.5 rounded-lg text-xs text-white focus:outline-none focus:border-[#00a8e1]">
-                                <option value="G">全年齢 (G)</option>
-                                <option value="PG-12">12歳以上推奨 (PG-12)</option>
+                                <option value="G">全年齢</option>
+                                <option value="PG-12">PG12</option>
                                 <option value="R15+">R15+</option>
                                 <option value="R18+">R18+</option>
                             </select>
@@ -120,10 +120,11 @@
                         <select id="visibility" onchange="toggleVis()" class="w-full bg-black/40 border border-white/10 p-2.5 rounded-lg text-xs text-white focus:outline-none focus:border-[#00a8e1]">
                             <option value="public">公開</option>
                             <option value="scheduled">予約公開</option>
-                            <option value="shared">限定公開（URLを知っている人のみ）</option>
+                            <option value="shared">限定公開</option>
+                            <option value="friends">フレンド限定</option>
                             <option value="specific">指定ユーザーのみ</option>
                             <option value="password">パスワード保護</option>
-                            <option value="private">非公開（自分のみ）</option>
+                            <option value="private">非公開</option>
                         </select>
                     </div>
 
@@ -138,7 +139,7 @@
                     <!-- チャプター登録 -->
                     <div class="bg-black/30 border border-white/10 rounded-lg p-3 space-y-2">
                         <div class="flex items-center justify-between">
-                            <label class="text-xs font-bold text-gray-200">チャプター（任意）</label>
+                            <label class="text-xs font-bold text-gray-200">チャプター</label>
                             <button type="button" onclick="addUploadChapterRow()" class="bg-white/10 hover:bg-white/15 text-gray-200 border border-white/10 px-2.5 py-1 rounded-md text-[11px] font-semibold">
                                 + 追加
                             </button>
@@ -148,28 +149,25 @@
 
                     <!-- 管理者専用: 変換方式 -->
                     <div id="admin-transcode-mode-box" class="hidden bg-black/30 border border-white/10 rounded-lg p-3 space-y-1.5">
-                        <label class="block text-xs font-bold text-gray-200">変換方式（管理者設定）</label>
+                        <label class="block text-xs font-bold text-gray-200">変換方式</label>
                         <select id="transcode_mode" class="w-full bg-black/50 border border-white/15 p-2 rounded-lg text-xs text-white focus:outline-none focus:border-[#00a8e1]">
-                            <option value="">既定の設定を使用</option>
-                            <option value="pre">事前変換（全画質を先に生成）</option>
-                            <option value="ondemand">オンデマンド変換（視聴時に変換）</option>
+                            <option value="">既定の設定</option>
+                            <option value="pre">事前変換</option>
+                            <option value="ondemand">オンデマンド変換</option>
                         </select>
                     </div>
 
-                    <!-- 管理者専用: AI 概要・タグ・チャプター自動生成オプション -->
+                    <!-- AI 概要・タグ・チャプター自動生成 -->
                     <div id="admin-ai-auto-analyze-box" class="hidden bg-sky-500/10 border border-sky-500/30 rounded-lg p-3">
-                        <label class="flex items-start gap-2.5 cursor-pointer text-xs text-gray-200">
-                            <input type="checkbox" id="ai_auto_analyze" class="mt-0.5 rounded accent-[#00a8e1]">
-                            <span>
-                                <span class="font-bold text-sky-300 block">AI で概要・タグ・チャプターを自動生成して追記する</span>
-                                <span class="text-[11px] text-gray-400">登録後、元の概要欄の下に AI 要約と「AI によって自動生成されました」の注記を自動で追記保存します。</span>
-                            </span>
+                        <label class="flex items-center gap-2.5 cursor-pointer text-xs text-gray-200">
+                            <input type="checkbox" id="ai_auto_analyze" class="rounded accent-[#00a8e1]">
+                            <span class="font-bold text-sky-300">概要・タグ・チャプターを自動生成</span>
                         </label>
                     </div>
 
                     <!-- 予約公開日時ピッカー -->
                     <div id="scheduled_container" class="hidden">
-                        <label class="block text-xs font-bold text-[#ff9900] mb-1">公開予定日時 (カレンダーから指定)</label>
+                        <label class="block text-xs font-bold text-[#ff9900] mb-1">公開予定日時</label>
                         <input id="scheduled_at" type="datetime-local" class="w-full bg-black/40 border border-[#ff9900]/40 p-2.5 rounded-lg text-xs text-white focus:outline-none focus:border-[#ff9900]">
                     </div>
 
@@ -179,7 +177,7 @@
                         <input id="video_pwd" type="text" placeholder="視聴用パスワード" class="w-full bg-black/40 border border-[#00a8e1]/40 p-2.5 rounded-lg text-xs text-white focus:outline-none">
                         <label class="flex items-center gap-2 text-xs text-gray-300">
                             <input type="checkbox" id="show_on_home" class="rounded text-[#00a8e1] focus:ring-0 bg-black/40 border-white/20">
-                            ホームや検索結果に表示する (サムネイルは表示、再生時にパスワード要求)
+                            ホームや検索結果に表示する
                         </label>
                     </div>
 
@@ -203,7 +201,7 @@
                             <div id="dropzone" onclick="document.getElementById('videoFile').click()" class="border-2 border-dashed border-white/15 hover:border-[#00a8e1] rounded-xl p-8 flex flex-col items-center justify-center cursor-pointer bg-black/20 hover:bg-black/35 transition-colors text-center">
                                 <i class="fas fa-cloud-upload-alt text-4xl text-gray-500 mb-3"></i>
                                 <p class="text-sm font-bold text-gray-200">動画ファイルをドロップ</p>
-                                <p class="text-xs text-gray-500 mt-1">またはクリックして選択 (MP4, MOV, MKV, WebM)</p>
+                                <p class="text-xs text-gray-500 mt-1">またはクリックして選択</p>
                                 <input type="file" id="videoFile" accept="video/*" class="hidden" onchange="handleFileSelect(event)">
                             </div>
                             <div id="file-info" class="hidden p-3 bg-black/40 border border-white/10 rounded-lg flex items-center justify-between text-xs">
@@ -215,58 +213,52 @@
                         <!-- Web動画ダウンロード -->
                         <div id="panel-yt" class="hidden space-y-4">
                             <div>
-                                <label class="block text-xs font-bold text-gray-300 mb-1">動画 / プレイリスト / チャンネル URL</label>
+                                <label class="block text-xs font-bold text-gray-300 mb-1">URL</label>
                                 <div class="flex gap-2">
-                                    <input id="yt_url" type="text" oninput="onYtUrlInput()" placeholder="動画URL, YouTubeチャンネル(@...), 再生リスト, ABEMAシリーズ等" class="flex-1 bg-black/40 border border-white/10 p-3 rounded-lg text-sm text-white focus:outline-none focus:border-[#00a8e1]">
+                                    <input id="yt_url" type="text" oninput="onYtUrlInput()" placeholder="動画・再生リスト・チャンネルURL" class="flex-1 bg-black/40 border border-white/10 p-3 rounded-lg text-sm text-white focus:outline-none focus:border-[#00a8e1]">
                                     <button type="button" onclick="detectWebStream()" id="btn-detect-stream" class="bg-white/10 hover:bg-white/15 text-gray-200 border border-white/15 px-3 rounded-lg text-xs font-bold whitespace-nowrap">
                                         URL解析
                                     </button>
                                 </div>
                                 <div id="detect-stream-result" class="hidden mt-2 p-2.5 rounded-lg bg-black/40 border border-white/10 text-[11px] space-y-1.5"></div>
-                                <p class="text-[11px] text-gray-500 mt-1.5">
-                                    主な対応: YouTube (単体/プレイリスト/チャンネル) / TVer / ABEMA / ニコニコ動画 / X / Vimeo / 直リンク
-                                </p>
                             </div>
 
-                            <!-- 取得範囲切替 (単体 / プレイリスト・チャンネル一括) -->
+                            <!-- 取得範囲切替 -->
                             <div class="bg-black/30 border border-white/10 rounded-xl p-3.5 space-y-3">
                                 <div class="flex items-center justify-between flex-wrap gap-2">
-                                    <span class="text-xs font-bold text-gray-200">取得モード (yt-dlp)</span>
+                                    <span class="text-xs font-bold text-gray-200">取得モード</span>
                                     <div class="flex items-center gap-2 text-xs">
                                         <label class="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-black/40 border border-white/10 cursor-pointer">
                                             <input type="radio" name="yt_download_mode" value="single" checked onchange="setYtDownloadMode('single', true)">
-                                            <span>単体動画 (1本)</span>
+                                            <span>単体</span>
                                         </label>
                                         <label class="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-black/40 border border-white/10 cursor-pointer">
                                             <input type="radio" name="yt_download_mode" value="batch" onchange="setYtDownloadMode('batch', true)">
-                                            <span class="text-[#0ea5e9] font-semibold">チャンネル / プレイリスト一括</span>
+                                            <span class="text-[#0ea5e9] font-semibold">一括取得</span>
                                         </label>
                                     </div>
                                 </div>
 
                                 <div id="batch-options-box" class="hidden pt-2 border-t border-white/10 space-y-3 text-xs">
-                                    <p class="text-[11px] text-[#0ea5e9]">
-                                        <i class="fas fa-list mr-1"></i> チャンネル・再生リスト・ABEMA作品URLから全話を取得してプレイリストへ登録します。
-                                    </p>
                                     <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                                         <div>
                                             <label class="block text-[11px] font-bold text-gray-300 mb-1">追加先プレイリスト</label>
                                             <select id="batch_target_playlist" onchange="toggleBatchPlaylistNameInput()" class="w-full bg-black/50 border border-white/15 rounded-lg p-2 text-xs text-white focus:outline-none focus:border-[#0ea5e9]">
-                                                <option value="">新規プレイリストを作成</option>
+                                                <option value="">新規作成</option>
                                             </select>
                                         </div>
                                         <div id="batch-new-pl-name-wrap">
-                                            <label class="block text-[11px] font-bold text-gray-300 mb-1">自動作成するプレイリスト名（任意）</label>
-                                            <input id="batch_playlist_title" type="text" placeholder="空欄ならチャンネル・再生リスト名を自動使用" class="w-full bg-black/50 border border-white/15 rounded-lg p-2 text-xs text-white focus:outline-none focus:border-[#0ea5e9]">
+                                            <label class="block text-[11px] font-bold text-gray-300 mb-1">プレイリスト名</label>
+                                            <input id="batch_playlist_title" type="text" placeholder="空欄で自動設定" class="w-full bg-black/50 border border-white/15 rounded-lg p-2 text-xs text-white focus:outline-none focus:border-[#0ea5e9]">
                                         </div>
                                     </div>
                                     <div class="grid grid-cols-2 gap-3">
                                         <div>
-                                            <label class="block text-[11px] font-bold text-gray-300 mb-1">追加先シーズン番号</label>
+                                            <label class="block text-[11px] font-bold text-gray-300 mb-1">シーズン番号</label>
                                             <input id="batch_season_number" type="number" min="1" max="99" value="1" class="w-full bg-black/50 border border-white/15 rounded-lg p-2 text-xs text-white font-mono focus:outline-none focus:border-[#0ea5e9]">
                                         </div>
                                         <div>
-                                            <label class="block text-[11px] font-bold text-gray-300 mb-1">最大取得本数 (1〜300)</label>
+                                            <label class="block text-[11px] font-bold text-gray-300 mb-1">最大取得本数</label>
                                             <input id="batch_max_items" type="number" min="1" max="300" value="200" class="w-full bg-black/50 border border-white/15 rounded-lg p-2 text-xs text-white font-mono focus:outline-none focus:border-[#0ea5e9]">
                                         </div>
                                     </div>
@@ -276,23 +268,23 @@
                                 <div>
                                     <label class="block text-xs font-bold text-gray-300 mb-1">取得画質</label>
                                     <select id="yt_quality" class="w-full bg-black/40 border border-white/10 p-2.5 rounded-lg text-xs text-white focus:outline-none focus:border-[#00a8e1]">
-                                        <option value="best" selected>最高画質・最高音質</option>
-                                        <option value="2160">最大 2160p (4K)</option>
-                                        <option value="1440">最大 1440p</option>
-                                        <option value="1080">最大 1080p</option>
-                                        <option value="720">最大 720p</option>
-                                        <option value="480">最大 480p</option>
-                                        <option value="360">最大 360p</option>
+                                        <option value="best" selected>最高画質</option>
+                                        <option value="2160">2160p</option>
+                                        <option value="1440">1440p</option>
+                                        <option value="1080">1080p</option>
+                                        <option value="720">720p</option>
+                                        <option value="480">480p</option>
+                                        <option value="360">360p</option>
                                     </select>
                                 </div>
                                 <div>
-                                    <label class="block text-xs font-bold text-gray-300 mb-1">Referer URL（任意）</label>
+                                    <label class="block text-xs font-bold text-gray-300 mb-1">Referer URL</label>
                                     <input id="yt_referer" type="text" placeholder="https://example.com/" class="w-full bg-black/40 border border-white/10 p-2.5 rounded-lg text-xs text-white focus:outline-none focus:border-[#00a8e1]">
                                 </div>
                             </div>
                             <div id="cookie-admin-box" class="hidden pt-3 border-t border-white/10">
                                 <button type="button" onclick="toggleCookiePanel()" class="text-xs font-semibold text-gray-300 hover:text-white flex items-center gap-1.5">
-                                    <i class="fas fa-key text-sky-400"></i> YouTube認証 / Google連携 / Cookie管理（管理者）
+                                    <i class="fas fa-key text-sky-400"></i> YouTube認証・Cookie
                                     <i id="cookie-chevron" class="fas fa-chevron-down text-[9px] text-gray-500"></i>
                                 </button>
                                 <div id="cookie-panel-body" class="hidden mt-2.5 p-3 rounded-lg bg-black/45 border border-white/10">
@@ -749,49 +741,83 @@
                     setButtonsDisabled(true, labelText || `送信中 ${pct}%...`);
                 };
 
-                // 25MB以上の大容量ファイルはチャンク分割 + リトライ付きレジュームアップロードを使用
+                // 25MB以上の大容量ファイルはチャンク分割 + 並列・リトライ付きレジュームアップロードを使用 (最大50GB)
                 const CHUNK_THRESHOLD = 25 * 1024 * 1024;
                 if (selectedFile.size >= CHUNK_THRESHOLD) {
                     try {
-                        const CHUNK_SIZE = 8 * 1024 * 1024;
+                        const CHUNK_SIZE = selectedFile.size >= 2 * 1024 * 1024 * 1024 ? 16 * 1024 * 1024 : 8 * 1024 * 1024;
                         const totalChunks = Math.ceil(selectedFile.size / CHUNK_SIZE);
                         setButtonsDisabled(true, 'チャンク送信を初期化中...');
                         const initRes = await fetch('/video/api/upload/chunk/init', {
                             method: 'POST',
+                            credentials: 'same-origin',
                             headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
                             body: JSON.stringify({ filename: selectedFile.name, totalSize: selectedFile.size, totalChunks })
                         });
-                        if (!initRes.ok) throw new Error('チャンク初期化に失敗しました');
-                        const { uploadId } = await initRes.json();
+                        let initData = {};
+                        try { initData = await initRes.json(); } catch (e) {}
+                        if (!initRes.ok) throw new Error(initData.error || `チャンク初期化に失敗しました (HTTP ${initRes.status})`);
+                        const { uploadId } = initData;
+                        if (!uploadId) throw new Error('アップロードIDの取得に失敗しました');
 
-                        for (let idx = 0; idx < totalChunks; idx++) {
-                            const start = idx * CHUNK_SIZE;
-                            const end = Math.min(selectedFile.size, start + CHUNK_SIZE);
-                            const blob = selectedFile.slice(start, end);
-                            let sent = false;
-                            for (let attempt = 1; attempt <= 3; attempt++) {
-                                try {
-                                    const cfd = new FormData();
-                                    cfd.append('chunkIndex', String(idx));
-                                    cfd.append('totalChunks', String(totalChunks));
-                                    cfd.append('chunk', blob, `part_${idx}`);
-                                    const cRes = await fetch(`/video/api/upload/chunk/${encodeURIComponent(uploadId)}`, {
-                                        method: 'POST',
-                                        headers: { 'Authorization': `Bearer ${token}` },
-                                        body: cfd
-                                    });
-                                    if (cRes.ok) { sent = true; break; }
-                                } catch (e) {}
-                                if (attempt < 3) await new Promise(r => setTimeout(r, 1000 * attempt));
+                        const startTimeMs = Date.now();
+                        let completedChunks = 0;
+                        let uploadedBytes = 0;
+                        let nextIdx = 0;
+                        let abortErr = null;
+                        const concurrency = selectedFile.size >= 512 * 1024 * 1024 ? 3 : 2;
+
+                        const worker = async () => {
+                            while (!abortErr) {
+                                const idx = nextIdx++;
+                                if (idx >= totalChunks) break;
+                                const start = idx * CHUNK_SIZE;
+                                const end = Math.min(selectedFile.size, start + CHUNK_SIZE);
+                                const blob = selectedFile.slice(start, end);
+                                let sent = false;
+                                let lastMsg = '';
+                                for (let attempt = 1; attempt <= 4; attempt++) {
+                                    if (abortErr) return;
+                                    try {
+                                        const cfd = new FormData();
+                                        cfd.append('chunkIndex', String(idx));
+                                        cfd.append('totalChunks', String(totalChunks));
+                                        cfd.append('chunk', blob, `part_${idx}`);
+                                        const cRes = await fetch(`/video/api/upload/chunk/${encodeURIComponent(uploadId)}`, {
+                                            method: 'POST',
+                                            credentials: 'same-origin',
+                                            headers: { 'Authorization': `Bearer ${token}` },
+                                            body: cfd
+                                        });
+                                        if (cRes.ok) { sent = true; break; }
+                                        let errJ = {};
+                                        try { errJ = await cRes.json(); } catch (e) {}
+                                        lastMsg = errJ.error || `HTTP ${cRes.status}`;
+                                    } catch (e) {
+                                        lastMsg = e && e.message ? e.message : '通信エラー';
+                                    }
+                                    if (attempt < 4) await new Promise(r => setTimeout(r, 1200 * attempt));
+                                }
+                                if (!sent) {
+                                    abortErr = new Error(`チャンク #${idx + 1}/${totalChunks} の送信に失敗しました (${lastMsg})`);
+                                    return;
+                                }
+                                completedChunks++;
+                                uploadedBytes += (end - start);
+                                const pct = Math.min(99, Math.round((completedChunks / totalChunks) * 100));
+                                const elapsedSec = Math.max(0.5, (Date.now() - startTimeMs) / 1000);
+                                const mbps = (uploadedBytes / (1024 * 1024)) / elapsedSec;
+                                updateProgUI(pct, `分割送信中 ${pct}% (${completedChunks}/${totalChunks} · ${mbps.toFixed(1)} MB/s)`);
                             }
-                            if (!sent) throw new Error(`チャンク #${idx + 1}/${totalChunks} の送信に失敗しました`);
-                            const pct = Math.min(99, Math.round(((idx + 1) / totalChunks) * 100));
-                            updateProgUI(pct, `分割送信中 ${pct}% (${idx + 1}/${totalChunks})`);
-                        }
+                        };
 
-                        updateProgUI(100, 'ファイル結合中...');
+                        await Promise.all(Array.from({ length: Math.min(concurrency, totalChunks) }, () => worker()));
+                        if (abortErr) throw abortErr;
+
+                        updateProgUI(100, 'ファイル結合を開始中...');
                         const compRes = await fetch(`/video/api/upload/chunk/${encodeURIComponent(uploadId)}/complete`, {
                             method: 'POST',
+                            credentials: 'same-origin',
                             headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
                             body: JSON.stringify({
                                 totalChunks, title, description, tags,
@@ -802,12 +828,16 @@
                                 show_on_home
                             })
                         });
-                        const compData = await compRes.json();
-                        if (!compRes.ok) throw new Error(compData.error || '結合処理に失敗しました');
+                        let compData = {};
+                        try { compData = await compRes.json(); } catch (e) {}
+                        if (!compRes.ok) throw new Error(compData.error || `結合処理に失敗しました (HTTP ${compRes.status})`);
+                        window._fileUploadInFlight = false;
+                        clearUploadDraft();
                         setButtonsDisabled(true, '完了');
-                        await uiAlert('大容量ファイルの分割アップロードが完了しました。変換処理を開始します。', '投稿完了');
-                        window.location.href = '/video/manage.html';
+                        await uiAlert('大容量ファイルの分割アップロードが完了しました。バックグラウンドで結合と変換を開始します。', '投稿完了');
+                        window.location.href = '/video/manage.html#videos';
                     } catch (chunkErr) {
+                        window._fileUploadInFlight = false;
                         await uiAlert('エラーが発生しました: ' + chunkErr.message, 'エラー');
                         setButtonsDisabled(false);
                     }

@@ -39,7 +39,7 @@ class StudioActivity : AppCompatActivity() {
     private var pickedUri: Uri? = null
     private val videoAdapter = StudioVideoAdapter()
 
-    private val visOptions = listOf("公開" to "public", "限定公開" to "unlisted", "非公開" to "private")
+    private val visOptions = listOf("公開" to "public", "フレンド限定" to "friends", "限定公開" to "unlisted", "非公開" to "private")
     private val catOptions = listOf("映画・アニメ" to "movie", "音楽" to "music", "ゲーム" to "game", "バラエティ" to "variety", "その他" to "other")
     private val qualityOptions = listOf("1080p (フルHD・推奨)" to "1080", "最高画質 (4K含む)" to "2160", "720p (HD)" to "720", "480p (軽量)" to "480")
 
@@ -87,11 +87,52 @@ class StudioActivity : AppCompatActivity() {
             if (urlImportMode) startUrlImport() else startUpload()
         }
 
-        if (intent.getBooleanExtra(EXTRA_OPEN_UPLOAD, false)) {
+        if (handleIncomingShareIntent(intent)) {
+            // 共有インテント (YouTube / Abema 等) から自動取り込み開始済み
+        } else if (intent.getBooleanExtra(EXTRA_OPEN_UPLOAD, false)) {
             toggleUploadMode(true)
         } else {
             loadMyVideos()
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingShareIntent(intent)
+    }
+
+    private fun handleIncomingShareIntent(inIntent: Intent?): Boolean {
+        if (inIntent == null || inIntent.action != Intent.ACTION_SEND) return false
+        val sharedText = inIntent.getStringExtra(Intent.EXTRA_TEXT).orEmpty().trim()
+        if (sharedText.isBlank()) return false
+        val urlMatch = Regex("""https?://[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+""", RegexOption.IGNORE_CASE).find(sharedText)
+        var extractedUrl = urlMatch?.value?.trim().orEmpty()
+        while (extractedUrl.isNotEmpty() && extractedUrl.last() in charArrayOf('.', ',', ';', ')', ']', '"', '\'')) {
+            extractedUrl = extractedUrl.dropLast(1)
+        }
+        if (extractedUrl.isBlank()) return false
+
+        toggleUploadMode(true)
+        setUploadSourceMode(true)
+        binding.etUpUrl.setText(extractedUrl)
+
+        val sharedSubject = inIntent.getStringExtra(Intent.EXTRA_SUBJECT).orEmpty().trim()
+        if (sharedSubject.isNotBlank() && !sharedSubject.startsWith("http", ignoreCase = true)) {
+            binding.etUpTitle.setText(sharedSubject.take(100))
+        }
+        val lower = extractedUrl.lowercase()
+        val isLikelyPlaylist = lower.contains("/playlist") || lower.contains("list=") || lower.contains("abema.tv/video/title/")
+        binding.cbUpBatch.isChecked = isLikelyPlaylist
+
+        if (prefs.authToken.isBlank()) {
+            Toast.makeText(this, "共有URLを受け取りました。先に StreamCast へログインしてから実行してください。", Toast.LENGTH_LONG).show()
+            binding.tvUploadStatus.text = "ログイン後に「URLからサーバーへ取り込み開始」を押してください。"
+            return true
+        }
+        Toast.makeText(this, "StreamCast へダウンロードを開始します...", Toast.LENGTH_SHORT).show()
+        binding.etUpUrl.post { startUrlImport() }
+        return true
     }
 
     private fun toggleUploadMode(showUpload: Boolean) {

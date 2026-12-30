@@ -2,14 +2,31 @@
 <html lang="ja">
 <head><meta charset="UTF-8"><title>StreamCast Audio Engine</title></head>
 <body>
-<audio id="bg-audio" preload="auto"></audio>
+<audio id="bg-audio" preload="auto" crossorigin="anonymous"></audio>
+<script src="node_modules/hls.js/dist/hls.min.js"></script>
+<script src="audio-dsp.js"></script>
 <script>
 const audio = document.getElementById('bg-audio');
-let meta = { videoId: '', title: '', artist: '', thumbnailUrl: '' };
+let meta = { videoId: '', title: '', artist: '', thumbnailUrl: '', formatLabel: '', offline: false };
 let lastEmit = 0;
+let hlsInst = null;
+let currentSrcUrl = '';
+let playGen = 0;
+let pendingInitialSeek = 0;
+
+function destroyHls() {
+    if (hlsInst) {
+        try { hlsInst.destroy(); } catch (e) {}
+        hlsInst = null;
+    }
+}
+
+if (window.ScAudioDsp) {
+    try { window.ScAudioDsp.attach(audio); } catch (e) {}
+}
 
 function syncBgMediaSessionPosition(force = false) {
-    if (!('mediaSession' in navigator) || !audio.src) return;
+    if (!('mediaSession' in navigator) || (!currentSrcUrl && !audio.src)) return;
     try {
         navigator.mediaSession.playbackState = (!audio.paused && !audio.ended) ? 'playing' : 'paused';
         if (typeof navigator.mediaSession.setPositionState === 'function') {
@@ -27,58 +44,176 @@ function syncBgMediaSessionPosition(force = false) {
     } catch (e) {}
 }
 
-function syncState(force = false) {
+function syncState(force = false, extra = {}) {
     const now = Date.now();
-    if (!force && now - lastEmit < 450) return;
+    if (!force && now - lastEmit < 400) return;
     lastEmit = now;
     syncBgMediaSessionPosition(force);
     window.ScBgAudioIpc.sendState({
-        active: Boolean(audio.src),
+        active: Boolean(currentSrcUrl || audio.src),
         playing: !audio.paused && !audio.ended,
         videoId: meta.videoId,
         title: meta.title,
         artist: meta.artist,
         thumbnailUrl: meta.thumbnailUrl,
+        formatLabel: meta.formatLabel,
+        offline: meta.offline,
         currentTime: Number.isFinite(audio.currentTime) ? audio.currentTime : 0,
         duration: Number.isFinite(audio.duration) ? audio.duration : 0,
-        volume: audio.volume
+        playbackRate: Number.isFinite(audio.playbackRate) ? audio.playbackRate : 1,
+        readyState: Number(audio.readyState || 0),
+        volume: audio.volume,
+        ended: false,
+        event: 'timeupdate',
+        ...extra
     });
 }
 
-audio.addEventListener('play', () => syncState(true));
-audio.addEventListener('pause', () => syncState(true));
-audio.addEventListener('seeked', () => syncState(true));
-audio.addEventListener('ratechange', () => syncState(true));
-audio.addEventListener('durationchange', () => syncState(true));
-audio.addEventListener('loadedmetadata', () => syncState(true));
-audio.addEventListener('timeupdate', () => syncState(false));
+audio.addEventListener('play', () => syncState(true, { event: 'play' }));
+audio.addEventListener('playing', () => syncState(true, { event: 'playing' }));
+audio.addEventListener('pause', () => syncState(true, { event: 'pause' }));
+audio.addEventListener('seeked', () => syncState(true, { event: 'seeked' }));
+audio.addEventListener('ratechange', () => syncState(true, { event: 'ratechange' }));
+audio.addEventListener('durationchange', () => syncState(true, { event: 'durationchange' }));
+audio.addEventListener('loadedmetadata', () => syncState(true, { event: 'loadedmetadata' }));
+audio.addEventListener('timeupdate', () => syncState(false, { event: 'timeupdate' }));
 audio.addEventListener('ended', () => {
     window.ScBgAudioIpc.sendState({
-        active: false, playing: false, videoId: '', title: '', artist: '', thumbnailUrl: '', currentTime: 0, duration: 0, volume: audio.volume
+        active: true, playing: false, ended: true, event: 'ended',
+        videoId: meta.videoId, title: meta.title, artist: meta.artist,
+        thumbnailUrl: meta.thumbnailUrl, formatLabel: meta.formatLabel, offline: meta.offline,
+        currentTime: Number.isFinite(audio.duration) ? audio.duration : 0,
+        duration: Number.isFinite(audio.duration) ? audio.duration : 0,
+        playbackRate: Number.isFinite(audio.playbackRate) ? audio.playbackRate : 1,
+        readyState: Number(audio.readyState || 0),
+        volume: audio.volume
     });
 });
 
+window.ScBgAudioIpc.onDspUpdate((cfg) => {
+    if (window.ScAudioDsp && cfg) {
+        window.ScAudioDsp.attach(audio);
+        window.ScAudioDsp.saveConfig(cfg, { emit: false, persist: false });
+    }
+});
+
 window.ScBgAudioIpc.onPlay((d) => {
+    if (window.ScAudioDsp) {
+        window.ScAudioDsp.attach(audio);
+        if (d.dspConfig) window.ScAudioDsp.saveConfig(d.dspConfig, { emit: false, persist: false });
+    }
     meta = {
         videoId: d.videoId || '',
         title: d.title || '音声再生',
         artist: d.artist || 'StreamCast',
-        thumbnailUrl: d.thumbnailUrl || ''
+        thumbnailUrl: d.thumbnailUrl || '',
+        formatLabel: d.formatLabel || '',
+        offline: Boolean(d.offline)
     };
-    audio.src = d.audioUrl;
-    audio.onloadedmetadata = () => {
-        if (d.positionSec > 0.5 && isFinite(d.positionSec)) {
-            try { audio.currentTime = d.positionSec; } catch (e) {}
+    const myGen = ++playGen;
+    destroyHls();
+    audio.onloadedmetadata = null;
+    audio.oncanplay = null;
+    currentSrcUrl = String(d.audioUrl || '');
+    const isHls = /\.m3u8(?:$|\?)/i.test(currentSrcUrl);
+    const startPos = (d.positionSec > 0.5 && isFinite(d.positionSec)) ? Number(d.positionSec) : 0;
+    const shouldAutoPlay = d.autoPlay !== false;
+    pendingInitialSeek = startPos;
+
+    const applyPendingSeekIfNeeded = () => {
+        if (myGen !== playGen || pendingInitialSeek <= 0.5) return;
+        const dur = Number(audio.duration);
+        const clamped = (Number.isFinite(dur) && dur > 1) ? Math.min(dur - 0.3, pendingInitialSeek) : pendingInitialSeek;
+        const cur = Number(audio.currentTime) || 0;
+        if (Math.abs(cur - clamped) > 1.2) {
+            try { audio.currentTime = clamped; } catch (e) {}
         }
-        audio.play().catch(() => {});
-        syncState(true);
+        if (Math.abs((Number(audio.currentTime) || 0) - clamped) <= 2.0) {
+            pendingInitialSeek = 0;
+        }
     };
-    audio.play().catch(() => {});
+
+    const loadDirect = (directUrl, seekPos) => {
+        if (myGen !== playGen || !directUrl) return;
+        destroyHls();
+        currentSrcUrl = directUrl;
+        pendingInitialSeek = (seekPos > 0.5 && isFinite(seekPos)) ? Number(seekPos) : 0;
+        audio.src = directUrl;
+        audio.onloadedmetadata = () => {
+            if (myGen !== playGen) return;
+            applyPendingSeekIfNeeded();
+            if (shouldAutoPlay) audio.play().catch(() => {});
+            syncState(true, { event: 'loadedmetadata' });
+        };
+        audio.oncanplay = () => {
+            if (myGen !== playGen) return;
+            applyPendingSeekIfNeeded();
+        };
+        if (shouldAutoPlay && pendingInitialSeek <= 0.5) {
+            audio.play().catch(() => {});
+        }
+    };
+
+    if (isHls && typeof Hls !== 'undefined' && Hls.isSupported()) {
+        let fellBack = false;
+        let mediaRecoveries = 0;
+        const inst = new Hls({
+            enableWorker: true,
+            startPosition: startPos > 0.5 ? startPos : -1,
+            autoStartLoad: true,
+            maxBufferLength: 24,
+            maxMaxBufferLength: 48,
+            backBufferLength: 15,
+            fragLoadingTimeOut: 25000,
+            fragLoadingMaxRetry: 6,
+            manifestLoadingTimeOut: 15000,
+            manifestLoadingMaxRetry: 4
+        });
+        hlsInst = inst;
+        audio.onloadedmetadata = () => {
+            if (myGen !== playGen || hlsInst !== inst) return;
+            applyPendingSeekIfNeeded();
+            syncState(true, { event: 'loadedmetadata' });
+        };
+        audio.oncanplay = () => {
+            if (myGen !== playGen || hlsInst !== inst) return;
+            applyPendingSeekIfNeeded();
+        };
+        inst.attachMedia(audio);
+        inst.on(Hls.Events.MEDIA_ATTACHED, () => {
+            if (myGen !== playGen || hlsInst !== inst) return;
+            inst.loadSource(currentSrcUrl);
+        });
+        inst.on(Hls.Events.MANIFEST_PARSED, () => {
+            if (myGen !== playGen || hlsInst !== inst) return;
+            applyPendingSeekIfNeeded();
+            if (shouldAutoPlay) audio.play().catch(() => {});
+            syncState(true, { event: 'manifest' });
+        });
+        inst.on(Hls.Events.FRAG_BUFFERED, () => {
+            if (myGen !== playGen || hlsInst !== inst) return;
+            applyPendingSeekIfNeeded();
+        });
+        inst.on(Hls.Events.ERROR, (_ev, data) => {
+            if (myGen !== playGen || hlsInst !== inst || !data || !data.fatal) return;
+            if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRecoveries < 2) {
+                mediaRecoveries++;
+                try { inst.recoverMediaError(); return; } catch (e) {}
+            }
+            if (!fellBack && d.fallbackAudioUrl && d.fallbackAudioUrl !== currentSrcUrl) {
+                fellBack = true;
+                const pos = pendingInitialSeek > 0.5 ? pendingInitialSeek : (Number(audio.currentTime) || startPos);
+                loadDirect(d.fallbackAudioUrl, pos);
+            }
+        });
+    } else {
+        loadDirect(currentSrcUrl, startPos);
+    }
     if ('mediaSession' in navigator) {
         navigator.mediaSession.metadata = new MediaMetadata({
             title: meta.title,
             artist: meta.artist,
-            album: 'StreamCast 音声再生',
+            album: meta.formatLabel || 'StreamCast Music',
             artwork: meta.thumbnailUrl ? [{ src: meta.thumbnailUrl, sizes: '512x512', type: 'image/jpeg' }] : []
         });
         const setH = (a, fn) => { try { navigator.mediaSession.setActionHandler(a, fn); } catch (e) {} };
@@ -112,23 +247,48 @@ window.ScBgAudioIpc.onPlay((d) => {
 });
 
 window.ScBgAudioIpc.onToggle(() => {
-    if (!audio.src) return;
+    if (!currentSrcUrl && !audio.src) return;
     if (audio.paused) audio.play().catch(() => {});
     else audio.pause();
 });
 
+window.ScBgAudioIpc.onSetPlaying((shouldPlay) => {
+    if (!currentSrcUrl && !audio.src) return;
+    if (shouldPlay && audio.paused) audio.play().catch(() => {});
+    else if (!shouldPlay && !audio.paused) audio.pause();
+});
+
+window.ScBgAudioIpc.onRate((rate) => {
+    const r = Number(rate);
+    if (!isFinite(r) || r < 0.25 || r > 4) return;
+    try {
+        if ('preservesPitch' in audio) audio.preservesPitch = true;
+        if ('webkitPreservesPitch' in audio) audio.webkitPreservesPitch = true;
+        if (Math.abs((audio.playbackRate || 1) - r) >= 0.005) {
+            audio.playbackRate = Number(r.toFixed(3));
+        }
+    } catch (e) {}
+});
+
 window.ScBgAudioIpc.onStop(() => {
+    playGen++;
+    pendingInitialSeek = 0;
+    destroyHls();
+    currentSrcUrl = '';
+    audio.onloadedmetadata = null;
+    audio.oncanplay = null;
     audio.pause();
     audio.removeAttribute('src');
     audio.load();
-    meta = { videoId: '', title: '', artist: '', thumbnailUrl: '' };
+    meta = { videoId: '', title: '', artist: '', thumbnailUrl: '', formatLabel: '', offline: false };
     window.ScBgAudioIpc.sendState({
-        active: false, playing: false, videoId: '', title: '', artist: '', thumbnailUrl: '', currentTime: 0, duration: 0, volume: audio.volume
+        active: false, playing: false, ended: false, videoId: '', title: '', artist: '', thumbnailUrl: '', formatLabel: '', offline: false, currentTime: 0, duration: 0, volume: audio.volume
     });
 });
 
 window.ScBgAudioIpc.onSeek((sec) => {
-    if (!audio.src || !isFinite(sec)) return;
+    if ((!currentSrcUrl && !audio.src) || !isFinite(sec)) return;
+    pendingInitialSeek = 0;
     try { audio.currentTime = Math.max(0, sec); syncState(true); } catch (e) {}
 });
 

@@ -38,7 +38,9 @@ import coil.load
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.chip.Chip
 import com.streamcast.app.R
+import com.streamcast.app.audio.AudioDspEngine
 import com.streamcast.app.audio.BackgroundAudioService
+import com.streamcast.app.audio.MusicPlayerActivity
 import com.streamcast.app.databinding.ActivityMainBinding
 import com.streamcast.app.databinding.DialogLoginBinding
 import com.streamcast.app.databinding.DialogShortsCommentsBinding
@@ -119,7 +121,8 @@ class MainActivity : AppCompatActivity() {
             if (st.active) {
                 binding.bgAudioMiniBar.visibility = View.VISIBLE
                 binding.bgAudioTitle.text = st.title
-                binding.bgAudioSub.text = "${st.artist} · ${if (st.isPlaying) "再生中 (audio.m4a)" else "一時停止"}"
+                val fmt = st.formatLabel.ifBlank { if (st.isPlaying) "音楽再生中" else "一時停止" }
+                binding.bgAudioSub.text = "${st.artist} · $fmt"
                 binding.bgAudioToggle.setImageResource(if (st.isPlaying) R.drawable.ic_pause else R.drawable.ic_play)
             } else {
                 binding.bgAudioMiniBar.visibility = View.GONE
@@ -426,6 +429,7 @@ class MainActivity : AppCompatActivity() {
         MiniPlayerHolder.addListener(miniPlayerListener)
         reloadOfflineTab()
         refreshBootstrapOnly()
+        AudioDspEngine.syncFromServerAsync(api, prefs)
         if (currentTabId == R.id.nav_shorts && shortsItems.isNotEmpty() && activeShortPos in shortsItems.indices) {
             playShortAt(activeShortPos)
         }
@@ -539,10 +543,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun setupMiniAudioDock() {
         binding.bgAudioMiniBar.setOnClickListener {
-            val st = BackgroundAudioService.currentState
-            if (st.videoId.isNotBlank()) {
-                openVideoWithPartyGuard(st.videoId, st.title)
-            }
+            MusicPlayerActivity.open(this)
         }
         binding.bgAudioToggle.setOnClickListener { BackgroundAudioService.toggle(this) }
         binding.bgAudioStop.setOnClickListener { BackgroundAudioService.stop(this) }
@@ -670,7 +671,14 @@ class MainActivity : AppCompatActivity() {
                 role = StreamCastApi.safeStr(u, "role", "user"),
                 iconUrl = StreamCastApi.safeStr(u, "iconUrl")
             )
-        } else if (prefs.authToken.isBlank()) {
+        } else {
+            val hadToken = prefs.authToken.isNotBlank()
+            if (hadToken) {
+                prefs.authToken = ""
+                prefs.cachedUserJson = ""
+                com.streamcast.app.network.PresenceSessionManager.disconnect()
+                Toast.makeText(this, "セッションの有効期限が切れました。再ログインしてください", Toast.LENGTH_LONG).show()
+            }
             userInfo = UserProfileInfo(authenticated = false)
         }
         renderAccountHeader()
@@ -1069,6 +1077,9 @@ class MainActivity : AppCompatActivity() {
             LinearLayoutManager(this)
         }
         binding.rvOfflineTab.adapter = offlineTabAdapter
+        binding.btnOfflineMusicPlayer.setOnClickListener {
+            MusicPlayerActivity.open(this)
+        }
         binding.btnOfflineQualitySettings.setOnClickListener {
             startActivity(Intent(this, SettingsActivity::class.java))
         }
@@ -1081,7 +1092,8 @@ class MainActivity : AppCompatActivity() {
         val bytes = offlineRepo.totalUsedBytes()
         val mb = bytes / (1024.0 * 1024.0)
         val sizeStr = if (mb >= 1024) String.format("%.2f GB", mb / 1024.0) else String.format("%.1f MB", mb)
-        binding.tvOfflineSummary.text = "${items.size}件 · $sizeStr"
+        val audioCount = items.count { it.mediaType == "audio" }
+        binding.tvOfflineSummary.text = if (audioCount > 0) "${items.size}件 (音楽 ${audioCount}件) · $sizeStr" else "${items.size}件 · $sizeStr"
     }
 
     // ─── 4. LIBRARY TAB ──────────────────────────────────────────
@@ -1116,6 +1128,9 @@ class MainActivity : AppCompatActivity() {
         }
         binding.rowToolStudio.setOnClickListener {
             StudioActivity.open(this)
+        }
+        binding.rowToolFriends.setOnClickListener {
+            FriendsActivity.open(this)
         }
         binding.rowToolRemote.setOnClickListener {
             RemoteActivity.open(this)
@@ -1481,7 +1496,8 @@ class MainActivity : AppCompatActivity() {
         override fun onBindViewHolder(holder: VH, position: Int) {
             val item = shortsItems[position]
             val b = holder.binding
-            b.ivShortPoster.load(item.thumbnailUrl)
+            b.ivShortPoster.setImageDrawable(null)
+            b.ivShortPoster.visibility = View.GONE
             b.tvShortUploader.text = item.uploaderName.ifBlank { "StreamCast" }
             b.tvShortTitle.text = item.title
             b.tvShortTime.text = "0:00 / ${FormatUtils.duration(item.durationSec)}"
@@ -1604,8 +1620,11 @@ class MainActivity : AppCompatActivity() {
             b.pbProgress.progress = item.progress
 
             val ready = item.status == "done"
-            b.btnPlayVideo.isEnabled = ready
+            val isAudioOnly = item.mediaType == "audio"
+            b.btnPlayVideo.visibility = if (isAudioOnly) View.GONE else View.VISIBLE
+            b.btnPlayVideo.isEnabled = ready && !isAudioOnly
             b.btnPlayAudio.isEnabled = ready
+            b.btnPlayAudio.text = "音楽再生"
 
             b.btnPlayVideo.setOnClickListener {
                 openVideoWithPartyGuard(item.videoId, item.title, offline = true)
@@ -1615,15 +1634,7 @@ class MainActivity : AppCompatActivity() {
                     Toast.makeText(this@MainActivity, "音声ファイルが見つかりません", Toast.LENGTH_SHORT).show()
                     return@setOnClickListener
                 }
-                BackgroundAudioService.startAudio(
-                    context = this@MainActivity,
-                    videoId = item.videoId,
-                    title = item.title,
-                    artist = item.uploaderName.ifBlank { "StreamCast" },
-                    thumbUrl = "",
-                    positionSec = 0.0
-                )
-                Toast.makeText(this@MainActivity, "オフライン音声をバックグラウンド再生します", Toast.LENGTH_SHORT).show()
+                MusicPlayerActivity.open(this@MainActivity, item.videoId)
             }
             b.btnDelete.setOnClickListener {
                 offlineRepo.delete(item.videoId)

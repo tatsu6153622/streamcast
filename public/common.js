@@ -258,8 +258,8 @@
                     <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
                         <input id="sc-prof-edit-name" type="text" maxlength="24" placeholder="プロフィール名" class="bg-black/60 border border-white/15 rounded-lg px-3 py-2 text-white">
                         <select id="sc-prof-edit-rating" class="bg-black/60 border border-white/15 rounded-lg px-3 py-2 text-white">
-                            <option value="all">年齢制限なし (すべて表示)</option>
-                            <option value="G">全年齢 (G・キッズ向け)</option>
+                            <option value="all">年齢制限なし</option>
+                            <option value="G">全年齢</option>
                             <option value="PG12">PG12 以下</option>
                             <option value="R15">R15+ 以下</option>
                         </select>
@@ -270,38 +270,38 @@
                             ${COLORS.map(c => `<button type="button" data-pick-color="${c}" class="w-6 h-6 rounded-full border-2 border-transparent hover:scale-110 transition-transform" style="background:${c}"></button>`).join('')}
                         </div>
                         <label class="ml-auto flex items-center gap-1.5 cursor-pointer text-gray-300">
-                            <input id="sc-prof-edit-kids" type="checkbox" class="accent-emerald-500"> キッズ (G固定)
+                            <input id="sc-prof-edit-kids" type="checkbox" class="accent-emerald-500"> キッズ向け
                         </label>
                     </div>
                     <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                        <input id="sc-prof-edit-pin" type="password" inputmode="numeric" maxlength="4" placeholder="新しい4桁PIN (変更時のみ)" class="bg-black/60 border border-white/15 rounded-lg px-3 py-2 text-white font-mono">
+                        <input id="sc-prof-edit-pin" type="password" inputmode="numeric" maxlength="4" placeholder="新しい4桁PIN" class="bg-black/60 border border-white/15 rounded-lg px-3 py-2 text-white font-mono">
                         <label class="flex items-center gap-1.5 cursor-pointer text-gray-300 px-1">
                             <input id="sc-prof-edit-clearpin" type="checkbox" class="accent-red-500"> PINロックを解除
                         </label>
                     </div>
                     <div class="flex justify-end gap-2">
-                        <button type="button" id="sc-prof-edit-save" class="px-4 py-1.5 bg-[#0ea5e9] hover:bg-[#0284c7] text-white font-bold rounded-lg">変更を保存</button>
+                        <button type="button" id="sc-prof-edit-save" class="px-4 py-1.5 bg-[#0ea5e9] hover:bg-[#0284c7] text-white font-bold rounded-lg">保存</button>
                     </div>
                 </div>
 
                 <!-- 新規追加 -->
                 <details class="border-t border-white/10 pt-3.5">
-                    <summary class="text-xs font-bold text-sky-400 cursor-pointer select-none"><i class="fas fa-plus-circle mr-1"></i> 新しいプロフィールを追加（家族用・キッズ用など）</summary>
+                    <summary class="text-xs font-bold text-sky-400 cursor-pointer select-none"><i class="fas fa-plus-circle mr-1"></i> プロフィールを追加</summary>
                     <div class="mt-3 space-y-2.5 text-xs">
                         <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                            <input id="sc-prof-new-name" type="text" maxlength="24" placeholder="プロフィール名 (例: キッズ)" class="bg-black/50 border border-white/15 rounded-lg px-3 py-2 text-white">
+                            <input id="sc-prof-new-name" type="text" maxlength="24" placeholder="プロフィール名" class="bg-black/50 border border-white/15 rounded-lg px-3 py-2 text-white">
                             <select id="sc-prof-new-rating" class="bg-black/50 border border-white/15 rounded-lg px-3 py-2 text-white">
-                                <option value="all">年齢制限なし (すべて表示)</option>
-                                <option value="G">全年齢 (G / キッズ安全)</option>
+                                <option value="all">年齢制限なし</option>
+                                <option value="G">全年齢</option>
                                 <option value="PG12">PG12 以下</option>
                                 <option value="R15">R15+ 以下</option>
                             </select>
                         </div>
                         <div class="flex flex-wrap items-center gap-3 text-gray-300">
                             <label class="flex items-center gap-1.5 cursor-pointer">
-                                <input id="sc-prof-new-kids" type="checkbox" class="accent-emerald-500"> キッズプロフィール (自動でG固定)
+                                <input id="sc-prof-new-kids" type="checkbox" class="accent-emerald-500"> キッズ向け
                             </label>
-                            <input id="sc-prof-new-pin" type="password" inputmode="numeric" maxlength="4" placeholder="切替PIN (4桁任意)" class="bg-black/50 border border-white/15 rounded-lg px-2.5 py-1.5 text-white font-mono w-36">
+                            <input id="sc-prof-new-pin" type="password" inputmode="numeric" maxlength="4" placeholder="4桁PIN" class="bg-black/50 border border-white/15 rounded-lg px-2.5 py-1.5 text-white font-mono w-36">
                             <button id="sc-prof-create-btn" class="ml-auto px-4 py-1.5 bg-white text-black font-bold rounded-lg hover:bg-gray-200">作成</button>
                         </div>
                     </div>
@@ -1153,19 +1153,22 @@
         function connect() {
             if (!active) return;
             const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-            ws = new WebSocket(`${proto}//${location.host}/video/ws`);
-            ws.onopen = () => {
-                if (!active) return;
-                ws.send(JSON.stringify({
-                    type: 'device_register',
-                    deviceId: getDevId(),
-                    name: getDevName(),
-                    deviceType: 'web_tv',
-                    platform: 'web',
-                    token
-                }));
+            const sock = new WebSocket(`${proto}//${location.host}/video/ws`);
+            ws = sock;
+            sock.onopen = () => {
+                if (!active || ws !== sock || sock.readyState !== WebSocket.OPEN) return;
+                try {
+                    sock.send(JSON.stringify({
+                        type: 'device_register',
+                        deviceId: getDevId(),
+                        name: getDevName(),
+                        deviceType: 'web_tv',
+                        platform: 'web',
+                        token
+                    }));
+                } catch (e) {}
             };
-            ws.onmessage = (ev) => {
+            sock.onmessage = (ev) => {
                 try {
                     const m = JSON.parse(ev.data);
                     if (m.type === 'device_registered' && m.device) {
@@ -2606,10 +2609,21 @@
             }
         };
 
+        const buildMiniStreamUrl = (stTok) => {
+            const q = stTok ? `?st=${encodeURIComponent(stTok)}` : '';
+            if (state.isMusicMode) {
+                const m = String(state.audioUrl || '').match(/\/audio_hls\/([a-z0-9_]+)\/audio\.m3u8/i);
+                const tier = m ? m[1] : 'standard';
+                return `/video/stream/${encodeURIComponent(state.videoId)}/audio_hls/${tier}/audio.m3u8${q}`;
+            }
+            return `/video/stream/${encodeURIComponent(state.videoId)}/master.m3u8${q}`;
+        };
+
         const attachStreamUrl = async (url, resumeTime) => {
             if (closed || !url) return;
             destroyMiniHls();
-            if (state.isMusicMode && state.audioUrl) {
+            const isHlsTarget = /\.m3u8(?:$|\?)/i.test(String(url || ''));
+            if (state.isMusicMode && state.audioUrl && !isHlsTarget) {
                 video.src = state.audioUrl;
                 video.addEventListener('loadedmetadata', () => {
                     if (resumeTime > 0 && isFinite(video.duration)) {
@@ -2638,8 +2652,9 @@
                         if (v && v.stream_token) {
                             miniNonce = v.stream_nonce || '';
                             state.streamNonce = miniNonce;
-                            url = `/video/stream/${encodeURIComponent(state.videoId)}/master.m3u8?st=${encodeURIComponent(v.stream_token)}`;
-                            state.hlsUrl = url;
+                            url = buildMiniStreamUrl(v.stream_token);
+                            if (state.isMusicMode) state.audioUrl = url;
+                            else state.hlsUrl = url;
                         }
                     }
                 } catch (e) {}
@@ -2691,9 +2706,14 @@
                                 if (v && v.stream_token) {
                                     miniNonce = v.stream_nonce || '';
                                     state.streamNonce = miniNonce;
-                                    const freshUrl = `/video/stream/${encodeURIComponent(state.videoId)}/master.m3u8?st=${encodeURIComponent(v.stream_token)}`;
-                                    state.hlsUrl = freshUrl;
-                                    persistState({ hlsUrl: freshUrl });
+                                    const freshUrl = buildMiniStreamUrl(v.stream_token);
+                                    if (state.isMusicMode) {
+                                        state.audioUrl = freshUrl;
+                                        persistState({ audioUrl: freshUrl });
+                                    } else {
+                                        state.hlsUrl = freshUrl;
+                                        persistState({ hlsUrl: freshUrl });
+                                    }
                                     attachStreamUrl(freshUrl, video.currentTime || resumeTime);
                                     return;
                                 }
@@ -3015,7 +3035,7 @@
     function scLinkifyText(rawText, opts = {}) {
         const text = String(rawText || '');
         if (!text) return '';
-        const maxUrlLen = Math.max(20, Number(opts.maxUrlLen) || 46);
+        const maxUrlLen = Math.max(18, Number(opts.maxUrlLen) || 34);
         const onPlainChunk = typeof opts.transformPlain === 'function' ? opts.transformPlain : null;
         const urlRe = /https?:\/\/[A-Za-z0-9\-._~:/?#[\]@!$&'()*+,;=%]+/gi;
         const trimTrailRe = /[.,;:!?)\]]+$/;
@@ -3055,9 +3075,10 @@
             } catch (e) {}
 
             if (validHref) {
-                const display = rawUrl.length > maxUrlLen
-                    ? rawUrl.slice(0, maxUrlLen - 1) + '…'
-                    : rawUrl;
+                const compactUrl = rawUrl.replace(/^https?:\/\/(?:www\.)?/i, '');
+                const display = compactUrl.length > maxUrlLen
+                    ? compactUrl.slice(0, maxUrlLen - 1) + '…'
+                    : compactUrl;
                 const finalHref = isExternal
                     ? `/video/redirect.html?url=${encodeURIComponent(validHref)}`
                     : validHref;
@@ -3438,46 +3459,8 @@
                 }
             }
 
-            // 2. Firebase Web Analytics & Web エラー収集 (ONのときのみ動的ロード)
-            if (cfg && cfg.firebase && cfg.firebase.enabled && cfg.firebase.analytics && cfg.firebase.measurementId && !window.__scFirebaseLoaded) {
-                window.__scFirebaseLoaded = true;
-                const sApp = document.createElement('script');
-                sApp.src = 'https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js';
-                sApp.async = true;
-                sApp.onload = () => {
-                    const sAn = document.createElement('script');
-                    sAn.src = 'https://www.gstatic.com/firebasejs/10.14.1/firebase-analytics-compat.js';
-                    sAn.async = true;
-                    sAn.onload = () => {
-                        try {
-                            if (window.firebase && !window.firebase.apps.length) {
-                                window.firebase.initializeApp({
-                                    apiKey: cfg.firebase.apiKey,
-                                    authDomain: cfg.firebase.authDomain,
-                                    projectId: cfg.firebase.projectId,
-                                    appId: cfg.firebase.appId,
-                                    measurementId: cfg.firebase.measurementId
-                                });
-                                if (typeof window.firebase.analytics === 'function') window.firebase.analytics();
-                            }
-                        } catch (e) {}
-                    };
-                    document.head.appendChild(sAn);
-                };
-                document.head.appendChild(sApp);
-            }
-            if (cfg && cfg.firebase && cfg.firebase.enabled && cfg.firebase.crashlytics && !window.__scWebErrBound) {
-                window.__scWebErrBound = true;
-                const reportErr = (msg) => {
-                    try {
-                        if (window.firebase && typeof window.firebase.analytics === 'function') {
-                            window.firebase.analytics().logEvent('exception', { description: String(msg || '').slice(0, 150), fatal: false });
-                        }
-                    } catch (e) {}
-                };
-                window.addEventListener('error', (ev) => reportErr(ev && ev.message));
-                window.addEventListener('unhandledrejection', (ev) => reportErr(ev && ev.reason && (ev.reason.message || ev.reason)));
-            }
+            // 2. Web アナリティクス & エラー収集は独自ファーストパーティ基盤を使用
+            // (外部 google-analytics.com/g/collect はブラウザのトラッキング防止で ERR_BLOCKED_BY_CLIENT になるためロードしない)
         } catch (e) {}
     })();
 
@@ -3507,6 +3490,918 @@
         }
     }
 
+    // ==========================================
+    // フレンド・オンライン端末プレゼンス・Watch Party 即時開始/承認システム
+    // ==========================================
+    const scPresenceState = {
+        ws: null,
+        connected: false,
+        user: null,
+        reconnectTimer: null,
+        hbTimer: null,
+        currentInviteId: ''
+    };
+
+    function scDetectWebDeviceName() {
+        const ua = navigator.userAgent || '';
+        const isIpad = /iPad/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+        const isMobile = /iPhone|Android/i.test(ua);
+        const br = /Edg\//i.test(ua) ? 'Edge' : (/Chrome\//i.test(ua) ? 'Chrome' : (/Safari\//i.test(ua) ? 'Safari' : (/Firefox\//i.test(ua) ? 'Firefox' : 'Web')));
+        if (isIpad) return `iPad (${br})`;
+        if (isMobile) return `スマホ (${br})`;
+        return `PCブラウザ (${br})`;
+    }
+
+    function scShowFloatingToast(msg, color = '#0ea5e9') {
+        try {
+            let box = document.getElementById('sc-global-presence-toast');
+            if (!box) {
+                box = document.createElement('div');
+                box.id = 'sc-global-presence-toast';
+                box.style.cssText = 'position:fixed;bottom:22px;left:50%;transform:translateX(-50%);z-index:2147483640;padding:10px 18px;border-radius:999px;background:rgba(10,16,30,0.95);color:#f8fafc;font-size:13px;font-weight:700;border:1px solid rgba(56,189,248,0.4);box-shadow:0 12px 32px rgba(0,0,0,0.55);backdrop-filter:blur(12px);max-width:92vw;text-align:center;transition:opacity .25s;';
+                document.body.appendChild(box);
+            }
+            box.style.borderColor = color;
+            box.textContent = String(msg || '');
+            box.style.opacity = '1';
+            box.style.display = 'block';
+            clearTimeout(box._t);
+            box._t = setTimeout(() => { box.style.opacity = '0'; setTimeout(() => { box.style.display = 'none'; }, 260); }, 3800);
+        } catch {}
+    }
+
+    function scCloseInviteBanner(inviteId) {
+        const el = document.getElementById('sc-wp-invite-banner');
+        if (!el) return;
+        if (!inviteId || el.dataset.inviteId === inviteId) {
+            el.remove();
+            if (scPresenceState.currentInviteId === inviteId) scPresenceState.currentInviteId = '';
+        }
+    }
+
+    function scShowWpInviteBanner(invite) {
+        if (!invite || !invite.inviteId) return;
+        if (scPresenceState.currentInviteId === invite.inviteId) return;
+        scPresenceState.currentInviteId = invite.inviteId;
+        scCloseInviteBanner();
+        const wrap = document.createElement('div');
+        wrap.id = 'sc-wp-invite-banner';
+        wrap.dataset.inviteId = invite.inviteId;
+        wrap.style.cssText = 'position:fixed;right:18px;bottom:20px;z-index:2147483642;width:min(360px,calc(100vw - 28px));background:rgba(13,21,38,0.96);border:1px solid rgba(14,165,233,0.55);border-radius:16px;padding:15px 16px;box-shadow:0 18px 48px rgba(0,0,0,0.65);backdrop-filter:blur(16px);color:#f8fafc;font-family:system-ui,-apple-system,sans-serif;';
+        wrap.innerHTML = `
+            <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;">
+                <span style="width:9px;height:9px;border-radius:50%;background:#10b981;box-shadow:0 0 10px #10b981;flex-shrink:0;"></span>
+                <strong style="font-size:13px;color:#38bdf8;">Watch Party の招待が届きました</strong>
+            </div>
+            <div style="font-size:13px;line-height:1.5;color:#e2e8f0;margin-bottom:12px;">
+                <strong>${escapeHtml(invite.fromName || 'フレンド')}</strong> さんから一緒に視聴する招待です<br>
+                <span style="color:#94a3b8;font-size:12px;">動画: ${escapeHtml(invite.videoTitle || '動画')}</span>
+            </div>
+            <div style="display:flex;gap:8px;justify-content:flex-end;">
+                <button type="button" id="sc-wpi-decline" style="padding:7px 14px;border-radius:10px;border:1px solid rgba(255,255,255,0.16);background:rgba(255,255,255,0.08);color:#cbd5e1;font-size:12px;font-weight:700;cursor:pointer;">辞退</button>
+                <button type="button" id="sc-wpi-accept" style="padding:7px 16px;border-radius:10px;border:0;background:#0ea5e9;color:#050a14;font-size:12px;font-weight:800;cursor:pointer;">承認して参加</button>
+            </div>
+        `;
+        document.body.appendChild(wrap);
+        const respond = async (accept) => {
+            scCloseInviteBanner(invite.inviteId);
+            try {
+                const res = await fetch(`/video/api/watch-party/invites/${encodeURIComponent(invite.inviteId)}/respond`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ accept })
+                });
+                const d = await res.json().catch(() => ({}));
+                if (accept && res.ok && d.roomId && d.videoId) {
+                    const stayWeb = scIsWebStayMode() ? '&web=1' : '';
+                    window.location.href = `/video/watch.html?id=${encodeURIComponent(d.videoId)}&party=${encodeURIComponent(d.roomId)}${stayWeb}`;
+                } else if (!accept) {
+                    scShowFloatingToast('ウォッチパーティの招待を辞退しました', '#64748b');
+                }
+            } catch {}
+        };
+        wrap.querySelector('#sc-wpi-accept').onclick = () => respond(true);
+        wrap.querySelector('#sc-wpi-decline').onclick = () => respond(false);
+    }
+
+    function scHandleAutoJoin(aj) {
+        if (!aj || !aj.roomId || !aj.videoId) return;
+        const curParams = new URLSearchParams(window.location.search);
+        if (window.location.pathname.includes('watch.html') && curParams.get('party') === aj.roomId && curParams.get('id') === aj.videoId) {
+            return;
+        }
+        scShowFloatingToast(`${aj.fromDeviceName || '別端末'} からウォッチパーティを開始します...`, '#10b981');
+        const stayWeb = scIsWebStayMode() ? '&web=1' : '';
+        setTimeout(() => {
+            window.location.href = `/video/watch.html?id=${encodeURIComponent(aj.videoId)}&party=${encodeURIComponent(aj.roomId)}${stayWeb}`;
+        }, 350);
+    }
+
+    function scGetCurrentWebActivity() {
+        try {
+            if (window.location.pathname.includes('watch.html')) {
+                const p = new URLSearchParams(window.location.search);
+                const vid = p.get('id') || '';
+                const title = (document.getElementById('video-title')?.textContent || document.title || '').replace(/\s*-\s*StreamCast.*$/, '').trim();
+                return { type: p.get('party') ? 'watchparty' : 'watching', videoId: vid, videoTitle: title.slice(0, 100) };
+            }
+        } catch {}
+        return { type: 'idle', videoId: '', videoTitle: '' };
+    }
+
+    // ─── StreamCast Notification Sound Engine (Web Audio API 合成チャイム) ───
+    const SC_SOUND_KEY = 'sc_notify_sound_v1';
+    let scSoundCtx = null;
+    let scLastChatSoundAt = 0;
+
+    function scIsNotifySoundEnabled() {
+        try { return localStorage.getItem(SC_SOUND_KEY) !== '0'; } catch { return true; }
+    }
+    function scSetNotifySoundEnabled(flag) {
+        try { localStorage.setItem(SC_SOUND_KEY, flag ? '1' : '0'); } catch {}
+    }
+    function scEnsureAudioCtx() {
+        const Ctx = window.AudioContext || window.webkitAudioContext;
+        if (!Ctx) return null;
+        if (!scSoundCtx) scSoundCtx = new Ctx();
+        if (scSoundCtx.state === 'suspended') {
+            scSoundCtx.resume().catch(() => {});
+        }
+        return scSoundCtx;
+    }
+    // ブラウザの自動再生ポリシー対策: 初回操作時にAudioContextを事前アンロック
+    (function bindSoundUnlock() {
+        const unlock = () => {
+            try { scEnsureAudioCtx(); } catch {}
+            window.removeEventListener('pointerdown', unlock, true);
+            window.removeEventListener('keydown', unlock, true);
+        };
+        window.addEventListener('pointerdown', unlock, { capture: true, passive: true });
+        window.addEventListener('keydown', unlock, { capture: true, passive: true });
+    })();
+
+    function scPlayNotifySound(kind = 'invite', opts = {}) {
+        if (!opts.force && !scIsNotifySoundEnabled()) return false;
+        const nowMs = Date.now();
+        if (kind === 'chat') {
+            if (nowMs - scLastChatSoundAt < 1500) return false;
+            scLastChatSoundAt = nowMs;
+        }
+        const ctx = scEnsureAudioCtx();
+        if (!ctx) return false;
+        try {
+            const t0 = ctx.currentTime + 0.015;
+            const playTone = (freq, startOff, dur, vol, type = 'sine') => {
+                const osc = ctx.createOscillator();
+                const gain = ctx.createGain();
+                osc.type = type;
+                osc.frequency.setValueAtTime(freq, t0 + startOff);
+                gain.gain.setValueAtTime(0.0001, t0 + startOff);
+                gain.gain.exponentialRampToValueAtTime(vol, t0 + startOff + 0.018);
+                gain.gain.exponentialRampToValueAtTime(0.0001, t0 + startOff + dur);
+                osc.connect(gain);
+                gain.connect(ctx.destination);
+                osc.start(t0 + startOff);
+                osc.stop(t0 + startOff + dur + 0.02);
+            };
+            if (kind === 'invite') {
+                // Watch Party 招待: 澄んだ上昇アルペジオ (C5 -> E5 -> G5 -> C6)
+                playTone(523.25, 0.00, 0.24, 0.16, 'sine');
+                playTone(659.25, 0.09, 0.24, 0.15, 'sine');
+                playTone(783.99, 0.18, 0.26, 0.14, 'triangle');
+                playTone(1046.50, 0.27, 0.42, 0.17, 'sine');
+            } else if (kind === 'join') {
+                // 自動参加 / 承諾 / フレンド成立 / ホスト昇格 (E5 -> B5)
+                playTone(659.25, 0.00, 0.20, 0.13, 'sine');
+                playTone(987.77, 0.10, 0.30, 0.14, 'sine');
+            } else if (kind === 'friend') {
+                // フレンド申請着信 (G5 -> C6)
+                playTone(783.99, 0.00, 0.18, 0.13, 'sine');
+                playTone(1046.50, 0.11, 0.28, 0.14, 'sine');
+            } else if (kind === 'subtle') {
+                // 控えめ通知 (辞退など)
+                playTone(587.33, 0.00, 0.14, 0.09, 'sine');
+                playTone(440.00, 0.09, 0.18, 0.08, 'sine');
+            } else {
+                // チャット受信 (軽く控えめな単音ポップ)
+                playTone(880.00, 0.00, 0.12, 0.08, 'sine');
+            }
+            return true;
+        } catch {
+            return false;
+        }
+    }
+    window.StreamCastSound = {
+        play: scPlayNotifySound,
+        isEnabled: scIsNotifySoundEnabled,
+        setEnabled: scSetNotifySoundEnabled
+    };
+
+    function scConnectPresenceWs() {
+        if (scPresenceState.ws && (scPresenceState.ws.readyState === WebSocket.OPEN || scPresenceState.ws.readyState === WebSocket.CONNECTING)) return;
+        const wsProto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+        const ws = new WebSocket(`${wsProto}//${location.host}/video/ws`);
+        scPresenceState.ws = ws;
+        ws.onopen = () => {
+            scPresenceState.connected = true;
+            ws.send(JSON.stringify({
+                type: 'presence_hello',
+                deviceId: scGetDeviceId(),
+                deviceName: scDetectWebDeviceName(),
+                platform: (/iPad/i.test(navigator.userAgent) ? 'ipad' : 'web'),
+                activity: scGetCurrentWebActivity()
+            }));
+        };
+        ws.onmessage = (ev) => {
+            try {
+                const d = JSON.parse(ev.data);
+                if (d.type === 'presence_ack') {
+                    if (Array.isArray(d.pendingAutoJoins) && d.pendingAutoJoins.length > 0) {
+                        scPlayNotifySound('join');
+                        scHandleAutoJoin(d.pendingAutoJoins[d.pendingAutoJoins.length - 1]);
+                    } else if (Array.isArray(d.pendingInvites) && d.pendingInvites.length > 0) {
+                        scPlayNotifySound('invite');
+                        scShowWpInviteBanner(d.pendingInvites[0]);
+                    }
+                } else if (d.type === 'wp_auto_join') {
+                    scPlayNotifySound('join');
+                    scHandleAutoJoin(d);
+                } else if (d.type === 'wp_invite_received' && d.invite) {
+                    scPlayNotifySound('invite');
+                    scShowWpInviteBanner(d.invite);
+                } else if (d.type === 'wp_invite_resolved') {
+                    scCloseInviteBanner(d.inviteId);
+                } else if (d.type === 'wp_invite_result') {
+                    scPlayNotifySound(d.accepted ? 'join' : 'subtle');
+                    scShowFloatingToast(
+                        d.accepted ? `${d.responderName || 'フレンド'} さんがウォッチパーティに参加しました！` : `${d.responderName || 'フレンド'} さんが招待を辞退しました`,
+                        d.accepted ? '#10b981' : '#f59e0b'
+                    );
+                } else if (d.type === 'friend_request_received') {
+                    scPlayNotifySound('friend');
+                    scShowFloatingToast(`${d.fromName || 'ユーザー'} さんからフレンド申請が届きました`, '#0ea5e9');
+                    scRefreshFriendsNavBadge();
+                } else if (d.type === 'friend_accepted') {
+                    scPlayNotifySound('join');
+                    scShowFloatingToast(`${d.byName || 'ユーザー'} さんとフレンドになりました！`, '#10b981');
+                }
+            } catch {}
+        };
+        ws.onclose = () => {
+            scPresenceState.connected = false;
+            clearTimeout(scPresenceState.reconnectTimer);
+            scPresenceState.reconnectTimer = setTimeout(() => {
+                if (scPresenceState.user) scConnectPresenceWs();
+            }, 6000);
+        };
+    }
+
+    async function scRefreshFriendsNavBadge() {
+        try {
+            const res = await fetch('/video/api/friends');
+            if (!res.ok) return;
+            const d = await res.json();
+            const cnt = Array.isArray(d.incoming) ? d.incoming.length : 0;
+            document.querySelectorAll('.sc-friends-badge-dot').forEach((el) => {
+                el.textContent = cnt > 0 ? String(cnt) : '';
+                el.style.display = cnt > 0 ? 'inline-flex' : 'none';
+            });
+        } catch {}
+    }
+
+    function scInjectFriendsHeaderButton() {
+        // フレンド画面・設定/管理画面・ログイン画面には重複するフレンドボタンを自動挿入しない
+        if (/(?:friends|manage|settings|admin|login)\.html/i.test(window.location.pathname)) return;
+        if (document.getElementById('sc-hdr-friends-btn') || document.getElementById('header-friends-link')) {
+            scRefreshFriendsNavBadge();
+            return;
+        }
+        // ヘッダー右側コンテナ（動画タイトル・ロゴより右側）を優先して配置
+        const nav = document.querySelector('header nav')
+            || document.querySelector('header > div > div:last-child')
+            || document.querySelector('header > div:last-child')
+            || document.querySelector('header');
+        if (!nav) return;
+        const link = document.createElement('a');
+        link.id = 'sc-hdr-friends-btn';
+        link.href = '/video/friends.html';
+        link.title = 'フレンド';
+        link.style.cssText = 'position:relative;display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border-radius:999px;background:rgba(255,255,255,0.08);border:1px solid rgba(255,255,255,0.12);color:#e2e8f0;font-size:12px;font-weight:700;text-decoration:none;white-space:nowrap;flex-shrink:0;';
+        link.innerHTML = '<i class="fas fa-user-friends" style="font-size:12px;"></i><span>フレンド</span><span class="sc-friends-badge-dot" style="display:none;min-width:16px;height:16px;padding:0 4px;border-radius:999px;background:#ef4444;color:#fff;font-size:10px;align-items:center;justify-content:center;"></span>';
+        nav.appendChild(link);
+        scRefreshFriendsNavBadge();
+    }
+
+    async function openFriendsModal() {
+        let modal = document.getElementById('sc-friends-modal');
+        if (modal) modal.remove();
+        modal = document.createElement('div');
+        modal.id = 'sc-friends-modal';
+        modal.style.cssText = 'position:fixed;inset:0;z-index:2147483641;background:rgba(2,6,14,0.78);backdrop-filter:blur(8px);display:flex;align-items:center;justify-content:center;padding:16px;';
+        modal.innerHTML = `
+            <div style="width:min(520px,100%);max-height:88vh;overflow-y:auto;background:#0d1526;border:1px solid rgba(255,255,255,0.14);border-radius:18px;padding:20px;color:#f8fafc;box-shadow:0 24px 60px rgba(0,0,0,0.7);">
+                <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;">
+                    <h3 style="margin:0;font-size:16px;font-weight:800;">フレンド</h3>
+                    <button type="button" id="sc-fr-close" style="background:rgba(255,255,255,0.08);border:0;color:#cbd5e1;width:32px;height:32px;border-radius:999px;cursor:pointer;font-size:14px;"><i class="fas fa-times"></i></button>
+                </div>
+                <div id="sc-fr-body" style="font-size:13px;color:#cbd5e1;">読み込み中...</div>
+            </div>
+        `;
+        document.body.appendChild(modal);
+        modal.querySelector('#sc-fr-close').onclick = () => modal.remove();
+        modal.onclick = (e) => { if (e.target === modal) modal.remove(); };
+
+        const render = async () => {
+            const body = modal.querySelector('#sc-fr-body');
+            const res = await fetch('/video/api/friends');
+            if (!res.ok) {
+                body.innerHTML = '<div style="padding:20px;text-align:center;color:#f87171;">ログインが必要です</div>';
+                return;
+            }
+            const d = await res.json();
+            const s = d.settings || {};
+            body.innerHTML = `
+                <div style="background:rgba(0,0,0,0.32);border:1px solid rgba(255,255,255,0.1);border-radius:12px;padding:12px;margin-bottom:14px;">
+                    <div style="font-size:11px;color:#94a3b8;margin-bottom:4px;">フレンドコード</div>
+                    <div style="display:flex;align-items:center;gap:8px;">
+                        <code style="font-size:15px;font-weight:800;color:#38bdf8;letter-spacing:0.06em;">${escapeHtml(d.myFriendCode || '')}</code>
+                        <button type="button" id="sc-fr-copy-code" style="padding:4px 10px;border-radius:8px;border:0;background:rgba(14,165,233,0.2);color:#38bdf8;font-size:11.5px;font-weight:700;cursor:pointer;">コピー</button>
+                    </div>
+                </div>
+
+                <div style="display:flex;gap:8px;margin-bottom:12px;">
+                    <input id="sc-fr-add-input" type="text" placeholder="ユーザー名またはフレンドコード" style="flex:1;padding:9px 12px;border-radius:10px;border:1px solid rgba(255,255,255,0.16);background:#070d1a;color:#fff;font-size:13px;">
+                    <button type="button" id="sc-fr-add-btn" style="padding:0 16px;border-radius:10px;border:0;background:#0ea5e9;color:#050a14;font-weight:800;font-size:12.5px;cursor:pointer;">申請</button>
+                </div>
+                <div id="sc-fr-add-msg" style="font-size:12px;color:#38bdf8;margin-bottom:10px;"></div>
+
+                ${(d.incoming && d.incoming.length) ? `
+                    <div style="margin-bottom:14px;">
+                        <div style="font-size:12px;font-weight:800;color:#fbbf24;margin-bottom:6px;">申請中 ${d.incoming.length}</div>
+                        ${d.incoming.map(r => `
+                            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border-radius:10px;background:rgba(251,191,36,0.08);border:1px solid rgba(251,191,36,0.25);margin-bottom:6px;">
+                                <div><strong>${escapeHtml(r.displayName)}</strong> <span style="font-size:11px;color:#94a3b8;">@${escapeHtml(r.username)}</span></div>
+                                <div style="display:flex;gap:6px;">
+                                    <button type="button" class="sc-fr-acc" data-fid="${r.friendshipId}" style="padding:5px 11px;border-radius:8px;border:0;background:#10b981;color:#050a14;font-weight:800;font-size:11.5px;cursor:pointer;">承認</button>
+                                    <button type="button" class="sc-fr-dec" data-fid="${r.friendshipId}" style="padding:5px 10px;border-radius:8px;border:0;background:rgba(255,255,255,0.1);color:#cbd5e1;font-size:11.5px;cursor:pointer;">辞退</button>
+                                </div>
+                            </div>
+                        `).join('')}
+                    </div>
+                ` : ''}
+
+                <div style="margin-bottom:14px;">
+                    <div style="font-size:12px;font-weight:800;color:#e2e8f0;margin-bottom:6px;">フレンド ${(d.friends || []).length}</div>
+                    ${(d.friends && d.friends.length) ? d.friends.map(f => `
+                        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border-radius:10px;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.08);margin-bottom:6px;">
+                            <div style="min-width:0;">
+                                <div style="display:flex;align-items:center;gap:6px;">
+                                    <span style="width:8px;height:8px;border-radius:50%;background:${f.online ? '#10b981' : '#475569'};flex-shrink:0;"></span>
+                                    <strong>${escapeHtml(f.displayName)}</strong>
+                                    <span style="font-size:11px;color:#94a3b8;">@${escapeHtml(f.username)}</span>
+                                </div>
+                                <div style="font-size:11px;color:#94a3b8;margin-top:2px;">
+                                    ${f.online ? (f.activity && f.activity.videoTitle ? '視聴中: ' + escapeHtml(f.activity.videoTitle) : 'オンライン') : 'オフライン'}
+                                    ${!f.allowFriendWatchParty ? ' · 同時視聴オフ' : ''}
+                                </div>
+                            </div>
+                            <button type="button" class="sc-fr-del" data-uid="${f.userId}" style="padding:4px 10px;border-radius:8px;border:1px solid rgba(239,68,68,0.35);background:transparent;color:#f87171;font-size:11px;cursor:pointer;">解除</button>
+                        </div>
+                    `).join('') : '<div style="font-size:12px;color:#64748b;padding:8px 0;">フレンドはいません</div>'}
+                </div>
+
+                <div style="background:rgba(0,0,0,0.3);border:1px solid rgba(255,255,255,0.1);border-radius:12px;padding:12px;display:flex;flex-direction:column;gap:9px;">
+                    <div style="font-size:12px;font-weight:800;color:#e2e8f0;">設定</div>
+                    <label style="display:flex;align-items:center;justify-content:space-between;gap:10px;cursor:pointer;">
+                        <span>フレンドとの同時視聴</span>
+                        <input type="checkbox" id="sc-fr-set-wp" ${s.allow_friend_watch_party !== false ? 'checked' : ''}>
+                    </label>
+                    <label style="display:flex;align-items:center;justify-content:space-between;gap:10px;cursor:pointer;">
+                        <span>オンライン状態を表示</span>
+                        <input type="checkbox" id="sc-fr-set-online" ${s.show_online_status !== false ? 'checked' : ''}>
+                    </label>
+                    <label style="display:flex;align-items:center;justify-content:space-between;gap:10px;cursor:pointer;">
+                        <span>フレンド申請を受け付ける</span>
+                        <input type="checkbox" id="sc-fr-set-req" ${s.allow_friend_requests !== false ? 'checked' : ''}>
+                    </label>
+                </div>
+            `;
+
+            body.querySelector('#sc-fr-copy-code').onclick = () => {
+                navigator.clipboard?.writeText(d.myFriendCode || '');
+                scShowFloatingToast('コピーしました');
+            };
+            body.querySelector('#sc-fr-add-btn').onclick = async () => {
+                const q = (body.querySelector('#sc-fr-add-input').value || '').trim();
+                if (!q) return;
+                const r2 = await fetch('/video/api/friends/request', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ query: q })
+                });
+                const j2 = await r2.json().catch(() => ({}));
+                body.querySelector('#sc-fr-add-msg').textContent = j2.message || j2.error || '';
+                if (r2.ok) { body.querySelector('#sc-fr-add-input').value = ''; render(); }
+            };
+            body.querySelectorAll('.sc-fr-acc').forEach(b => b.onclick = async () => {
+                await fetch(`/video/api/friends/${b.dataset.fid}/accept`, { method: 'POST' });
+                scRefreshFriendsNavBadge(); render();
+            });
+            body.querySelectorAll('.sc-fr-dec').forEach(b => b.onclick = async () => {
+                await fetch(`/video/api/friends/${b.dataset.fid}/decline`, { method: 'POST' });
+                scRefreshFriendsNavBadge(); render();
+            });
+            body.querySelectorAll('.sc-fr-del').forEach(b => b.onclick = async () => {
+                if (!confirm('フレンドを解除しますか？')) return;
+                await fetch(`/video/api/friends/${b.dataset.uid}`, { method: 'DELETE' });
+                render();
+            });
+            const saveSettings = async () => {
+                await fetch('/video/api/friends/settings', {
+                    method: 'PUT', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        allow_friend_watch_party: body.querySelector('#sc-fr-set-wp').checked,
+                        show_online_status: body.querySelector('#sc-fr-set-online').checked,
+                        allow_friend_requests: body.querySelector('#sc-fr-set-req').checked
+                    })
+                });
+                scShowFloatingToast('保存しました', '#10b981');
+            };
+            body.querySelector('#sc-fr-set-wp').onchange = saveSettings;
+            body.querySelector('#sc-fr-set-online').onchange = saveSettings;
+            body.querySelector('#sc-fr-set-req').onchange = saveSettings;
+        };
+        render();
+    }
+
+    async function openWpInvitePickerModal({ roomId = '', videoId = '', videoTitle = '', onRoomReady = null, onCreateNew = null } = {}) {
+        let modal = document.getElementById('sc-wp-picker-modal');
+        if (modal) modal.remove();
+        modal = document.createElement('div');
+        modal.id = 'sc-wp-picker-modal';
+        modal.style.cssText = 'position:fixed;inset:0;z-index:2147483641;background:rgba(2,6,14,0.78);backdrop-filter:blur(8px);display:flex;align-items:center;justify-content:center;padding:16px;';
+        modal.innerHTML = `
+            <div style="width:min(480px,100%);max-height:85vh;overflow-y:auto;background:#0d1526;border:1px solid rgba(14,165,233,0.35);border-radius:18px;padding:20px;color:#f8fafc;box-shadow:0 24px 60px rgba(0,0,0,0.7);">
+                <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;">
+                    <h3 style="margin:0;font-size:16px;font-weight:800;">同時視聴</h3>
+                    <button type="button" id="sc-wpp-close" style="background:rgba(255,255,255,0.08);border:0;color:#cbd5e1;width:32px;height:32px;border-radius:999px;cursor:pointer;"><i class="fas fa-times"></i></button>
+                </div>
+                ${onCreateNew ? `
+                    <div style="margin-bottom:14px;padding-bottom:12px;border-bottom:1px solid rgba(255,255,255,0.1);display:flex;gap:8px;flex-wrap:wrap;">
+                        <button type="button" id="sc-wpp-create-room" style="flex:1;min-width:180px;padding:9px 14px;border-radius:10px;border:0;background:#0ea5e9;color:#050a14;font-weight:800;font-size:12.5px;cursor:pointer;">${roomId ? 'ルーム管理・QR表示' : 'リンク・QRで開始'}</button>
+                    </div>
+                ` : ''}
+                <div id="sc-wpp-body" style="font-size:13px;color:#cbd5e1;">読み込み中...</div>
+            </div>
+        `;
+        document.body.appendChild(modal);
+        modal.querySelector('#sc-wpp-close').onclick = () => modal.remove();
+        modal.onclick = (e) => { if (e.target === modal) modal.remove(); };
+        const createBtn = modal.querySelector('#sc-wpp-create-room');
+        if (createBtn && typeof onCreateNew === 'function') {
+            createBtn.onclick = () => { modal.remove(); onCreateNew(); };
+        }
+
+        const body = modal.querySelector('#sc-wpp-body');
+        const tk = localStorage.getItem('token');
+        const authHdrs = (tk && tk !== 'cookie-session') ? { 'Authorization': `Bearer ${tk}` } : {};
+        const roomQ = roomId ? `&roomId=${encodeURIComponent(roomId)}` : '';
+        const res = await fetch(`/video/api/presence/devices?excludeDeviceId=${encodeURIComponent(scGetDeviceId())}${roomQ}`, {
+            headers: authHdrs,
+            credentials: 'same-origin'
+        });
+        if (!res.ok) {
+            body.innerHTML = '<div style="padding:18px;text-align:center;color:#f87171;">ログインが必要です</div>';
+            return;
+        }
+        const d = await res.json();
+        const own = d.ownDevices || [];
+        const friends = [...(d.onlineFriends || []), ...(d.offlineFriends || [])];
+        const platLabel = (p) => p === 'windows' ? 'Windows' : (p === 'android_tv' ? 'TV' : (p === 'android' ? 'Android' : (p === 'ipad' ? 'iPad' : 'Web')));
+
+        body.innerHTML = `
+            <div style="margin-bottom:16px;">
+                <div style="font-size:12px;font-weight:800;color:#38bdf8;margin-bottom:6px;">自分の端末</div>
+                ${own.length ? own.map(dev => {
+                    const joined = Boolean(dev.inParty);
+                    const rowBg = joined ? 'rgba(14,165,233,0.16)' : 'rgba(16,185,129,0.08)';
+                    const rowBd = joined ? 'rgba(56,189,248,0.55)' : 'rgba(16,185,129,0.30)';
+                    return `
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 11px;border-radius:11px;background:${rowBg};border:1px solid ${rowBd};margin-bottom:6px;">
+                        <div style="min-width:0;">
+                            <div style="display:flex;align-items:center;gap:6px;font-weight:700;">
+                                <span style="width:8px;height:8px;border-radius:50%;background:${joined ? '#38bdf8' : '#10b981'};flex-shrink:0;"></span>
+                                <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(dev.deviceName)}</span>
+                            </div>
+                            <div style="font-size:11px;color:${joined ? '#7dd3fc' : '#6ee7b7'};margin-top:2px;">${platLabel(dev.platform)} · ${joined ? (dev.isPartyHost ? '参加中 · ホスト' : '参加中') : 'オンライン'}</div>
+                        </div>
+                        ${joined
+                            ? `<span style="padding:5px 11px;border-radius:9px;background:rgba(14,165,233,0.25);border:1px solid rgba(56,189,248,0.55);color:#7dd3fc;font-weight:800;font-size:11.5px;white-space:nowrap;">参加中</span>`
+                            : `<button type="button" class="sc-wpp-own" data-dev="${escapeHtml(dev.deviceId)}" style="padding:6px 13px;border-radius:9px;border:0;background:#10b981;color:#050a14;font-weight:800;font-size:12px;cursor:pointer;white-space:nowrap;">招待する</button>`
+                        }
+                    </div>`;
+                }).join('') : '<div style="font-size:12px;color:#94a3b8;padding:6px 0;">オンラインの端末はありません</div>'}
+            </div>
+            <div>
+                <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
+                    <span style="font-size:12px;font-weight:800;color:#e2e8f0;">フレンド</span>
+                    <button type="button" id="sc-wpp-open-friends" style="background:transparent;border:0;color:#38bdf8;font-size:11.5px;font-weight:700;cursor:pointer;">管理</button>
+                </div>
+                ${friends.length ? friends.map(f => {
+                    const joined = Boolean(f.inParty);
+                    const pending = Boolean(f.invitePending);
+                    const canInv = Boolean(f.canInvite && !joined && !pending);
+                    const rowBg = joined ? 'rgba(14,165,233,0.16)' : (pending ? 'rgba(245,158,11,0.12)' : (canInv ? 'rgba(16,185,129,0.08)' : 'rgba(255,255,255,0.03)'));
+                    const rowBd = joined ? 'rgba(56,189,248,0.55)' : (pending ? 'rgba(245,158,11,0.40)' : (canInv ? 'rgba(16,185,129,0.30)' : 'rgba(255,255,255,0.08)'));
+                    const dotCol = joined ? '#38bdf8' : (f.online ? '#10b981' : '#475569');
+                    const subText = joined
+                        ? (f.isPartyHost ? '参加中 · ホスト' : '参加中')
+                        : (pending ? '招待送信済み' : `${f.online ? 'オンライン' : 'オフライン'}${!f.allowFriendWatchParty ? ' · 同時視聴オフ' : ''}`);
+                    const subCol = joined ? '#7dd3fc' : (pending ? '#fcd34d' : '#94a3b8');
+                    let actionHtml = '';
+                    if (joined) {
+                        actionHtml = `<span style="padding:5px 11px;border-radius:9px;background:rgba(14,165,233,0.25);border:1px solid rgba(56,189,248,0.55);color:#7dd3fc;font-weight:800;font-size:11.5px;white-space:nowrap;">参加中</span>`;
+                    } else if (pending) {
+                        actionHtml = `<span style="padding:5px 11px;border-radius:9px;background:rgba(245,158,11,0.20);border:1px solid rgba(245,158,11,0.45);color:#fcd34d;font-weight:800;font-size:11.5px;white-space:nowrap;">招待済み</span>`;
+                    } else if (canInv) {
+                        actionHtml = `<button type="button" class="sc-wpp-friend" data-uid="${f.userId}" style="padding:6px 13px;border-radius:9px;border:0;background:#10b981;color:#050a14;font-weight:800;font-size:12px;cursor:pointer;white-space:nowrap;">招待する</button>`;
+                    } else {
+                        actionHtml = `<button type="button" disabled style="padding:6px 12px;border-radius:9px;border:0;background:rgba(255,255,255,0.08);color:#64748b;font-weight:700;font-size:11.5px;cursor:not-allowed;white-space:nowrap;">${!f.allowFriendWatchParty ? 'オフ' : '不可'}</button>`;
+                    }
+                    return `
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 11px;border-radius:11px;background:${rowBg};border:1px solid ${rowBd};margin-bottom:6px;">
+                        <div style="min-width:0;">
+                            <div style="display:flex;align-items:center;gap:6px;font-weight:700;">
+                                <span style="width:8px;height:8px;border-radius:50%;background:${dotCol};flex-shrink:0;"></span>
+                                <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(f.displayName)}</span>
+                            </div>
+                            <div style="font-size:11px;color:${subCol};margin-top:2px;">${subText}</div>
+                        </div>
+                        ${actionHtml}
+                    </div>`;
+                }).join('') : '<div style="font-size:12px;color:#94a3b8;padding:6px 0;">フレンドはいません</div>'}
+            </div>
+        `;
+
+        body.querySelector('#sc-wpp-open-friends').onclick = () => { modal.remove(); window.location.href = '/video/friends.html'; };
+        const sendInvite = async (payload) => {
+            const r2 = await fetch('/video/api/watch-party/invite', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', ...authHdrs },
+                credentials: 'same-origin',
+                body: JSON.stringify({
+                    roomId, videoId, videoTitle,
+                    fromDeviceId: scGetDeviceId(),
+                    fromDeviceName: scDetectWebDeviceName(),
+                    ...payload
+                })
+            });
+            const j2 = await r2.json().catch(() => ({}));
+            if (r2.ok && j2.ok) {
+                scShowFloatingToast(j2.message || '送信しました', '#10b981');
+                if (typeof onRoomReady === 'function' && j2.roomId) onRoomReady(j2.roomId);
+                modal.remove();
+            } else {
+                scShowFloatingToast(j2.error || '送信に失敗しました', '#ef4444');
+            }
+        };
+        body.querySelectorAll('.sc-wpp-own').forEach(b => b.onclick = () => sendInvite({ targetType: 'own_device', targetDeviceId: b.dataset.dev }));
+        body.querySelectorAll('.sc-wpp-friend').forEach(b => b.onclick = () => sendInvite({ targetType: 'friend', targetUserId: Number(b.dataset.uid) }));
+    }
+
+    (async function bootWebPresence() {
+        try {
+            if (window.location.pathname.includes('login.html') || window.location.pathname.includes('tv.html')) return;
+            const res = await fetch('/video/api/auth/me', { cache: 'no-store' });
+            if (!res.ok) return;
+            const me = await res.json().catch(() => null);
+            if (!me || !me.loggedIn || !me.id) return;
+            scPresenceState.user = me;
+            scInjectFriendsHeaderButton();
+            scConnectPresenceWs();
+            scPresenceState.hbTimer = setInterval(() => {
+                if (scPresenceState.ws && scPresenceState.ws.readyState === WebSocket.OPEN) {
+                    scPresenceState.ws.send(JSON.stringify({
+                        type: 'presence_update',
+                        deviceId: scGetDeviceId(),
+                        deviceName: scDetectWebDeviceName(),
+                        platform: (/iPad/i.test(navigator.userAgent) ? 'ipad' : 'web'),
+                        activity: scGetCurrentWebActivity()
+                    }));
+                }
+            }, 25000);
+        } catch {}
+    })();
+
+    // ==========================================
+    // Web 詳細クライアントエラー自動収集テレメトリ (XHR / fetch / JS / Promise / Video / Resource)
+    // ==========================================
+    (function initWebDetailedErrorCollector() {
+        if (window.__scErrCollectorInit) return;
+        window.__scErrCollectorInit = true;
+
+        const queue = [];
+        const recentFp = new Map();
+        const breadcrumbs = [];
+        const MAX_BREADCRUMBS = 15;
+        let flushTimer = null;
+
+        function pushCrumb(type, detail) {
+            breadcrumbs.push({ t: new Date().toISOString().slice(11, 23), type, detail: String(detail || '').slice(0, 140) });
+            if (breadcrumbs.length > MAX_BREADCRUMBS) breadcrumbs.shift();
+        }
+        pushCrumb('page', location.pathname + location.search);
+
+        function isIgnoredUrl(u) {
+            const s = String(u || '');
+            if (!s) return false;
+            if (s.includes('/api/client-errors/report')) return true;
+            if (/google-analytics\.com|googletagmanager\.com|doubleclick\.net/i.test(s)) return true;
+            return false;
+        }
+
+        function snapshotMediaContext() {
+            const ctx = {
+                viewport: `${window.innerWidth}x${window.innerHeight}`,
+                online: navigator.onLine,
+                deviceId: scGetDeviceId(),
+                tabSessionId: scGetTabSessionId(),
+                breadcrumbs: breadcrumbs.slice(-10)
+            };
+            try {
+                const p = new URLSearchParams(location.search);
+                if (p.get('id')) ctx.videoId = p.get('id');
+                if (p.get('party')) ctx.partyRoomId = p.get('party');
+                const v = document.querySelector('video');
+                if (v) {
+                    ctx.videoCurrentTime = Number((v.currentTime || 0).toFixed(2));
+                    ctx.videoDuration = Number.isFinite(v.duration) ? Number(v.duration.toFixed(2)) : 0;
+                    ctx.videoPaused = Boolean(v.paused);
+                    ctx.videoReadyState = v.readyState;
+                    ctx.videoNetworkState = v.networkState;
+                    if (v.buffered && v.buffered.length > 0) {
+                        ctx.videoBufferedEnd = Number(v.buffered.end(v.buffered.length - 1).toFixed(2));
+                    }
+                    if (v.error) {
+                        ctx.mediaErrorCode = v.error.code;
+                        ctx.mediaErrorMessage = v.error.message || '';
+                    }
+                }
+                const conn = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+                if (conn) ctx.connection = `${conn.effectiveType || ''} dl=${conn.downlink || ''}`;
+            } catch {}
+            return ctx;
+        }
+
+        function flushErrors(useBeacon = false) {
+            clearTimeout(flushTimer);
+            flushTimer = null;
+            if (!queue.length) return;
+            const batch = queue.splice(0, 20);
+            const payload = JSON.stringify({ events: batch });
+            const endpoint = '/video/api/client-errors/report';
+            try {
+                if (useBeacon && navigator.sendBeacon) {
+                    const blob = new Blob([payload], { type: 'application/json' });
+                    if (navigator.sendBeacon(endpoint, blob)) return;
+                }
+                const rawFetch = window.__scOrigFetchForErr || window.fetch;
+                rawFetch(endpoint, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    credentials: 'same-origin',
+                    keepalive: true,
+                    body: payload
+                }).catch(() => {});
+            } catch {}
+        }
+
+        function reportClientError(ev) {
+            try {
+                if (!ev || isIgnoredUrl(ev.url)) return;
+                const now = Date.now();
+                const fp = `${ev.category || ''}|${ev.httpStatus || 0}|${String(ev.url || '').split('?')[0]}|${String(ev.message || '').slice(0, 100)}`;
+                const prev = recentFp.get(fp);
+                if (prev && (now - prev) < 4000) return;
+                recentFp.set(fp, now);
+                if (recentFp.size > 80) recentFp.clear();
+
+                const isIpad = /iPad/i.test(navigator.userAgent || '') || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+                queue.push({
+                    platform: isIpad ? 'ipad' : 'web',
+                    category: ev.category || 'js_error',
+                    level: ev.level || 'error',
+                    message: String(ev.message || '').slice(0, 1000),
+                    url: String(ev.url || '').slice(0, 900),
+                    pageUrl: location.href.slice(0, 450),
+                    httpMethod: ev.httpMethod || '',
+                    httpStatus: Number(ev.httpStatus) || 0,
+                    stack: String(ev.stack || '').slice(0, 3500),
+                    deviceInfo: `${scDetectWebDeviceName()} ${window.innerWidth}x${window.innerHeight}`,
+                    sessionId: scGetTabSessionId(),
+                    context: { ...snapshotMediaContext(), ...(ev.context || {}) }
+                });
+                if (queue.length >= 10) flushErrors(false);
+                else if (!flushTimer) flushTimer = setTimeout(() => flushErrors(false), 3500);
+            } catch {}
+        }
+
+        // 1. fetch エラー捕捉 (HTTP >= 400 & ネットワーク障害)
+        if (typeof window.fetch === 'function') {
+            const prevFetch = window.fetch.bind(window);
+            window.__scOrigFetchForErr = prevFetch;
+            window.fetch = function (input, init) {
+                const urlStr = typeof input === 'string' ? input : (input && input.url ? input.url : '');
+                const method = String((init && init.method) || (input && input.method) || 'GET').toUpperCase();
+                const t0 = Date.now();
+                if (isIgnoredUrl(urlStr)) return prevFetch(input, init);
+                return prevFetch(input, init).then((res) => {
+                    if (res && res.status >= 400) {
+                        // 変換待機中の HEAD master.m3u8 404 ポーリングは正常動作のためエラー送信しない
+                        if (res.status === 404 && method === 'HEAD' && /\/master\.m3u8(?:$|\?)/i.test(urlStr)) {
+                            return res;
+                        }
+                        const latencyMs = Date.now() - t0;
+                        pushCrumb('fetch_err', `${res.status} ${method} ${urlStr.slice(0, 90)}`);
+                        const clone = res.clone();
+                        clone.text().then((txt) => {
+                            reportClientError({
+                                category: 'http',
+                                level: res.status >= 500 ? 'error' : 'warn',
+                                message: `HTTP ${res.status} ${method} ${urlStr}`,
+                                url: urlStr,
+                                httpMethod: method,
+                                httpStatus: res.status,
+                                context: { latencyMs, responseSnippet: String(txt || '').slice(0, 360) }
+                            });
+                        }).catch(() => {
+                            reportClientError({
+                                category: 'http',
+                                level: res.status >= 500 ? 'error' : 'warn',
+                                message: `HTTP ${res.status} ${method} ${urlStr}`,
+                                url: urlStr,
+                                httpMethod: method,
+                                httpStatus: res.status,
+                                context: { latencyMs }
+                            });
+                        });
+                    }
+                    return res;
+                }, (err) => {
+                    if (!err || err.name !== 'AbortError') {
+                        const latencyMs = Date.now() - t0;
+                        reportClientError({
+                            category: 'network',
+                            level: 'error',
+                            message: `Fetch失敗 ${method} ${urlStr}: ${err && err.message ? err.message : err}`,
+                            url: urlStr,
+                            httpMethod: method,
+                            stack: err && err.stack ? err.stack : '',
+                            context: { latencyMs }
+                        });
+                    }
+                    throw err;
+                });
+            };
+        }
+
+        // 2. XMLHttpRequest エラー捕捉 (Video.js VHS / HLS.js の .m3u8 / .ts 403・404 を完全捕捉!)
+        if (typeof XMLHttpRequest !== 'undefined' && XMLHttpRequest.prototype) {
+            const origOpen = XMLHttpRequest.prototype.open;
+            const origSend = XMLHttpRequest.prototype.send;
+            XMLHttpRequest.prototype.open = function (method, url) {
+                this.__scMethod = String(method || 'GET').toUpperCase();
+                this.__scUrl = String(url || '');
+                return origOpen.apply(this, arguments);
+            };
+            XMLHttpRequest.prototype.send = function () {
+                const xhr = this;
+                const url = xhr.__scUrl || '';
+                const method = xhr.__scMethod || 'GET';
+                if (!isIgnoredUrl(url)) {
+                    const t0 = Date.now();
+                    xhr.addEventListener('loadend', () => {
+                        const st = Number(xhr.status || 0);
+                        if (st >= 400) {
+                            const latencyMs = Date.now() - t0;
+                            let snippet = '';
+                            try {
+                                if (!xhr.responseType || xhr.responseType === 'text') snippet = String(xhr.responseText || '').slice(0, 360);
+                            } catch {}
+                            pushCrumb('xhr_err', `${st} ${method} ${url.slice(0, 90)}`);
+                            reportClientError({
+                                category: 'xhr',
+                                level: st >= 500 ? 'error' : 'warn',
+                                message: `XHR ${st} ${method} ${url}`,
+                                url,
+                                httpMethod: method,
+                                httpStatus: st,
+                                context: { latencyMs, responseType: xhr.responseType || 'text', responseSnippet: snippet }
+                            });
+                        }
+                    });
+                    xhr.addEventListener('error', () => {
+                        reportClientError({
+                            category: 'xhr',
+                            level: 'error',
+                            message: `XHR ネットワークエラー ${method} ${url}`,
+                            url,
+                            httpMethod: method,
+                            context: { latencyMs: Date.now() - t0 }
+                        });
+                    });
+                    xhr.addEventListener('timeout', () => {
+                        reportClientError({
+                            category: 'xhr',
+                            level: 'warn',
+                            message: `XHR タイムアウト ${method} ${url}`,
+                            url,
+                            httpMethod: method,
+                            context: { latencyMs: Date.now() - t0 }
+                        });
+                    });
+                }
+                return origSend.apply(this, arguments);
+            };
+        }
+
+        // 3. JS未捕捉エラー & リソース読込エラー & Videoメディアエラー
+        window.addEventListener('error', (ev) => {
+            if (ev && ev.target && ev.target !== window) {
+                const tag = String(ev.target.tagName || '').toLowerCase();
+                const src = ev.target.currentSrc || ev.target.src || ev.target.href || '';
+                if (!src || isIgnoredUrl(src)) return;
+                if (tag === 'video' || tag === 'audio') {
+                    const merr = ev.target.error;
+                    reportClientError({
+                        category: 'player_error',
+                        level: 'error',
+                        message: `MediaError(${merr ? merr.code : '?'}) ${merr && merr.message ? merr.message : ''} src=${src}`,
+                        url: src
+                    });
+                } else if (tag === 'script' || tag === 'link') {
+                    reportClientError({
+                        category: 'resource_error',
+                        level: 'error',
+                        message: `Resource load failed <${tag}> ${src}`,
+                        url: src
+                    });
+                }
+                return;
+            }
+            reportClientError({
+                category: 'js_error',
+                level: 'error',
+                message: (ev && ev.message) || 'Script error',
+                url: (ev && ev.filename) || location.href,
+                stack: (ev && ev.error && ev.error.stack) || `${ev && ev.filename}:${ev && ev.lineno}:${ev && ev.colno}`
+            });
+        }, true);
+
+        // 4. Unhandled Promise Rejection
+        window.addEventListener('unhandledrejection', (ev) => {
+            const r = ev && ev.reason;
+            const msg = r && r.message ? r.message : String(r || 'Unhandled rejection');
+            if (msg.includes('AbortError')) return;
+            reportClientError({
+                category: 'unhandled_rejection',
+                level: 'error',
+                message: msg,
+                stack: (r && r.stack) ? r.stack : ''
+            });
+        });
+
+        // 5. console.error フック
+        const origConsoleErr = console.error.bind(console);
+        console.error = function (...args) {
+            try {
+                const text = args.map(a => {
+                    if (a instanceof Error) return a.message + (a.stack ? '\n' + a.stack : '');
+                    if (typeof a === 'object') { try { return JSON.stringify(a).slice(0, 300); } catch { return String(a); } }
+                    return String(a);
+                }).join(' ');
+                if (text && !isIgnoredUrl(text)) {
+                    reportClientError({
+                        category: 'console_error',
+                        level: 'error',
+                        message: text.slice(0, 900)
+                    });
+                }
+            } catch {}
+            return origConsoleErr(...args);
+        };
+
+        document.addEventListener('click', (e) => {
+            const btn = e.target && e.target.closest ? e.target.closest('button, a') : null;
+            if (btn) pushCrumb('click', (btn.id || btn.textContent || '').trim().slice(0, 60));
+        }, true);
+        window.addEventListener('pagehide', () => flushErrors(true));
+        document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'hidden') flushErrors(true);
+        });
+
+        window.scReportClientError = reportClientError;
+    })();
+
     window.scGetDeviceId = scGetDeviceId;
     window.scGetTabSessionId = scGetTabSessionId;
     window.scIsWebStayMode = scIsWebStayMode;
@@ -3527,4 +4422,6 @@
     window.openProfileSwitcherModal = openProfileSwitcherModal;
     window.applyActiveProfileBadgeToPage = applyActiveProfileBadgeToPage;
     window.openQuickCommandPalette = openQuickCommandPalette;
+    window.openFriendsModal = openFriendsModal;
+    window.openWpInvitePickerModal = openWpInvitePickerModal;
 })();

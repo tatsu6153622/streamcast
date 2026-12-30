@@ -92,9 +92,10 @@
         android:paddingEnd="18dp"
         android:paddingTop="9dp"
         android:paddingBottom="9dp"
-        android:background="@drawable/bg_play_pill"
+        android:background="@drawable/bg_glass_skip_btn"
+        android:elevation="6dp"
         android:text="OPをスキップ ▶▶"
-        android:textColor="#050A14"
+        android:textColor="#FFFFFF"
         android:textSize="13sp"
         android:textStyle="bold"
         android:visibility="gone" />
@@ -294,7 +295,7 @@
                     android:id="@+id/tv_hud_guide"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="◀▶ シーク（画像プレビュー） · 決定でジャンプ · ▼ 操作メニュー"
+                    android:text="◀▶ シーク · 決定でジャンプ · ▼ メニュー"
                     android:textColor="#94A3B8"
                     android:textSize="11sp" />
             </LinearLayout>
@@ -341,7 +342,7 @@
                     android:paddingBottom="3dp">
 
                     <TextView android:id="@+id/dock_play" style="@style/Widget.AppCompat.TextView" android:layout_width="wrap_content" android:layout_height="36dp" android:layout_marginEnd="8dp" android:paddingStart="16dp" android:paddingEnd="16dp" android:gravity="center" android:background="@drawable/tv_player_btn_bg" android:text="一時停止" android:textColor="#FFFFFF" android:textSize="12sp" android:textStyle="bold" />
-                    <TextView android:id="@+id/dock_party" android:layout_width="wrap_content" android:layout_height="36dp" android:layout_marginEnd="8dp" android:paddingStart="14dp" android:paddingEnd="14dp" android:gravity="center" android:background="@drawable/tv_player_btn_bg" android:text="同時視聴(QR)" android:textColor="#FFFFFF" android:textSize="12sp" android:textStyle="bold" />
+                    <TextView android:id="@+id/dock_party" android:layout_width="wrap_content" android:layout_height="36dp" android:layout_marginEnd="8dp" android:paddingStart="14dp" android:paddingEnd="14dp" android:gravity="center" android:background="@drawable/tv_player_btn_bg" android:text="同時視聴" android:textColor="#FFFFFF" android:textSize="12sp" android:textStyle="bold" />
                     <TextView android:id="@+id/dock_subtitle" android:layout_width="wrap_content" android:layout_height="36dp" android:layout_marginEnd="8dp" android:paddingStart="14dp" android:paddingEnd="14dp" android:gravity="center" android:background="@drawable/tv_player_btn_bg" android:text="字幕・翻訳" android:textColor="#FFFFFF" android:textSize="12sp" android:textStyle="bold" />
                     <TextView android:id="@+id/dock_chapters" android:layout_width="wrap_content" android:layout_height="36dp" android:layout_marginEnd="8dp" android:paddingStart="14dp" android:paddingEnd="14dp" android:gravity="center" android:background="@drawable/tv_player_btn_bg" android:text="チャプター" android:textColor="#FFFFFF" android:textSize="12sp" android:textStyle="bold" />
                     <TextView android:id="@+id/dock_quality" android:layout_width="wrap_content" android:layout_height="36dp" android:layout_marginEnd="8dp" android:paddingStart="14dp" android:paddingEnd="14dp" android:gravity="center" android:background="@drawable/tv_player_btn_bg" android:text="画質: 自動" android:textColor="#FFFFFF" android:textSize="12sp" android:textStyle="bold" />

@@ -55,6 +55,64 @@ class AppPrefs(private val context: Context) {
         get() = sp.getString("offline_q", "720p") ?: "720p"
         set(value) { sp.edit().putString("offline_q", value).apply() }
 
+    var audioDownloadQuality: String
+        get() = sp.getString("audio_dl_q", "opus_hi") ?: "opus_hi"
+        set(value) { sp.edit().putString("audio_dl_q", value).apply() }
+
+    var audioQualityWifi: String
+        get() = sp.getString("audio_q_wifi", "auto") ?: "auto"
+        set(value) { sp.edit().putString("audio_q_wifi", value).apply() }
+
+    var audioQualityCellular: String
+        get() = sp.getString("audio_q_cell", "saver") ?: "saver"
+        set(value) { sp.edit().putString("audio_q_cell", value).apply() }
+
+    var dspEnabled: Boolean
+        get() = sp.getBoolean("dsp_enabled", true)
+        set(value) { sp.edit().putBoolean("dsp_enabled", value).apply() }
+
+    var dspPreset: String
+        get() = sp.getString("dsp_preset", "flat") ?: "flat"
+        set(value) { sp.edit().putString("dsp_preset", value).apply() }
+
+    var dspBandsDb: FloatArray
+        get() {
+            val raw = sp.getString("dsp_bands_db", "") ?: ""
+            val parts = raw.split(",").mapNotNull { it.trim().toFloatOrNull() }
+            return if (parts.size == 10) parts.map { it.coerceIn(-12f, 12f) }.toFloatArray()
+            else FloatArray(10) { 0f }
+        }
+        set(value) {
+            val csv = (0 until 10).joinToString(",") { i ->
+                String.format(java.util.Locale.US, "%.1f", value.getOrElse(i) { 0f }.coerceIn(-12f, 12f))
+            }
+            sp.edit().putString("dsp_bands_db", csv).apply()
+        }
+
+    var dspPreampDb: Float
+        get() = sp.getFloat("dsp_preamp_db", 0f).coerceIn(-12f, 12f)
+        set(value) { sp.edit().putFloat("dsp_preamp_db", value.coerceIn(-12f, 12f)).apply() }
+
+    var dspBassBoost: Int
+        get() = sp.getInt("dsp_bass_boost", 0).coerceIn(0, 1000)
+        set(value) { sp.edit().putInt("dsp_bass_boost", value.coerceIn(0, 1000)).apply() }
+
+    var dspClarity: Int
+        get() = sp.getInt("dsp_clarity", 0).coerceIn(0, 100)
+        set(value) { sp.edit().putInt("dsp_clarity", value.coerceIn(0, 100)).apply() }
+
+    var dspSpatialMode: String
+        get() = sp.getString("dsp_spatial_mode", "off") ?: "off"
+        set(value) { sp.edit().putString("dsp_spatial_mode", value).apply() }
+
+    var dspSpatialStrength: Int
+        get() = sp.getInt("dsp_spatial_strength", 480).coerceIn(0, 1000)
+        set(value) { sp.edit().putInt("dsp_spatial_strength", value.coerceIn(0, 1000)).apply() }
+
+    var dspNightMode: Boolean
+        get() = sp.getBoolean("dsp_night_mode", false)
+        set(value) { sp.edit().putBoolean("dsp_night_mode", value).apply() }
+
     var wifiOnlyDownload: Boolean
         get() = sp.getBoolean("wifi_only_dl", true)
         set(value) { sp.edit().putBoolean("wifi_only_dl", value).apply() }
@@ -90,6 +148,10 @@ class AppPrefs(private val context: Context) {
     var lowBandwidthFastStart: Boolean
         get() = sp.getBoolean("low_bw_fast_start", true)
         set(value) { sp.edit().putBoolean("low_bw_fast_start", value).apply() }
+
+    var notifySoundEnabled: Boolean
+        get() = sp.getBoolean("notify_sound_enabled", true)
+        set(value) { sp.edit().putBoolean("notify_sound_enabled", value).apply() }
 
     var activeProfileId: Int
         get() = sp.getInt("active_profile_id", 0)

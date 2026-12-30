@@ -1,4 +1,4 @@
-const CACHE_NAME = 'streamcast-v66';
+const CACHE_NAME = 'streamcast-v68';
 const CDN_CACHE = 'streamcast-cdn-v1';
 const STATIC_ASSETS = [
     '/video/',

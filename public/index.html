@@ -10,6 +10,9 @@
     <link rel="apple-touch-icon" sizes="180x180" href="/video/apple-touch-icon.png">
     <link rel="manifest" href="/video/manifest.json">
     <meta name="theme-color" content="#00a8e1">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     
     <link rel="preconnect" href="https://cdn.tailwindcss.com" crossorigin>
     <link rel="preconnect" href="https://cdnjs.cloudflare.com" crossorigin>
@@ -141,30 +144,34 @@
             </a>
 
             <!-- デスクトップ ナビメニュー (折り返し・重なり完全防止) -->
-            <nav class="hidden md:flex items-center gap-1 lg:gap-1.5 text-[13px] font-bold text-gray-300 shrink-0">
-                <a href="/video/" class="px-2.5 py-1.5 rounded-lg bg-white/10 text-white whitespace-nowrap shrink-0">ホーム</a>
-                <a href="/video/playlist.html" class="px-2.5 py-1.5 rounded-lg hover:bg-white/10 hover:text-white transition-colors whitespace-nowrap shrink-0">プレイリスト</a>
-                <a href="/video/shorts.html" class="px-2.5 py-1.5 rounded-lg hover:bg-white/10 hover:text-white transition-colors whitespace-nowrap shrink-0">ショート</a>
-                <a href="/video/live.html" class="px-2.5 py-1.5 rounded-lg hover:bg-white/10 hover:text-white transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0">
+            <nav class="hidden md:flex items-center gap-0.5 lg:gap-1 text-[13px] font-bold text-gray-300 shrink-0">
+                <a href="/video/" class="px-2 lg:px-2.5 py-1.5 rounded-lg bg-white/10 text-white whitespace-nowrap shrink-0">ホーム</a>
+                <a href="/video/playlist.html" class="px-2 lg:px-2.5 py-1.5 rounded-lg hover:bg-white/10 hover:text-white transition-colors whitespace-nowrap shrink-0">プレイリスト</a>
+                <a href="/video/shorts.html" class="px-2 lg:px-2.5 py-1.5 rounded-lg hover:bg-white/10 hover:text-white transition-colors whitespace-nowrap shrink-0">ショート</a>
+                <a href="/video/live.html" class="px-2 lg:px-2.5 py-1.5 rounded-lg hover:bg-white/10 hover:text-white transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0">
                     <span class="w-1.5 h-1.5 rounded-full bg-red-500"></span>ライブ
                 </a>
-                <a href="/video/history.html" class="hidden xl:inline-flex items-center px-2.5 py-1.5 rounded-lg hover:bg-white/10 hover:text-white transition-colors whitespace-nowrap shrink-0">履歴</a>
+                <a href="/video/friends.html" id="header-friends-link" class="relative inline-flex items-center gap-1.5 px-2 lg:px-2.5 py-1.5 rounded-lg hover:bg-white/10 hover:text-white transition-colors whitespace-nowrap shrink-0">
+                    <span>フレンド</span>
+                    <span class="sc-friends-badge-dot" style="display:none;min-width:16px;height:16px;padding:0 4px;border-radius:999px;background:#ef4444;color:#fff;font-size:10px;align-items:center;justify-content:center;"></span>
+                </a>
+                <a href="/video/history.html" class="hidden 2xl:inline-flex items-center px-2.5 py-1.5 rounded-lg hover:bg-white/10 hover:text-white transition-colors whitespace-nowrap shrink-0">履歴</a>
             </nav>
         </div>
 
         <!-- 右側: 検索バー / TV連携 / Studio / 通知 / アカウント -->
-        <div class="flex items-center gap-1.5 sm:gap-2.5 min-w-0 shrink-0">
+        <div class="flex items-center gap-1.5 sm:gap-2 min-w-0 shrink">
             <!-- 検索アイコン (極小画面用) -->
             <a href="/video/search.html" class="sm:hidden w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white text-xs transition-colors shrink-0" title="検索">
                 <i class="fas fa-search"></i>
             </a>
 
             <!-- デスクトップ・タブレット用 検索バー -->
-            <div class="hidden sm:flex relative items-center shrink-0">
-                <div id="search-box-container" class="flex items-center bg-[#0f1625]/90 border border-white/15 rounded-full px-3 py-1.5 transition-all duration-200 w-40 md:w-44 lg:w-60 xl:w-72 focus-within:border-[#00a8e1] focus-within:bg-[#11192b]">
+            <div class="hidden sm:flex relative items-center min-w-0 shrink">
+                <div id="search-box-container" class="flex items-center bg-[#0f1625]/90 border border-white/15 rounded-full px-3 py-1.5 transition-all duration-200 w-36 md:w-40 lg:w-48 xl:w-52 2xl:w-64 min-w-0 focus-within:border-[#00a8e1] focus-within:bg-[#11192b]">
                     <i class="fas fa-search text-gray-400 text-xs mr-2 shrink-0"></i>
                     <input type="text" id="global-search-input" placeholder="作品名・セリフを検索" class="bg-transparent text-xs sm:text-[13px] text-white placeholder-gray-400 focus:outline-none w-full min-w-0">
-                    <button type="button" onclick="openQuickCommandPalette()" class="hidden xl:inline-flex items-center text-[10px] font-mono text-gray-400 hover:text-white bg-white/10 px-1.5 py-0.5 rounded ml-1.5 shrink-0" title="クイック検索 (Ctrl+K)">Ctrl+K</button>
+                    <button type="button" onclick="openQuickCommandPalette()" class="hidden 2xl:inline-flex items-center text-[10px] font-mono text-gray-400 hover:text-white bg-white/10 px-1.5 py-0.5 rounded ml-1.5 shrink-0" title="クイック検索 (Ctrl+K)">Ctrl+K</button>
                 </div>
                 <!-- 検索候補ドロップダウン -->
                 <div id="search-dropdown" class="absolute top-11 left-0 right-0 bg-[#111827] border border-white/12 rounded-xl shadow-2xl p-2 hidden z-50 max-h-80 overflow-y-auto no-scrollbar"></div>
@@ -176,27 +183,27 @@
             </a>
 
             <!-- アクティブ・プロフィール / 年齢制限インジケータ -->
-            <button type="button" id="header-profile-pill" onclick="openProfileSwitcherModal(() => fetchContent())" class="hidden xl:items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 text-[11px] font-bold transition-colors shrink-0 whitespace-nowrap" title="クリックしてプロフィール切替">
+            <button type="button" id="header-profile-pill" onclick="openProfileSwitcherModal(() => fetchContent())" class="hidden 2xl:items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 text-[11px] font-bold transition-colors shrink-0 whitespace-nowrap" title="クリックしてプロフィール切替">
                 <i class="fas fa-shield-alt text-[10px]"></i>
                 <span id="header-profile-pill-text"></span>
             </button>
 
             <!-- アップロードボタン (PCのみ表示・スマホはユーザーメニュー内) -->
-            <a href="/video/upload.html" id="header-upload-btn" class="hidden items-center gap-1.5 bg-white/10 hover:bg-white/20 text-white text-xs font-bold px-2.5 xl:px-3.5 py-1.5 rounded-full border border-white/10 transition-colors shrink-0 whitespace-nowrap" title="動画をアップロード">
+            <a href="/video/upload.html" id="header-upload-btn" class="hidden items-center gap-1.5 bg-white/10 hover:bg-white/20 text-white text-xs font-bold px-2.5 2xl:px-3.5 py-1.5 rounded-full border border-white/10 transition-colors shrink-0 whitespace-nowrap" title="動画をアップロード">
                 <i class="fas fa-cloud-upload-alt text-[#00a8e1]"></i>
-                <span class="hidden xl:inline">投稿</span>
+                <span class="hidden 2xl:inline">投稿</span>
             </a>
 
             <!-- 管理 Studio ボタン (PCのみ表示・スマホはユーザーメニュー内) -->
-            <a href="/video/manage.html" id="header-studio-btn" class="hidden items-center gap-1.5 bg-[#00a8e1]/15 hover:bg-[#00a8e1]/25 text-[#00a8e1] border border-[#00a8e1]/30 text-xs font-bold px-2.5 xl:px-3.5 py-1.5 rounded-full transition-colors shrink-0 whitespace-nowrap" title="StreamCast Studio">
+            <a href="/video/manage.html" id="header-studio-btn" class="hidden items-center gap-1.5 bg-[#00a8e1]/15 hover:bg-[#00a8e1]/25 text-[#00a8e1] border border-[#00a8e1]/30 text-xs font-bold px-2.5 2xl:px-3.5 py-1.5 rounded-full transition-colors shrink-0 whitespace-nowrap" title="StreamCast Studio">
                 <i class="fas fa-sliders-h"></i>
-                <span class="hidden xl:inline">Studio</span>
+                <span class="hidden 2xl:inline">Studio</span>
             </a>
 
             <!-- 管理者専用 プラグインクイックアクセス -->
-            <a href="/video/manage.html#plugins" id="header-plugins-btn" class="hidden items-center gap-1.5 bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/35 text-xs font-bold px-2.5 xl:px-3 py-1.5 rounded-full transition-colors shrink-0 whitespace-nowrap" title="プラグイン・AI連携（管理者限定）">
+            <a href="/video/manage.html#plugins" id="header-plugins-btn" class="hidden items-center gap-1.5 bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/35 text-xs font-bold px-2.5 2xl:px-3 py-1.5 rounded-full transition-colors shrink-0 whitespace-nowrap" title="プラグイン・AI連携（管理者限定）">
                 <i class="fas fa-plug"></i>
-                <span class="hidden xl:inline">プラグイン</span>
+                <span class="hidden 2xl:inline">プラグイン</span>
             </a>
 
             <!-- 通知ベルドロップダウン (チャンネル登録新着・ライブ開始・返信) -->
@@ -260,7 +267,7 @@
                         <label class="text-[10px] text-gray-400 font-bold block"><i class="fas fa-shield-alt text-emerald-400 mr-1"></i>キッズ・年齢制限フィルタ</label>
                         <select id="rating-filter-select" onchange="setMaxRatingPref(this.value); fetchContent();" class="w-full bg-black/50 border border-white/15 rounded-lg px-2 py-1 text-[11px] text-white">
                             <option value="all">すべて表示</option>
-                            <option value="G">全年齢 (G・キッズ向け)</option>
+                            <option value="G">全年齢</option>
                             <option value="PG12">PG12 まで</option>
                             <option value="R15">R15+ まで</option>
                         </select>
@@ -586,9 +593,12 @@
             <i class="fas fa-bolt text-[15px]"></i>
             <span class="truncate">ショート</span>
         </a>
-        <a href="/video/search.html" class="flex-1 min-w-0 flex flex-col items-center justify-center gap-1 text-gray-400 hover:text-white transition-colors">
-            <i class="fas fa-search text-[15px]"></i>
-            <span class="truncate">検索</span>
+        <a href="/video/friends.html" class="flex-1 min-w-0 flex flex-col items-center justify-center gap-1 text-gray-400 hover:text-white transition-colors">
+            <span class="relative">
+                <i class="fas fa-user-friends text-[15px]"></i>
+                <span class="sc-friends-badge-dot" style="display:none;position:absolute;top:-5px;right:-8px;min-width:14px;height:14px;padding:0 3px;border-radius:999px;background:#ef4444;color:#fff;font-size:9px;align-items:center;justify-content:center;"></span>
+            </span>
+            <span class="truncate">フレンド</span>
         </a>
         <a href="/video/playlist.html" class="flex-1 min-w-0 flex flex-col items-center justify-center gap-1 text-gray-400 hover:text-white transition-colors">
             <i class="fas fa-list text-[15px]"></i>
@@ -1083,8 +1093,11 @@
                                 <a href="/video/watch.html?id=${v.id}" onclick="event.stopPropagation()" class="w-8 h-8 rounded-full bg-[#00a8e1] text-white flex items-center justify-center text-xs hover:scale-110 transition-transform">
                                     <i class="fas fa-play ml-0.5"></i>
                                 </a>
-                                <button onclick="event.stopPropagation(); toggleWatchlist('${v.id}')" class="w-8 h-8 rounded-full bg-white/10 text-white flex items-center justify-center text-xs hover:bg-white/20 transition-colors">
+                                <button onclick="event.stopPropagation(); toggleWatchlist('${v.id}')" class="w-8 h-8 rounded-full bg-white/10 text-white flex items-center justify-center text-xs hover:bg-white/20 transition-colors" title="マイリスト">
                                     <i class="fas ${inWl ? 'fa-check text-[#00a8e1]' : 'fa-plus'}"></i>
+                                </button>
+                                <button onclick="event.stopPropagation(); addHomeVideoToQueue('${v.id}')" class="w-8 h-8 rounded-full bg-white/10 text-white flex items-center justify-center text-xs hover:bg-white/20 transition-colors" title="次に再生キューに追加">
+                                    <i class="fas fa-list-ol"></i>
                                 </button>
                             </div>
                             <button onclick="event.stopPropagation(); openDetailModal('${v.id}')" class="w-8 h-8 rounded-full bg-white/10 text-gray-300 flex items-center justify-center text-xs hover:bg-white/20 hover:text-white transition-colors">
@@ -1216,11 +1229,15 @@
                 ? `<div class="text-[10px] text-gray-400 font-mono">シーズン進捗: ${h.season_watched_episodes || 0}/${h.season_total_episodes}話 視聴済</div>`
                 : '';
 
+            const safeHid = String(h.id || '').replace(/'/g, "\\'");
             return `
-                <div class="pv-card group w-52 sm:w-64 md:w-72" onclick="window.location.href='${watchHref}'">
+                <div class="pv-card group w-52 sm:w-64 md:w-72" data-continue-vid="${escapeHtml(h.id)}" onclick="window.location.href='${watchHref}'">
                     <div class="relative w-full aspect-video bg-[#00050d] rounded-lg overflow-hidden border border-white/5">
                         <img src="${getCardThumbUrl(h.id, h.thumbnail)}" loading="lazy" decoding="async" onerror="this.src='/video/stream/${encodeURIComponent(h.id)}/${encodeURIComponent(h.thumbnail || 'thumbnail.jpg')}'" class="w-full h-full object-cover">
                         ${seriesBadge}
+                        <button type="button" onclick="event.stopPropagation(); removeContinueWatchingItem('${safeHid}', this)" class="opacity-0 group-hover:opacity-100 absolute top-2 right-2 w-7 h-7 rounded-full bg-black/80 hover:bg-rose-600 text-gray-200 hover:text-white border border-white/20 flex items-center justify-center text-[11px] transition-all z-20" title="続きから観るから削除">
+                            <i class="fas fa-times"></i>
+                        </button>
                         ${durText ? `<span class="absolute bottom-2 right-2 bg-black/80 text-[10px] font-bold px-1.5 py-0.5 rounded">${durText}</span>` : ''}
                         <div class="absolute bottom-0 left-0 right-0 h-1.5 bg-black/60">
                             <div class="h-full bg-[#00a8e1] transition-all" style="width: ${pct}%"></div>
@@ -1237,6 +1254,69 @@
                 </div>
             `;
         }
+
+        async function removeContinueWatchingItem(vid, btnEl) {
+            if (!vid) return;
+            const token = localStorage.getItem('token');
+            const hdrs = (token && token !== 'cookie-session') ? { 'Authorization': `Bearer ${token}` } : {};
+            const card = btnEl && btnEl.closest ? btnEl.closest('[data-continue-vid]') : null;
+            if (card) {
+                card.style.transition = 'opacity 180ms ease, transform 180ms ease';
+                card.style.opacity = '0';
+                card.style.transform = 'scale(0.94)';
+            }
+            try {
+                await fetch(`/video/api/videos/${encodeURIComponent(vid)}/progress`, {
+                    method: 'DELETE',
+                    headers: hdrs,
+                    credentials: 'same-origin'
+                });
+            } catch (e) {}
+            setTimeout(() => {
+                if (card) card.remove();
+                const track = document.getElementById('continue-track');
+                const sec = document.getElementById('continue-section');
+                if (track && sec && track.children.length === 0) sec.classList.add('hidden');
+            }, 180);
+            if (typeof uiToast === 'function') uiToast('「続きから観る」から削除しました', 'info', 2000);
+        }
+
+        function addHomeVideoToQueue(vid) {
+            const v = allVideos.find(x => x.id === vid);
+            if (!v) return;
+            try {
+                const key = 'sc_web_play_queue_v1';
+                const raw = sessionStorage.getItem(key);
+                const q = Array.isArray(raw ? JSON.parse(raw) : []) ? JSON.parse(raw || '[]') : [];
+                const next = q.filter(x => x && x.video_id !== v.id);
+                next.push({
+                    video_id: v.id,
+                    title: v.title || v.id,
+                    thumbnail: v.thumbnail || 'thumbnail.jpg',
+                    uploader_name: v.uploader_name || '公式',
+                    duration: Number(v.duration || 0)
+                });
+                sessionStorage.setItem(key, JSON.stringify(next.slice(0, 40)));
+                if (typeof uiToast === 'function') uiToast(`「${v.title}」を次に再生キューへ追加しました`, 'success', 2200);
+            } catch (e) {}
+        }
+
+        // YouTube標準 '/' キーで即検索フォーカス & Escape で解除
+        window.addEventListener('keydown', (e) => {
+            const tag = document.activeElement ? document.activeElement.tagName : '';
+            if (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey && !['INPUT', 'TEXTAREA', 'SELECT'].includes(tag)) {
+                const inp = document.getElementById('global-search-input');
+                if (inp) {
+                    e.preventDefault();
+                    inp.focus();
+                    inp.select();
+                }
+            } else if (e.key === 'Escape' && document.activeElement && document.activeElement.id === 'global-search-input') {
+                document.activeElement.blur();
+                const dd = document.getElementById('search-dropdown');
+                if (dd) dd.classList.add('hidden');
+            }
+        });
 
         // カルーセル横スクロール制御
         function scrollRow(trackId, dir) {

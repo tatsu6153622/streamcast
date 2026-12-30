@@ -7,8 +7,10 @@ import android.os.Build
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import com.streamcast.app.diag.AppDiagReporter
+import com.streamcast.app.network.PresenceSessionManager
 import com.streamcast.app.network.StreamCastApi
 import com.streamcast.app.prefs.AppPrefs
+import com.streamcast.app.ui.GlobalAppOverlayManager
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 
@@ -17,7 +19,10 @@ class StreamCastApp : Application(), ImageLoaderFactory {
         super.onCreate()
         AppDiagReporter.install(this)
         createNotificationChannels()
+        com.streamcast.app.audio.NotificationSoundPlayer.init(this)
         AppDiagReporter.flushPendingAsync(this)
+        PresenceSessionManager.init(this)
+        GlobalAppOverlayManager.install(this)
     }
 
     /** Coil 全般で認証ヘッダー・Cookie・UA を自動付与し、限定公開/非公開動画のサムネイルも確実に表示 */
@@ -68,11 +73,18 @@ class StreamCastApp : Application(), ImageLoaderFactory {
                     description = "動画・音声のオフラインダウンロード進捗"
                 }
             )
+            nm.createNotificationChannel(
+                NotificationChannel(CHANNEL_SOCIAL, "Watch Party 招待・フレンド通知", NotificationManager.IMPORTANCE_HIGH).apply {
+                    description = "Watch Party の招待着信やフレンド申請の通知"
+                    enableVibration(true)
+                }
+            )
         }
     }
 
     companion object {
         const val CHANNEL_AUDIO = "sc_bg_audio"
         const val CHANNEL_DOWNLOAD = "sc_offline_dl"
+        const val CHANNEL_SOCIAL = "sc_social_alerts"
     }
 }

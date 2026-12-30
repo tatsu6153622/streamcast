@@ -30,7 +30,10 @@ data class WatchPartySyncState(
 data class WatchPartyMemberInfo(
     val memberId: String,
     val name: String,
-    val isHost: Boolean
+    val isHost: Boolean,
+    val driftMs: Int? = null,
+    val appliedRate: Float? = null,
+    val rttMs: Int = 0
 )
 
 data class WatchPartyMemberSummary(
@@ -87,6 +90,9 @@ class WatchPartyClient(
     var lastRttMs: Long = 0L
         private set
     private var hasClockSample: Boolean = false
+    @Volatile
+    var latestSyncState: WatchPartySyncState? = null
+        private set
 
     private var reconnectAttempts: Int = 0
     private var reconnectRunnable: Runnable? = null
@@ -94,7 +100,7 @@ class WatchPartyClient(
     private var lastSendSyncElapsedMs: Long = 0L
 
     private val deviceId: String by lazy {
-        prefs.getOrCreateDeviceId(if (prefs.isTvDevice()) "tv" else "mob")
+        PresenceSessionManager.getDeviceId(prefs)
     }
     private val clientId: String by lazy { "c_$deviceId" }
 
@@ -180,13 +186,22 @@ class WatchPartyClient(
         openSocket()
     }
 
+    fun sendPlaybackMode(mode: String) {
+        if (!active || ws == null) return
+        sendJson(JSONObject().apply {
+            put("type", "party_mode")
+            put("playbackMode", mode)
+        })
+    }
+
     fun sendSync(
         videoId: String,
         playing: Boolean,
         currentTimeSec: Double,
         playbackRate: Float = 1.0f,
         reason: String = "event",
-        force: Boolean = false
+        force: Boolean = false,
+        playbackMode: String = "video"
     ) {
         this.currentVideoId = videoId
         this.lastPlaying = playing
@@ -203,6 +218,7 @@ class WatchPartyClient(
             put("playing", playing)
             put("currentTime", currentTimeSec.coerceAtLeast(0.0))
             put("playbackRate", playbackRate.toDouble())
+            put("playbackMode", playbackMode)
             put("reason", reason)
             put("force", force)
         })
@@ -214,6 +230,18 @@ class WatchPartyClient(
         sendJson(JSONObject().apply {
             put("type", "party_chat")
             put("message", m)
+        })
+    }
+
+    fun sendDriftReport(driftMs: Int, appliedRate: Float, playing: Boolean = true, buffering: Boolean = false) {
+        if (!active || isHost || ws == null) return
+        sendJson(JSONObject().apply {
+            put("type", "party_drift_report")
+            put("driftMs", driftMs)
+            put("appliedRate", appliedRate.toDouble())
+            put("rttMs", lastRttMs)
+            put("playing", playing)
+            put("buffering", buffering)
         })
     }
 
@@ -270,17 +298,17 @@ class WatchPartyClient(
     private fun startClockPingLoop() {
         pingRunnable?.let { handler.removeCallbacks(it) }
         sendPing()
-        handler.postDelayed({ if (active) sendPing() }, 320L)
-        handler.postDelayed({ if (active) sendPing() }, 780L)
+        handler.postDelayed({ if (active) sendPing() }, 300L)
+        handler.postDelayed({ if (active) sendPing() }, 750L)
         val r = object : Runnable {
             override fun run() {
                 if (!active || ws == null) return
                 sendPing()
-                handler.postDelayed(this, 15_000L)
+                handler.postDelayed(this, 5_000L)
             }
         }
         pingRunnable = r
-        handler.postDelayed(r, 15_000L)
+        handler.postDelayed(r, 5_000L)
     }
 
     private fun scheduleReconnect() {
@@ -364,12 +392,27 @@ class WatchPartyClient(
                             val sampleOffset = srvNow - (now - rtt / 2L)
                             synchronized(clockSamples) {
                                 clockSamples.addLast(ClockSample(rtt, sampleOffset))
-                                while (clockSamples.size > 7) clockSamples.removeFirst()
-                                val best = clockSamples.minByOrNull { it.rttMs }
-                                if (best != null) {
-                                    serverClockOffsetMs = best.offsetMs
-                                    lastRttMs = best.rttMs
+                                while (clockSamples.size > 8) clockSamples.removeFirst()
+                                val sortedByRtt = clockSamples.sortedBy { it.rttMs }
+                                val bestSlice = sortedByRtt.take(minOf(3, sortedByRtt.size))
+                                val offsets = bestSlice.map { it.offsetMs }.sorted()
+                                if (offsets.isNotEmpty()) {
+                                    serverClockOffsetMs = offsets[offsets.size / 2]
+                                    lastRttMs = bestSlice.first().rttMs
                                     hasClockSample = true
+                                }
+                            }
+                            if (!isHost && m.has("anchorPosSec") && m.optLong("anchorServerMs", 0L) > 0L) {
+                                val prev = latestSyncState
+                                if (prev != null) {
+                                    latestSyncState = prev.copy(
+                                        playing = m.optBoolean("playing", prev.playing),
+                                        currentTime = m.optDouble("currentTime", prev.currentTime),
+                                        anchorPosSec = m.optDouble("anchorPosSec", prev.anchorPosSec),
+                                        anchorServerMs = m.optLong("anchorServerMs", prev.anchorServerMs),
+                                        playbackRate = m.optDouble("playbackRate", prev.playbackRate.toDouble()).toFloat(),
+                                        serverNowMs = srvNow
+                                    )
                                 }
                             }
                         }
@@ -395,6 +438,7 @@ class WatchPartyClient(
                                 force = true,
                                 from = m.optString("hostName", "")
                             )
+                            latestSyncState = sync
                             handler.post { onJoined(roomId, isHost, sync) }
                         }
                         "party_sync" -> {
@@ -414,6 +458,7 @@ class WatchPartyClient(
                                 force = m.optBoolean("force", false),
                                 from = m.optString("from", "")
                             )
+                            latestSyncState = sync
                             handler.post { onSyncReceived(sync) }
                         }
                         "party_members", "party_state" -> {
@@ -427,10 +472,13 @@ class WatchPartyClient(
                                     val id = o.optString("id", "")
                                     val n = o.optString("name", "")
                                     val h = o.optBoolean("isHost", false)
+                                    val dMs = if (!o.isNull("driftMs") && o.has("driftMs")) o.optInt("driftMs") else null
+                                    val aRate = if (!o.isNull("appliedRate") && o.has("appliedRate")) o.optDouble("appliedRate", 1.0).toFloat() else null
+                                    val rtt = if (!o.isNull("rttMs") && o.has("rttMs")) o.optInt("rttMs", 0) else 0
                                     if (n.isNotBlank()) names.add(n)
                                     if (h && n.isNotBlank()) hostName = n
                                     if (id.isNotBlank() || n.isNotBlank()) {
-                                        members.add(WatchPartyMemberInfo(id, n.ifBlank { "参加者" }, h))
+                                        members.add(WatchPartyMemberInfo(id, n.ifBlank { "参加者" }, h, dMs, aRate, rtt))
                                     }
                                 }
                             }

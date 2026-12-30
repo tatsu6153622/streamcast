@@ -23,14 +23,18 @@ import androidx.media3.common.C
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.session.MediaSession
 import androidx.media3.ui.AspectRatioFrameLayout
 import com.streamcast.app.databinding.ActivityTvPlayerBinding
@@ -78,6 +82,7 @@ class TvPlayerActivity : AppCompatActivity() {
     private var showPartyQrOnLoaded: Boolean = false
     private var applyingPartySync: Boolean = false
     private var pendingPartySync: WatchPartySyncState? = null
+    private var streamErrorRecoveryCount: Int = 0
     private var lastReceivedPartySync: WatchPartySyncState? = null
     private var partyMembers: List<WatchPartyMemberInfo> = emptyList()
     private var lastAppliedPartyForceSeq: Long = -1L
@@ -258,7 +263,7 @@ class TvPlayerActivity : AppCompatActivity() {
                 showHud(if (isHost) "同時視聴ホストを引き継ぎました" else "同時視聴ゲストに切替わりました")
             },
             onChatReceived = { name, msg ->
-                showHud("💬 $name: $msg")
+                showHud("$name: $msg")
             }
         )
 
@@ -1048,45 +1053,44 @@ class TvPlayerActivity : AppCompatActivity() {
         partyNudgeRestoreRunnable?.let { handler.removeCallbacks(it) }
         try {
             val nowElapsed = android.os.SystemClock.elapsedRealtime()
-            val seekCooldownOk = (nowElapsed - lastRemotePartySeekElapsedMs) >= 4000L
+            val seekCooldownOk = (nowElapsed - lastRemotePartySeekElapsedMs) >= 3000L
 
             if (isExplicitForce) {
                 if (sync.seq > lastAppliedPartyForceSeq) lastAppliedPartyForceSeq = sync.seq
-                if (absDrift >= 0.70 || !sync.playing) {
+                if (absDrift >= 0.35 || !sync.playing) {
                     p.seekTo((targetSec * 1000.0).toLong().coerceAtLeast(0L))
                     lastRemotePartySeekElapsedMs = nowElapsed
                 }
                 currentSpeed = targetRate
-                p.playbackParameters = PlaybackParameters(currentSpeed)
+                p.playbackParameters = PlaybackParameters(currentSpeed, 1.0f)
                 updateDockHighlight()
-            } else if (absDrift >= 2.3 && seekCooldownOk) {
+            } else if (absDrift >= 1.80 && seekCooldownOk) {
                 p.seekTo((targetSec * 1000.0).toLong().coerceAtLeast(0L))
                 lastRemotePartySeekElapsedMs = nowElapsed
                 currentSpeed = targetRate
-                p.playbackParameters = PlaybackParameters(currentSpeed)
+                p.playbackParameters = PlaybackParameters(currentSpeed, 1.0f)
                 updateDockHighlight()
-            } else if (sync.playing && absDrift in 0.40..2.29) {
-                val nudgedRate = if (driftSec > 0) {
-                    (targetRate * 1.06f).coerceAtMost(2.0f)
-                } else {
-                    (targetRate * 0.94f).coerceAtLeast(0.5f)
-                }
-                p.playbackParameters = PlaybackParameters(nudgedRate)
-                val holdMs = ((absDrift / 0.06) * 1000.0).toLong().coerceIn(700L, 2600L)
+            } else if (sync.playing && absDrift >= 0.045) {
+                val gain = (driftSec * 0.36).coerceIn(-0.14, 0.16)
+                val nudgedRate = (targetRate * (1.0 + gain)).toFloat().coerceIn(0.5f, 2.0f)
+                p.playbackParameters = PlaybackParameters(nudgedRate, 1.0f)
+                watchPartyClient.sendDriftReport((driftSec * 1000.0).toInt(), nudgedRate)
+                val holdMs = ((absDrift / kotlin.math.abs(gain).coerceAtLeast(0.03)) * 1000.0).toLong().coerceIn(500L, 1800L)
                 val restore = Runnable {
                     val curP = player ?: return@Runnable
                     if (!watchPartyClient.isHost) {
-                        curP.playbackParameters = PlaybackParameters(currentSpeed)
+                        curP.playbackParameters = PlaybackParameters(currentSpeed, 1.0f)
                     }
                 }
                 partyNudgeRestoreRunnable = restore
                 handler.postDelayed(restore, holdMs)
             } else {
-                if (kotlin.math.abs(currentSpeed - targetRate) > 0.01f || kotlin.math.abs(p.playbackParameters.speed - targetRate) > 0.01f) {
+                if (kotlin.math.abs(currentSpeed - targetRate) > 0.01f || kotlin.math.abs(p.playbackParameters.speed - targetRate) > 0.005f) {
                     currentSpeed = targetRate
-                    p.playbackParameters = PlaybackParameters(currentSpeed)
+                    p.playbackParameters = PlaybackParameters(currentSpeed, 1.0f)
                     updateDockHighlight()
                 }
+                watchPartyClient.sendDriftReport((driftSec * 1000.0).toInt(), targetRate)
             }
 
             if (sync.playing && !p.playWhenReady) {
@@ -1433,8 +1437,17 @@ class TvPlayerActivity : AppCompatActivity() {
                 .setUsage(C.USAGE_MEDIA)
                 .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
                 .build()
+            val fastFailAuthPolicy = object : DefaultLoadErrorHandlingPolicy() {
+                override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+                    val ex = loadErrorInfo.exception
+                    if (ex is HttpDataSource.InvalidResponseCodeException && ex.responseCode in setOf(401, 403, 410)) {
+                        return C.TIME_UNSET
+                    }
+                    return super.getRetryDelayMsFor(loadErrorInfo)
+                }
+            }
             val exo = ExoPlayer.Builder(this@TvPlayerActivity)
-                .setMediaSourceFactory(DefaultMediaSourceFactory(dsFactory))
+                .setMediaSourceFactory(DefaultMediaSourceFactory(dsFactory).setLoadErrorHandlingPolicy(fastFailAuthPolicy))
                 .setLoadControl(loadControl)
                 .setAudioAttributes(audioAttrs, true)
                 .setHandleAudioBecomingNoisy(true)
@@ -1450,9 +1463,26 @@ class TvPlayerActivity : AppCompatActivity() {
                     updateDockHighlight()
                     broadcastPartySyncIfHost(if (playWhenReady) "play" else "pause", force = true)
                 }
+                override fun onPlayerError(error: PlaybackException) {
+                    val isRecoverable = error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ||
+                        error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+                        error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
+                        error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED
+                    if (isRecoverable && streamErrorRecoveryCount < 2 && !isDestroyed && !isFinishing) {
+                        streamErrorRecoveryCount++
+                        val resumeSec = (exo.currentPosition.coerceAtLeast(0L) / 1000.0)
+                        showHud("再接続しています...")
+                        loadAndPlay(vid, resumeSec, password)
+                        return
+                    }
+                    if (!isDestroyed && !isFinishing) {
+                        showHud("再生エラー: ${error.errorCodeName}")
+                    }
+                }
                 override fun onPlaybackStateChanged(state: Int) {
                     if (state == Player.STATE_READY) {
                         playerMediaReadyOnce = true
+                        streamErrorRecoveryCount = 0
                         val pending = pendingPartySync
                         if (pending != null && !watchPartyClient.isHost) {
                             pendingPartySync = null

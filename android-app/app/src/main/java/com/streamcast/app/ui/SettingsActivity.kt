@@ -7,6 +7,8 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import com.streamcast.app.BuildConfig
+import com.streamcast.app.audio.AudioDspEngine
+import com.streamcast.app.audio.MusicPlayerActivity
 import com.streamcast.app.databinding.ActivitySettingsBinding
 import com.streamcast.app.network.StreamCastApi
 import com.streamcast.app.offline.OfflineRepository
@@ -96,6 +98,16 @@ class SettingsActivity : AppCompatActivity() {
         binding.swLowBwFastStart.isChecked = prefs.lowBandwidthFastStart
         binding.swWifiOnlyDownload.isChecked = prefs.wifiOnlyDownload
         binding.swAutoBgAudio.isChecked = prefs.autoBackgroundAudio
+        binding.swNotifySound.isChecked = prefs.notifySoundEnabled
+        binding.swNotifySound.setOnCheckedChangeListener { _, isChecked ->
+            if (isChecked) {
+                com.streamcast.app.audio.NotificationSoundPlayer.play(
+                    com.streamcast.app.audio.NotificationSoundPlayer.SoundKind.INVITE,
+                    force = true,
+                    context = this
+                )
+            }
+        }
 
         binding.btnTestConnection.setOnClickListener {
             val u = binding.etServerUrl.text.toString().trim()
@@ -150,9 +162,41 @@ class SettingsActivity : AppCompatActivity() {
             prefs.offlineQuality = offlineQualityOptions[binding.spOfflineQuality.selectedItemPosition].second
             prefs.wifiOnlyDownload = binding.swWifiOnlyDownload.isChecked
             prefs.autoBackgroundAudio = binding.swAutoBgAudio.isChecked
+            prefs.notifySoundEnabled = binding.swNotifySound.isChecked
 
             Toast.makeText(this, "設定を保存しました", Toast.LENGTH_SHORT).show()
             finish()
+        }
+        binding.btnAudioDspSettings.setOnClickListener {
+            AudioDspEngine.showSettingsDialog(this, prefs)
+        }
+        binding.btnOpenMusicPlayer.setOnClickListener {
+            MusicPlayerActivity.open(this)
+        }
+        binding.swAutoBgAudio.setOnCheckedChangeListener { _, isChecked ->
+            if (isChecked && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
+                val pm = getSystemService(android.content.Context.POWER_SERVICE) as? android.os.PowerManager
+                if (pm != null && !pm.isIgnoringBatteryOptimizations(packageName)) {
+                    com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+                        .setTitle("バックグラウンド再生の省電力除外")
+                        .setMessage("画面オフやアプリ終了後も再生が途中で止まらないよう、このアプリのバッテリー最適化を「制限なし」にすることをおすすめします。")
+                        .setPositiveButton("設定を開く") { _, _ ->
+                            try {
+                                val intent = android.content.Intent(
+                                    android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                    android.net.Uri.parse("package:$packageName")
+                                )
+                                startActivity(intent)
+                            } catch (_: Exception) {
+                                try {
+                                    startActivity(android.content.Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                                } catch (_: Exception) {}
+                            }
+                        }
+                        .setNegativeButton("あとで", null)
+                        .show()
+                }
+            }
         }
         binding.btnSaveSettings.setOnClickListener { saveAction() }
         binding.btnSaveTop.setOnClickListener { saveAction() }

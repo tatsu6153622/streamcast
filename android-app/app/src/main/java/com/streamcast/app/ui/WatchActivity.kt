@@ -54,10 +54,13 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaStyleNotificationHelper
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -71,7 +74,9 @@ import androidx.recyclerview.widget.RecyclerView
 import coil.load
 import com.google.android.material.chip.Chip
 import com.streamcast.app.R
+import com.streamcast.app.audio.AudioDspEngine
 import com.streamcast.app.audio.BackgroundAudioService
+import com.streamcast.app.audio.MusicPlayerActivity
 import com.streamcast.app.databinding.ActivityWatchBinding
 import com.streamcast.app.databinding.ItemCommentBinding
 import com.streamcast.app.databinding.ItemRelatedVideoBinding
@@ -121,6 +126,7 @@ class WatchActivity : AppCompatActivity() {
     private var player: ExoPlayer? = null
     private var mediaSession: MediaSession? = null
     private var loudnessEnhancer: LoudnessEnhancer? = null
+    private var audioDsp: AudioDspEngine? = null
     private var currentVideoId: String = ""
     private var currentTitle: String = ""
     private var currentUploader: String = ""
@@ -148,6 +154,13 @@ class WatchActivity : AppCompatActivity() {
     private var lastRelatedGridSpan: Int = 1
     private var streamErrorRecoveryCount: Int = 0
     private var isRecoveringStreamError: Boolean = false
+    private var renderedFirstFrame: Boolean = false
+    private var wdLastPosMs: Long = -1L
+    private var wdBlackScreenSec: Int = 0
+    private var wdBufferingSec: Int = 0
+    private var wdFreezeSec: Int = 0
+    private var wdSurfaceReboundOnce: Boolean = false
+    private var lastKnownGoodPosSec: Double = 0.0
     private var descExpanded: Boolean = false
     private var hudVisible: Boolean = false
     private var isSeekingUser: Boolean = false
@@ -157,9 +170,12 @@ class WatchActivity : AppCompatActivity() {
     private var chapters: List<ChapterEntry> = emptyList()
     private var specialChapters: List<ChapterEntry> = emptyList()
     private var activeSkipEndSec: Double = 0.0
-    private var nextVideoCandidate: Pair<String, String>? = null
+    private data class NextVideoCandidate(val id: String, val title: String, val thumbUrl: String = "")
+    private var nextVideoCandidate: NextVideoCandidate? = null
     private var tickJob: Job? = null
     private var nextCountdownJob: Job? = null
+    private var seekPreviewJob: Job? = null
+    private val seekSpriteLoader by lazy { com.streamcast.app.player.SeekSpriteLoader(api) }
     private var handedOffToBgAudio: Boolean = false
 
     // リアルタイム・ウォッチパーティー同期 & オフライン再生 & ミニプレイヤー引き継ぎ
@@ -173,7 +189,19 @@ class WatchActivity : AppCompatActivity() {
     private var lastRemotePartySeekElapsedMs: Long = 0L
     private var partyNudgeRestoreRunnable: Runnable? = null
     private var partyApplyClearRunnable: Runnable? = null
+    private var partyDriftLoopRunnable: Runnable? = null
+    private var smoothedPartyDriftSec: Double = 0.0
+    private var lastPartyDriftMs: Int = 0
+    private var lastPartyAppliedRate: Float = 1.0f
+    private var lastPartyDriftReportElapsedMs: Long = 0L
+    private var lastPartyRateChangeElapsedMs: Long = 0L
+    private var lastPartyHostHbElapsedMs: Long = 0L
+    private var lastNotifiedPartyMemberCount: Int = -1
+    private var lastWpBannerStatusText: String = ""
     private var currentStreamSid: String = ""
+    private var currentDirectPlayUrl: String = ""
+    private var isDirectPlayMode: Boolean = false
+    private var userPlaybackMode: String = "auto" // "auto" | "direct" | "hls" (ユーザー明示選択を絶対優先)
     private var playerMediaReadyOnce: Boolean = false
     private var lastVideoWidth: Int = 16
     private var lastVideoHeight: Int = 9
@@ -200,6 +228,7 @@ class WatchActivity : AppCompatActivity() {
         offlineRepo = OfflineRepository(this)
         offlineManager = OfflineDownloadManager(this, prefs, api, offlineRepo)
         subEngine = CustomSubtitleEngine(this, api)
+        audioDsp = AudioDspEngine(this, prefs)
 
         binding = ActivityWatchBinding.inflate(layoutInflater)
         setContentView(binding.root)
@@ -411,6 +440,9 @@ class WatchActivity : AppCompatActivity() {
             syncPlayPauseIcon()
             setHudVisible(true)
         }
+        val seekSecLabel = prefs.seekIncrementSec.coerceIn(5, 30)
+        binding.btnHudBack10.text = "-${seekSecLabel}s"
+        binding.btnHudFwd10.text = "+${seekSecLabel}s"
         binding.btnHudBack10.setOnClickListener {
             if (isPartyGuestLocked()) {
                 showGestureFeedback("同時視聴中: シークはホストのみ可能です")
@@ -444,7 +476,9 @@ class WatchActivity : AppCompatActivity() {
                     val dur = player?.duration ?: 0L
                     if (dur > 0) {
                         val pos = (dur * progress) / 1000L
-                        binding.tvHudTime.text = "${FormatUtils.duration(pos / 1000.0)} / ${FormatUtils.duration(dur / 1000.0)}"
+                        val posSec = pos / 1000.0
+                        binding.tvHudTime.text = "${FormatUtils.duration(posSec)} / ${FormatUtils.duration(dur / 1000.0)}"
+                        updateSeekPreviewCard(progress, posSec)
                     }
                 }
             }
@@ -455,8 +489,14 @@ class WatchActivity : AppCompatActivity() {
                 }
                 isSeekingUser = true
                 handler.removeCallbacks(hideHudRunnable)
+                val dur = player?.duration ?: 0L
+                if (dur > 0 && sb != null) {
+                    val posSec = ((dur * sb.progress) / 1000L) / 1000.0
+                    updateSeekPreviewCard(sb.progress, posSec)
+                }
             }
             override fun onStopTrackingTouch(sb: SeekBar?) {
+                hideSeekPreviewCard()
                 if (isPartyGuestLocked()) {
                     isSeekingUser = false
                     showGestureFeedback("同時視聴中: シークはホストのみ可能です")
@@ -488,19 +528,37 @@ class WatchActivity : AppCompatActivity() {
         binding.btnNextEpNow.setOnClickListener {
             val nxt = nextVideoCandidate
             cancelNextCountdown()
-            if (nxt != null) loadVideo(nxt.first, nxt.second)
+            if (nxt != null) {
+                if (isOfflineMode) loadOfflineVideo(nxt.id, nxt.title) else loadVideo(nxt.id, nxt.title)
+            }
         }
 
-        binding.boxDescription.setOnClickListener {
+        val toggleDescAction = {
             descExpanded = !descExpanded
-            binding.tvWatchDesc.maxLines = if (descExpanded) 40 else 3
+            applyDescriptionExpandState()
         }
+        binding.boxDescription.setOnClickListener { toggleDescAction() }
+        binding.tvWatchDescToggle.setOnClickListener { toggleDescAction() }
 
         binding.btnActBgAudio.setOnClickListener {
-            val posSec = (player?.currentPosition ?: 0L) / 1000.0
+            val isWpGuest = isPartyGuestLocked()
+            val wpSync = WatchPartySessionManager.latestSync
+            val wpClient = WatchPartySessionManager.client
+            val posSec = if (isWpGuest && wpSync != null && wpClient != null && wpSync.videoId == currentVideoId) {
+                wpClient.computeAuthoritativeTimeSec(wpSync)
+            } else {
+                (player?.currentPosition ?: 0L) / 1000.0
+            }
+            val shouldPlay = if (isWpGuest && wpSync != null && wpSync.videoId == currentVideoId) {
+                wpSync.playing
+            } else {
+                player?.playWhenReady ?: true
+            }
+            // Watch Party 参加中に pause() が誤って全員停止やゲストロックを発火しないよう先に抑止フラグを立てる
+            handedOffToBgAudio = true
+            applyingPartySync = true
             player?.pause()
             releaseSystemMediaSession()
-            handedOffToBgAudio = true
             BackgroundAudioService.startAudio(
                 context = this,
                 videoId = currentVideoId,
@@ -508,14 +566,17 @@ class WatchActivity : AppCompatActivity() {
                 artist = currentUploader.ifBlank { "StreamCast" },
                 thumbUrl = currentThumbUrl,
                 positionSec = posSec,
-                token = prefs.authToken
+                token = prefs.authToken,
+                forceOnline = partyRoomId.isNotBlank(),
+                autoPlay = shouldPlay
             )
-            Toast.makeText(this, "音声ファイル (audio.m4a) でバックグラウンド再生します", Toast.LENGTH_SHORT).show()
+            MusicPlayerActivity.open(this)
             finish()
         }
 
         binding.btnActOffline.setOnClickListener {
-            offlineManager.enqueueDownload(
+            offlineManager.showDownloadDialog(
+                uiContext = this,
                 videoId = currentVideoId,
                 title = currentTitle.ifBlank { currentVideoId },
                 uploaderName = currentUploader,
@@ -642,11 +703,14 @@ class WatchActivity : AppCompatActivity() {
     private fun showProSettingsDialog() {
         val dBoostLabel = arrayOf("OFF", "弱", "強")[dialogueBoostLevel]
         val subLabel = subEngine.tracks.getOrNull(subEngine.activeIndex)?.label ?: "OFF"
+        val modeLabel = if (isDirectPlayMode) "ダイレクト再生" else "HLS"
         val items = arrayOf(
-            "画質上限 (${binding.btnWatchQuality.text})",
+            "再生方式 ($modeLabel)",
+            "画質 (${binding.btnWatchQuality.text})",
             "再生速度 (${currentSpeed}x)",
             "字幕・自動翻訳・見た目 ($subLabel)",
             "音声トラック切替",
+            "イコライザー・空間オーディオ",
             "声くっきり: $dBoostLabel",
             "OP/ED自動スキップ: ${if (prefs.autoSkipIntro) "ON" else "OFF"}",
             "スリープタイマー: $sleepLabel",
@@ -659,35 +723,95 @@ class WatchActivity : AppCompatActivity() {
             .setTitle("プレイヤー設定")
             .setItems(items) { _, which ->
                 when (which) {
-                    0 -> showQualityDialog()
-                    1 -> showSpeedDialog()
-                    2 -> showSubtitleMenuDialog()
-                    3 -> showAudioTrackDialog()
-                    4 -> cycleDialogueBoost()
-                    5 -> {
+                    0 -> showPlaybackModeDialog()
+                    1 -> showQualityDialog()
+                    2 -> showSpeedDialog()
+                    3 -> showSubtitleMenuDialog()
+                    4 -> showAudioTrackDialog()
+                    5 -> AudioDspEngine.showSettingsDialog(this, prefs)
+                    6 -> cycleDialogueBoost()
+                    7 -> {
                         prefs.autoSkipIntro = !prefs.autoSkipIntro
                         Toast.makeText(this, "OP/ED自動スキップ: ${if (prefs.autoSkipIntro) "ON" else "OFF"}", Toast.LENGTH_SHORT).show()
                     }
-                    6 -> showSleepTimerDialog()
-                    7 -> {
+                    8 -> showSleepTimerDialog()
+                    9 -> {
                         repeatLoop = !repeatLoop
                         player?.repeatMode = if (repeatLoop) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
                         Toast.makeText(this, "リピート再生: ${if (repeatLoop) "ON" else "OFF"}", Toast.LENGTH_SHORT).show()
                     }
-                    8 -> toggleZoomFill()
-                    9 -> {
+                    10 -> toggleZoomFill()
+                    11 -> {
                         screenLocked = true
                         setHudVisible(false)
                         binding.btnUnlockScreen.visibility = View.VISIBLE
                         Toast.makeText(this, "画面をロックしました", Toast.LENGTH_SHORT).show()
                     }
-                    10 -> {
+                    12 -> {
                         statsVisible = !statsVisible
                         binding.tvStatsOverlay.visibility = if (statsVisible) View.VISIBLE else View.GONE
                     }
                 }
             }
             .show()
+    }
+
+    private fun showPlaybackModeDialog() {
+        if (isOfflineMode) {
+            Toast.makeText(this, "オフライン再生中は切替できません", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val items = arrayOf(
+            (if (!isDirectPlayMode) "✓ " else "") + "HLS (標準・画質調整対応)",
+            (if (isDirectPlayMode) "✓ " else "") + "ダイレクト再生 (無変換・即時)"
+        )
+        AlertDialog.Builder(this)
+            .setTitle("再生方式")
+            .setItems(items) { _, which ->
+                val exo = player
+                val resumeMs = exo?.currentPosition?.coerceAtLeast(0L) ?: 0L
+                val shouldPlay = exo?.playWhenReady ?: true
+                if (which == 0) {
+                    userPlaybackMode = "hls"
+                    if (isDirectPlayMode) {
+                        isDirectPlayMode = false
+                        watchPartyClient?.sendPlaybackMode("video")
+                        recoverFromStreamError(resumeMs, shouldPlay, 0, "SWITCH_TO_HLS")
+                        showGestureFeedback("HLS に切り替えました")
+                    }
+                } else {
+                    userPlaybackMode = "direct"
+                    if (!isDirectPlayMode) {
+                        watchPartyClient?.sendPlaybackMode("direct")
+                        switchToDirectPlayWithFreshBundle(resumeMs, shouldPlay)
+                    }
+                }
+            }
+            .show()
+    }
+
+    private fun switchToDirectPlayWithFreshBundle(resumeMs: Long, shouldPlay: Boolean) {
+        lifecycleScope.launch {
+            val b = api.getPlaybackBundle(currentVideoId)
+            val pb = b?.optJSONObject("playback")
+            val freshUrl = pb?.optString("directPlayUrl", "").orEmpty().ifBlank { currentDirectPlayUrl }
+            val headersObj = pb?.optJSONObject("headers")
+            val hdrs = currentStreamHeaders.toMutableMap()
+            headersObj?.keys()?.forEach { k -> hdrs[k] = headersObj.optString(k) }
+            if (freshUrl.isNotBlank()) {
+                currentDirectPlayUrl = freshUrl
+                currentStreamHeaders = hdrs
+                switchToDirectPlay(
+                    directUrl = freshUrl,
+                    headers = hdrs,
+                    resumeMs = resumeMs,
+                    shouldPlay = shouldPlay,
+                    notice = "ダイレクト再生 (無変換・即時) に切り替えました"
+                )
+            } else {
+                Toast.makeText(this@WatchActivity, "この動画はダイレクト再生に非対応です", Toast.LENGTH_SHORT).show()
+            }
+        }
     }
 
     private fun showSubtitleMenuDialog() {
@@ -794,18 +918,28 @@ class WatchActivity : AppCompatActivity() {
         binding.nextEpOverlay.visibility = View.GONE
     }
 
-    private fun startNextCountdown(nextId: String, nextTitle: String) {
+    private fun startNextCountdown(next: NextVideoCandidate) {
         cancelNextCountdown()
-        binding.tvNextEpTitle.text = nextTitle.ifBlank { "次の動画" }
+        binding.tvNextEpTitle.text = next.title.ifBlank { "次の動画" }
+        if (next.thumbUrl.isNotBlank()) {
+            binding.ivNextEpThumb.visibility = View.VISIBLE
+            binding.ivNextEpThumb.load(next.thumbUrl) { crossfade(true) }
+        } else {
+            binding.ivNextEpThumb.visibility = View.GONE
+        }
+        binding.pbNextEpCountdown.max = 50
+        binding.pbNextEpCountdown.progress = 50
         binding.nextEpOverlay.visibility = View.VISIBLE
         nextCountdownJob = lifecycleScope.launch {
-            for (sec in 5 downTo 1) {
-                binding.tvNextEpTimer.text = "${sec}秒後に自動再生します"
-                delay(1000)
+            for (step in 50 downTo 1) {
+                val secLeft = (step + 9) / 10
+                binding.tvNextEpTimer.text = "あと ${secLeft} 秒で次の動画を再生します"
+                binding.pbNextEpCountdown.progress = step
+                delay(100)
             }
             binding.nextEpOverlay.visibility = View.GONE
             if (!isDestroyed && !isFinishing) {
-                if (isOfflineMode) loadOfflineVideo(nextId, nextTitle) else loadVideo(nextId, nextTitle)
+                if (isOfflineMode) loadOfflineVideo(next.id, next.title) else loadVideo(next.id, next.title)
             }
         }
     }
@@ -853,13 +987,16 @@ class WatchActivity : AppCompatActivity() {
 
         val desc = itemMeta?.description?.trim().orEmpty()
         if (desc.isNotBlank()) {
+            descExpanded = false
             binding.boxDescription.visibility = View.VISIBLE
             ExternalLinkActivity.applyLinkifiedText(binding.tvWatchDesc, desc, prefs.serverUrl) {
                 descExpanded = !descExpanded
-                binding.tvWatchDesc.maxLines = if (descExpanded) 40 else 3
+                applyDescriptionExpandState()
             }
+            applyDescriptionExpandState(desc)
         } else {
             binding.boxDescription.visibility = View.GONE
+            binding.tvWatchDescToggle.visibility = View.GONE
         }
         updateOfflineBtnLabel()
 
@@ -904,7 +1041,10 @@ class WatchActivity : AppCompatActivity() {
 
         // 他のオフライン保存済み動画を「関連・次の動画」へセット (通常の視聴ページと同じ表示!)
         val otherOfflines = offlineRepo.listAll().filter { it.status == "done" && it.videoId != videoId }
-        nextVideoCandidate = otherOfflines.firstOrNull()?.let { it.videoId to it.title }
+        nextVideoCandidate = otherOfflines.firstOrNull()?.let {
+            val tf = offlineRepo.getThumbFile(it.videoId)
+            NextVideoCandidate(it.videoId, it.title, if (tf.exists()) Uri.fromFile(tf).toString() else "")
+        }
         relatedAdapter.submit(otherOfflines.map { o ->
             val tf = offlineRepo.getThumbFile(o.videoId)
             VideoCardItem(
@@ -933,6 +1073,7 @@ class WatchActivity : AppCompatActivity() {
         val exo = parked ?: ExoPlayer.Builder(this)
             .setAudioAttributes(audioAttrs, true)
             .setHandleAudioBecomingNoisy(true)
+            .setWakeMode(C.WAKE_MODE_NETWORK)
             .setSeekBackIncrementMs(seekMs)
             .setSeekForwardIncrementMs(seekMs)
             .build()
@@ -954,8 +1095,8 @@ class WatchActivity : AppCompatActivity() {
                         return
                     }
                     if (prefs.autoPlayNext && !repeatLoop) {
-                        nextVideoCandidate?.let { (nid, ntitle) ->
-                            if (!isDestroyed && !isFinishing) startNextCountdown(nid, ntitle)
+                        nextVideoCandidate?.let { nxt ->
+                            if (!isDestroyed && !isFinishing) startNextCountdown(nxt)
                         }
                     }
                 }
@@ -972,8 +1113,12 @@ class WatchActivity : AppCompatActivity() {
             exo.setMediaItem(MediaItem.Builder().setUri(Uri.fromFile(localFile)).setMediaMetadata(offlineMeta).build())
             exo.prepare()
             val localPos = prefs.getLocalProgressMap()[videoId]?.first ?: 0.0
-            if (localPos > 3.0 && (currentDurationSec <= 0 || localPos < currentDurationSec - 15.0)) {
-                exo.seekTo((localPos * 1000).toLong())
+            val seekSec = if (initialStartSec > 0.0) initialStartSec
+            else if (localPos > 3.0 && (currentDurationSec <= 0 || localPos < currentDurationSec - 15.0)) localPos
+            else 0.0
+            initialStartSec = 0.0
+            if (seekSec > 0.0) {
+                exo.seekTo((seekSec * 1000).toLong())
             }
             exo.playbackParameters = PlaybackParameters(currentSpeed)
             exo.play()
@@ -1006,6 +1151,11 @@ class WatchActivity : AppCompatActivity() {
         currentTitle = hintTitle
         streamErrorRecoveryCount = 0
         isRecoveringStreamError = false
+        renderedFirstFrame = false
+        wdBlackScreenSec = 0
+        wdBufferingSec = 0
+        wdFreezeSec = 0
+        wdSurfaceReboundOnce = false
         chapters = emptyList()
         specialChapters = emptyList()
         binding.tvWatchTitle.text = hintTitle.ifBlank { "読み込み中..." }
@@ -1055,15 +1205,21 @@ class WatchActivity : AppCompatActivity() {
                     .replace(Regex("\\n{3,}"), "\n\n")
                     .trim()
                 val hasAiNote = v.optInt("ai_generated", 0) == 1 || hasLegacyAi
+                descExpanded = false
                 binding.boxDescription.visibility = if (cleanDesc.isNotBlank() || hasAiNote) View.VISIBLE else View.GONE
                 binding.tvWatchAiNote.visibility = if (hasAiNote) View.VISIBLE else View.GONE
                 ExternalLinkActivity.applyLinkifiedText(binding.tvWatchDesc, cleanDesc, prefs.serverUrl) {
                     descExpanded = !descExpanded
-                    binding.tvWatchDesc.maxLines = if (descExpanded) 40 else 3
+                    applyDescriptionExpandState()
                 }
+                applyDescriptionExpandState(cleanDesc)
             } else {
                 binding.boxDescription.visibility = View.GONE
+                binding.tvWatchDescToggle.visibility = View.GONE
                 binding.tvWatchAiNote.visibility = View.GONE
+            }
+            bundle.optJSONObject("playerSettings")?.optJSONObject("audioDsp")?.let { dspJson ->
+                AudioDspEngine.applyFromJson(prefs, dspJson)
             }
 
             // チャプター一覧 + 概要欄タイムスタンプ自動解析マージ + OP/EDスキップ区間
@@ -1089,6 +1245,8 @@ class WatchActivity : AppCompatActivity() {
 
             // StreamGuard 認証済みヘッダー構築
             val hlsUrl = pb.optString("hlsMasterUrl", "")
+            currentDirectPlayUrl = pb.optString("directPlayUrl", "")
+            isDirectPlayMode = false
             currentStreamSid = pb.optString("streamSid", "").ifBlank {
                 Uri.parse(hlsUrl).getQueryParameter("st")?.substringBefore('.').orEmpty()
             }
@@ -1098,6 +1256,20 @@ class WatchActivity : AppCompatActivity() {
             headerMap["User-Agent"] = StreamCastApi.ANDROID_UA
             headersObj?.keys()?.forEach { k -> headerMap[k] = headersObj.optString(k) }
             currentStreamHeaders = headerMap
+
+            // シークサムネイルスプライト (seek.vtt + sprite.jpg) をバックグラウンドで事前ロード
+            val seekVttUrl = pb.optString("seekSpriteVttUrl", "")
+            val stToken = Uri.parse(hlsUrl).getQueryParameter("st").orEmpty()
+            lifecycleScope.launch {
+                seekSpriteLoader.loadForVideo(
+                    vid = videoId,
+                    serverUrl = prefs.serverUrl,
+                    seekSpriteVttUrl = seekVttUrl,
+                    streamToken = stToken,
+                    posterUrl = currentThumbUrl,
+                    headers = headerMap
+                )
+            }
 
             // フレーム同期カスタム字幕トラック読込
             val subItems = mutableListOf<SubtitleTrackItem>()
@@ -1122,11 +1294,23 @@ class WatchActivity : AppCompatActivity() {
                 .setUserAgent(StreamCastApi.ANDROID_UA)
                 .setDefaultRequestProperties(headerMap)
             val dsFactory = DefaultDataSource.Factory(this@WatchActivity, okFactory)
+            val fastFailAuthPolicy = object : DefaultLoadErrorHandlingPolicy() {
+                override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+                    val ex = loadErrorInfo.exception
+                    if (ex is HttpDataSource.InvalidResponseCodeException && ex.responseCode in setOf(401, 403, 410)) {
+                        return C.TIME_UNSET
+                    }
+                    return super.getRetryDelayMsFor(loadErrorInfo)
+                }
+            }
             val sourceFactory = DefaultMediaSourceFactory(dsFactory)
+                .setLoadErrorHandlingPolicy(fastFailAuthPolicy)
 
             val nextObj = bundle.optJSONObject("nextEpisode")
             nextVideoCandidate = if (nextObj != null && nextObj.optString("id").isNotBlank()) {
-                nextObj.optString("id") to nextObj.optString("title", "")
+                val nid = nextObj.optString("id")
+                val nth = api.resolveImageUrl(nid, nextObj.optString("thumbnailUrl", nextObj.optString("thumbnail", "")))
+                NextVideoCandidate(nid, nextObj.optString("title", ""), nth)
             } else null
 
             val parked = reusedParkedPlayer
@@ -1142,16 +1326,28 @@ class WatchActivity : AppCompatActivity() {
 
             val seekMs = prefs.seekIncrementSec.coerceIn(5, 30) * 1000L
             val loadControl = if (prefs.lowBandwidthFastStart) {
-                DefaultLoadControl.Builder().setBufferDurationsMs(15000, 45000, 1000, 2000).build()
-            } else DefaultLoadControl()
-            val audioAttrs = AudioAttributes.Builder()
+                DefaultLoadControl.Builder()
+                    .setBufferDurationsMs(15_000, 45_000, 1_000, 2_000)
+                    .setBackBuffer(10_000, true)
+                    .build()
+            } else {
+                DefaultLoadControl.Builder()
+                    .setBufferDurationsMs(25_000, 90_000, 1_500, 3_000)
+                    .setBackBuffer(15_000, true)
+                    .build()
+            }
+            val audioAttrsBuilder = AudioAttributes.Builder()
                 .setUsage(C.USAGE_MEDIA)
                 .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
-                .build()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S_V2) {
+                audioAttrsBuilder.setSpatializationBehavior(C.SPATIALIZATION_BEHAVIOR_AUTO)
+            }
+            val audioAttrs = audioAttrsBuilder.build()
 
             val exo = parked ?: ExoPlayer.Builder(this@WatchActivity)
                 .setAudioAttributes(audioAttrs, true)
                 .setHandleAudioBecomingNoisy(true)
+                .setWakeMode(C.WAKE_MODE_NETWORK)
                 .setSeekBackIncrementMs(seekMs)
                 .setSeekForwardIncrementMs(seekMs)
                 .setLoadControl(loadControl)
@@ -1175,37 +1371,79 @@ class WatchActivity : AppCompatActivity() {
                         broadcastPartySyncIfHost(if (playWhenReady) "play" else "pause", force = true)
                     }
                 }
+                override fun onRenderedFirstFrame() {
+                    renderedFirstFrame = true
+                    wdBlackScreenSec = 0
+                    wdSurfaceReboundOnce = false
+                }
                 override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
                     val httpCode = findHttpStatusCode(error)
-                    val isRecoverableHttp = error.errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ||
-                        error.errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
-                        error.errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
-                        error.errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_IO_UNSPECIFIED
-                    if (!isOfflineMode && isRecoverableHttp && streamErrorRecoveryCount < 2 && !isRecoveringStreamError && !isDestroyed && !isFinishing) {
+                    val isDecoderError =
+                        error.errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_DECODER_INIT_FAILED ||
+                        error.errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_DECODING_FAILED ||
+                        error.errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED ||
+                        error.errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES ||
+                        error.errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_VIDEO_FRAME_PROCESSING_FAILED
+                    // オンライン再生中のあらゆる再生例外でまず粘り強く自動復帰を試行 (6回まで段階エスカレーション)
+                    val willRecover = !isOfflineMode && streamErrorRecoveryCount < 6 && !isRecoveringStreamError && !isDestroyed && !isFinishing
+                    if (isDecoderError && isDirectPlayMode && willRecover) {
+                        isDirectPlayMode = false
+                    }
+                    com.streamcast.app.diag.AppDiagReporter.reportDetailedError(
+                        context = this@WatchActivity,
+                        category = "player_error",
+                        level = if (willRecover) "warn" else "error",
+                        message = "Watch ExoPlayer ${error.errorCodeName} (HTTP $httpCode) video=$currentVideoId: ${error.message ?: ""}",
+                        url = exo.currentMediaItem?.localConfiguration?.uri?.toString().orEmpty(),
+                        httpStatus = httpCode,
+                        stack = error.stackTraceToString(),
+                        extraContext = org.json.JSONObject()
+                            .put("videoId", currentVideoId)
+                            .put("positionSec", (exo.currentPosition.coerceAtLeast(0L) / 1000.0))
+                            .put("offline", isOfflineMode)
+                            .put("recoveryCount", streamErrorRecoveryCount)
+                            .put("autoRecovering", willRecover)
+                    )
+                    if (willRecover) {
                         streamErrorRecoveryCount++
-                        val resumeMs = exo.currentPosition.coerceAtLeast(0L)
-                        val shouldPlay = exo.playWhenReady
+                        val resumeMs = exo.currentPosition.coerceAtLeast((lastKnownGoodPosSec * 1000.0).toLong()).coerceAtLeast(0L)
+                        val shouldPlay = exo.playWhenReady || (partyRoomId.isNotBlank() && WatchPartySessionManager.latestSync?.playing == true)
                         recoverFromStreamError(resumeMs, shouldPlay, httpCode, error.errorCodeName)
                         return
                     }
                     val statusTag = if (httpCode > 0) " HTTP=$httpCode" else ""
-                    com.streamcast.app.diag.AppDiagReporter.reportAsync(
-                        this@WatchActivity,
-                        "error",
-                        "ExoPlayer error (${error.errorCodeName}$statusTag) video=$currentVideoId: ${error.message ?: ""}"
-                    )
                     if (!isDestroyed && !isFinishing) {
                         Toast.makeText(this@WatchActivity, "再生エラー: ${error.errorCodeName}$statusTag", Toast.LENGTH_SHORT).show()
                     }
                 }
+                override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                    if (audioSessionId > 0) audioDsp?.attach(audioSessionId)
+                }
                 override fun onPlaybackStateChanged(playbackState: Int) {
                     if (playbackState == Player.STATE_READY) {
+                        if (exo.audioSessionId > 0) audioDsp?.attach(exo.audioSessionId)
                         playerMediaReadyOnce = true
                         isRecoveringStreamError = false
-                        val pending = pendingPartySync
-                        if (pending != null && watchPartyClient?.isHost != true) {
-                            pendingPartySync = null
-                            applyIncomingPartySync(pending)
+                        streamErrorRecoveryCount = 0
+                        val wp = watchPartyClient
+                        if (wp != null && wp.isJoined()) {
+                            if (wp.isHost && exo.playWhenReady) {
+                                broadcastPartySyncIfHost("playing", force = true)
+                            } else if (!wp.isHost) {
+                                val pending = pendingPartySync
+                                if (pending != null) {
+                                    pendingPartySync = null
+                                    applyIncomingPartySync(pending)
+                                } else {
+                                    lastRemotePartySeekElapsedMs = 0L
+                                    runAndroidContinuousDriftControl(wp)
+                                }
+                            }
+                        }
+                    } else if (playbackState == Player.STATE_BUFFERING) {
+                        val wp = watchPartyClient
+                        if (wp != null && wp.isJoined() && wp.isHost && exo.playWhenReady) {
+                            broadcastPartySyncIfHost("buffering", force = false)
                         }
                     } else if (playbackState == Player.STATE_ENDED) {
                         if (sleepEndOfVideo) {
@@ -1214,8 +1452,8 @@ class WatchActivity : AppCompatActivity() {
                             return
                         }
                         if (prefs.autoPlayNext && !repeatLoop && !isPartyGuestLocked()) {
-                            nextVideoCandidate?.let { (nid, ntitle) ->
-                                if (!isDestroyed && !isFinishing) startNextCountdown(nid, ntitle)
+                            nextVideoCandidate?.let { nxt ->
+                                if (!isDestroyed && !isFinishing) startNextCountdown(nxt)
                             }
                         }
                     }
@@ -1225,24 +1463,61 @@ class WatchActivity : AppCompatActivity() {
             binding.watchPlayerView.player = exo
 
             if (parked == null) {
-                val itemMeta = MediaMetadata.Builder()
-                    .setTitle(currentTitle.ifBlank { "StreamCast" })
-                    .setArtist(currentUploader.ifBlank { "StreamCast" })
-                    .apply { if (currentThumbUrl.isNotBlank()) setArtworkUri(Uri.parse(currentThumbUrl)) }
-                    .build()
-                exo.setMediaSource(sourceFactory.createMediaSource(MediaItem.Builder().setUri(Uri.parse(hlsUrl)).setMediaMetadata(itemMeta).build()))
-                exo.prepare()
                 val resumeSec = bundle.optDouble("resumePositionSec", 0.0)
+                val usedSavedResume = initialStartSec <= 0.0 && resumeSec >= 10.0
                 val seekSec = if (initialStartSec > 0.0) initialStartSec else if (resumeSec > 3.0) resumeSec else 0.0
                 initialStartSec = 0.0
-                if (partyRoomId.isBlank() && seekSec > 0.0) {
-                    exo.seekTo((seekSec * 1000).toLong())
+                val preferDirect = when (userPlaybackMode) {
+                    "direct" -> currentDirectPlayUrl.isNotBlank()
+                    "hls" -> false
+                    else -> pb.optBoolean("preferDirectPlay", false) &&
+                        currentDirectPlayUrl.isNotBlank() &&
+                        !currentPolicy.isMetered &&
+                        currentPolicy.networkType != "cellular"
                 }
-                exo.playbackParameters = PlaybackParameters(currentSpeed)
-                applyQualityCapToPlayer()
-                // パーティー参加時は初期同期(party_welcome)で再生/シークを確定させるため無駄な初期シーク競合を防ぐ
-                if (partyRoomId.isBlank() || watchPartyClient?.isHost == true) {
-                    exo.play()
+                val shouldAutoPlay = partyRoomId.isBlank() || watchPartyClient?.isHost == true
+                val allowInitialSeek = (partyRoomId.isBlank() || watchPartyClient?.isHost == true) && seekSec > 0.0
+                if (preferDirect) {
+                    watchPartyClient?.sendPlaybackMode("direct")
+                    switchToDirectPlay(
+                        directUrl = currentDirectPlayUrl,
+                        headers = headerMap,
+                        resumeMs = if (allowInitialSeek) (seekSec * 1000).toLong() else 0L,
+                        shouldPlay = shouldAutoPlay,
+                        notice = "ダイレクト再生 (無変換・即時)"
+                    )
+                } else {
+                    watchPartyClient?.sendPlaybackMode("video")
+                    val itemMeta = MediaMetadata.Builder()
+                        .setTitle(currentTitle.ifBlank { "StreamCast" })
+                        .setArtist(currentUploader.ifBlank { "StreamCast" })
+                        .apply { if (currentThumbUrl.isNotBlank()) setArtworkUri(Uri.parse(currentThumbUrl)) }
+                        .build()
+                    exo.setMediaSource(sourceFactory.createMediaSource(MediaItem.Builder().setUri(Uri.parse(hlsUrl)).setMediaMetadata(itemMeta).build()))
+                    exo.prepare()
+                    if (allowInitialSeek) {
+                        exo.seekTo((seekSec * 1000).toLong())
+                    }
+                    exo.playbackParameters = PlaybackParameters(currentSpeed)
+                    applyQualityCapToPlayer()
+                    // パーティー参加時は初期同期(party_welcome)で再生/シークを確定させるため無駄な初期シーク競合を防ぐ
+                    if (shouldAutoPlay) {
+                        exo.play()
+                    }
+                }
+                if (usedSavedResume && allowInitialSeek && !isDestroyed && !isFinishing) {
+                    com.google.android.material.snackbar.Snackbar.make(
+                        binding.root,
+                        "${FormatUtils.duration(resumeSec)} から再開しました",
+                        5500
+                    ).setAction("最初から") {
+                        if (!isPartyGuestLocked()) {
+                            player?.seekTo(0L)
+                            player?.play()
+                            prefs.saveLocalProgress(currentVideoId, 0.0, currentDurationSec)
+                            showGestureFeedback("最初から再生")
+                        }
+                    }.show()
                 }
             } else {
                 playerMediaReadyOnce = true
@@ -1277,6 +1552,20 @@ class WatchActivity : AppCompatActivity() {
             startProgressTicker()
             loadComments(videoId)
             loadRelated(videoId)
+        }
+    }
+
+    private fun applyDescriptionExpandState(sourceText: String? = null) {
+        binding.tvWatchDesc.maxLines = if (descExpanded) Int.MAX_VALUE else 3
+        binding.tvWatchDescToggle.text = if (descExpanded) "たたむ" else "もっと見る"
+        if (sourceText != null) {
+            val likelyLong = sourceText.lines().size > 3 || sourceText.length > 105
+            binding.tvWatchDescToggle.visibility = if (likelyLong) View.VISIBLE else View.GONE
+            binding.tvWatchDesc.post {
+                val l = binding.tvWatchDesc.layout ?: return@post
+                val clipped = l.lineCount > 3 || (l.lineCount > 0 && l.getEllipsisCount(l.lineCount - 1) > 0)
+                if (clipped || descExpanded) binding.tvWatchDescToggle.visibility = View.VISIBLE
+            }
         }
     }
 
@@ -1597,12 +1886,21 @@ class WatchActivity : AppCompatActivity() {
                     )
                 )
             }
+            // シリーズ次話が無い単発動画でも、関連動画の先頭を自動再生候補としてセットする
+            if (nextVideoCandidate == null && list.isNotEmpty() && currentVideoId == videoId) {
+                val first = list.first()
+                nextVideoCandidate = NextVideoCandidate(first.id, first.title, first.thumbnailUrl)
+            }
             relatedAdapter.submit(list)
         }
     }
 
     private fun applyQualityCapToPlayer() {
         val exo = player ?: return
+        if (isDirectPlayMode) {
+            binding.btnWatchQuality.text = "ダイレクト"
+            return
+        }
         val maxH = if (manualQualityCap >= 0) manualQualityCap else currentPolicy.maxQualityHeight
         val b = exo.trackSelectionParameters.buildUpon()
         if (maxH > 0) {
@@ -1617,14 +1915,92 @@ class WatchActivity : AppCompatActivity() {
         exo.trackSelectionParameters = b.build()
     }
 
+    @OptIn(UnstableApi::class)
+    private fun switchToDirectPlay(
+        directUrl: String,
+        headers: Map<String, String>,
+        resumeMs: Long,
+        shouldPlay: Boolean,
+        notice: String
+    ) {
+        val exo = player ?: return
+        if (directUrl.isBlank()) return
+        isDirectPlayMode = true
+        val okFactory = OkHttpDataSource.Factory(api.streamHttpClient)
+            .setUserAgent(StreamCastApi.ANDROID_UA)
+            .setDefaultRequestProperties(headers)
+        val dsFactory = DefaultDataSource.Factory(this, okFactory)
+        val fastFailAuthPolicy = object : DefaultLoadErrorHandlingPolicy() {
+            override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+                val ex = loadErrorInfo.exception
+                if (ex is HttpDataSource.InvalidResponseCodeException && ex.responseCode in setOf(401, 403, 410)) {
+                    return C.TIME_UNSET
+                }
+                return super.getRetryDelayMsFor(loadErrorInfo)
+            }
+        }
+        val sourceFactory = DefaultMediaSourceFactory(dsFactory)
+            .setLoadErrorHandlingPolicy(fastFailAuthPolicy)
+        val itemMeta = MediaMetadata.Builder()
+            .setTitle(currentTitle.ifBlank { "StreamCast" })
+            .setArtist(currentUploader.ifBlank { "StreamCast" })
+            .apply { if (currentThumbUrl.isNotBlank()) setArtworkUri(Uri.parse(currentThumbUrl)) }
+            .build()
+        exo.setMediaSource(sourceFactory.createMediaSource(MediaItem.Builder().setUri(Uri.parse(directUrl)).setMediaMetadata(itemMeta).build()))
+        exo.prepare()
+        if (resumeMs > 1000L) exo.seekTo(resumeMs)
+        exo.playbackParameters = PlaybackParameters(currentSpeed)
+        exo.playWhenReady = shouldPlay
+        binding.btnWatchQuality.text = "ダイレクト"
+        if (notice.isNotBlank()) showGestureFeedback(notice)
+    }
+
     private fun showQualityDialog() {
-        val labels = arrayOf("自動 (通信設定に従う)", "無制限 (最高画質)", "1080p", "720p", "480p", "360p")
-        val caps = intArrayOf(-1, 0, 1080, 720, 480, 360)
+        val labelList = mutableListOf<String>()
+        val capList = mutableListOf<Int>()
+        if (!isOfflineMode) {
+            labelList.add((if (isDirectPlayMode) "✓ " else "") + "ダイレクト再生 (無変換・即時)")
+            capList.add(-99)
+        }
+        val baseItems = listOf(
+            -1 to "自動 (HLS)",
+            0 to "無制限 (最高画質)",
+            1080 to "1080p",
+            720 to "720p",
+            480 to "480p",
+            360 to "360p"
+        )
+        for ((cap, lbl) in baseItems) {
+            val active = !isDirectPlayMode && manualQualityCap == cap
+            labelList.add((if (active) "✓ " else "") + lbl)
+            capList.add(cap)
+        }
         AlertDialog.Builder(this)
-            .setTitle("画質上限")
-            .setItems(labels) { _, which ->
-                manualQualityCap = caps[which]
-                applyQualityCapToPlayer()
+            .setTitle("画質・再生方式")
+            .setItems(labelList.toTypedArray()) { _, which ->
+                val chosen = capList[which]
+                if (chosen == -99) {
+                    val exo = player
+                    val resumeMs = exo?.currentPosition?.coerceAtLeast(0L) ?: 0L
+                    val shouldPlay = exo?.playWhenReady ?: true
+                    if (!isDirectPlayMode) {
+                        switchToDirectPlayWithFreshBundle(resumeMs, shouldPlay)
+                    }
+                    return@setItems
+                }
+                manualQualityCap = chosen
+                if (isDirectPlayMode) {
+                    isDirectPlayMode = false
+                    val exo = player
+                    recoverFromStreamError(
+                        resumeMs = exo?.currentPosition?.coerceAtLeast(0L) ?: 0L,
+                        shouldPlay = exo?.playWhenReady ?: true,
+                        httpCode = 0,
+                        errName = "SWITCH_TO_HLS"
+                    )
+                } else {
+                    applyQualityCapToPlayer()
+                }
             }
             .show()
     }
@@ -1663,30 +2039,57 @@ class WatchActivity : AppCompatActivity() {
     @OptIn(UnstableApi::class)
     private fun recoverFromStreamError(resumeMs: Long, shouldPlay: Boolean, httpCode: Int, errName: String) {
         isRecoveringStreamError = true
+        renderedFirstFrame = false
+        wdBlackScreenSec = 0
+        wdBufferingSec = 0
+        wdFreezeSec = 0
         val vid = currentVideoId
-        showGestureFeedback("ストリーム再接続中...")
+        showGestureFeedback("再接続中 (${streamErrorRecoveryCount.coerceAtLeast(1)}/6)...")
         lifecycleScope.launch {
-            kotlinx.coroutines.delay(if (httpCode == 503 || httpCode == 502 || httpCode == 504) 1200L else 400L)
+            val waitMs = when {
+                httpCode in setOf(502, 503, 504) -> 1200L
+                streamErrorRecoveryCount >= 3 -> (900L * streamErrorRecoveryCount).coerceAtMost(4000L)
+                else -> 450L
+            }
+            kotlinx.coroutines.delay(waitMs)
             if (isDestroyed || isFinishing || currentVideoId != vid) {
                 isRecoveringStreamError = false
+                return@launch
+            }
+            // 3回目以降の失敗やデコーダ/真っ暗エラー時は ExoPlayer + MediaCodec を丸ごと再構築してクリーン復帰
+            if (streamErrorRecoveryCount >= 3 || errName == "BLACK_SCREEN" || errName.contains("DECODER", ignoreCase = true) || errName.contains("FRAME", ignoreCase = true)) {
+                val savedStartSec = (resumeMs / 1000.0).coerceAtLeast(lastKnownGoodPosSec)
+                if (userPlaybackMode == "auto" && streamErrorRecoveryCount >= 3) {
+                    isDirectPlayMode = !isDirectPlayMode
+                }
+                initialStartSec = savedStartSec
+                isRecoveringStreamError = false
+                loadVideo(vid, currentTitle)
                 return@launch
             }
             val bundle = api.getPlaybackBundle(vid)
             val pb = bundle?.optJSONObject("playback")
             val newHlsUrl = pb?.optString("hlsMasterUrl", "").orEmpty()
+            val newDirectUrl = pb?.optString("directPlayUrl", "").orEmpty()
+            if (newDirectUrl.isNotBlank()) currentDirectPlayUrl = newDirectUrl
             val exo = player
-            if (pb == null || newHlsUrl.isBlank() || exo == null) {
+            if (pb == null || (newHlsUrl.isBlank() && newDirectUrl.isBlank()) || exo == null) {
                 isRecoveringStreamError = false
+                if (streamErrorRecoveryCount < 6 && !isDestroyed && !isFinishing && currentVideoId == vid) {
+                    streamErrorRecoveryCount++
+                    recoverFromStreamError(resumeMs, shouldPlay, 0, "BUNDLE_RETRY")
+                    return@launch
+                }
                 com.streamcast.app.diag.AppDiagReporter.reportAsync(
                     this@WatchActivity,
                     "error",
                     "ExoPlayer recovery failed ($errName HTTP=$httpCode) video=$vid"
                 )
-                Toast.makeText(this@WatchActivity, "再生エラー: $errName", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this@WatchActivity, "再生の再接続に失敗しました（もう一度お試しください）", Toast.LENGTH_SHORT).show()
                 return@launch
             }
             currentStreamSid = pb.optString("streamSid", "").ifBlank {
-                Uri.parse(newHlsUrl).getQueryParameter("st")?.substringBefore('.').orEmpty()
+                Uri.parse(newHlsUrl.ifBlank { newDirectUrl }).getQueryParameter("st")?.substringBefore('.').orEmpty()
             }
             val headersObj = pb.optJSONObject("headers")
             val headerMap = mutableMapOf<String, String>()
@@ -1695,17 +2098,65 @@ class WatchActivity : AppCompatActivity() {
             headersObj?.keys()?.forEach { k -> headerMap[k] = headersObj.optString(k) }
             currentStreamHeaders = headerMap
 
+            // ストリーム再接続時も新しいトークンでシークサムネイルスプライトを再同期
+            val seekVttUrl = pb.optString("seekSpriteVttUrl", "")
+            val stToken = Uri.parse(newHlsUrl.ifBlank { newDirectUrl }).getQueryParameter("st").orEmpty()
+            lifecycleScope.launch {
+                seekSpriteLoader.loadForVideo(
+                    vid = vid,
+                    serverUrl = prefs.serverUrl,
+                    seekSpriteVttUrl = seekVttUrl,
+                    streamToken = stToken,
+                    posterUrl = currentThumbUrl,
+                    headers = headerMap
+                )
+            }
+
+            // 変換遅延・タイムアウト・404/5xx時はサーバーCPU不要のダイレクト再生へ自動フォールバック
+            val shouldFallbackDirect = !isDirectPlayMode &&
+                errName != "SWITCH_TO_HLS" &&
+                newDirectUrl.isNotBlank() &&
+                (newHlsUrl.isBlank() ||
+                    httpCode in setOf(404, 502, 503, 504) ||
+                    errName.contains("TIMEOUT", ignoreCase = true) ||
+                    errName.contains("PARSING_MANIFEST", ignoreCase = true) ||
+                    streamErrorRecoveryCount >= 2)
+            if (shouldFallbackDirect) {
+                switchToDirectPlay(
+                    directUrl = newDirectUrl,
+                    headers = headerMap,
+                    resumeMs = resumeMs,
+                    shouldPlay = shouldPlay,
+                    notice = "変換待機のためダイレクト再生に自動切替しました"
+                )
+                isRecoveringStreamError = false
+                return@launch
+            }
+
+            val targetUrl = if (isDirectPlayMode && newDirectUrl.isNotBlank()) newDirectUrl else newHlsUrl
+            if (targetUrl == newHlsUrl) isDirectPlayMode = false
+
             val okFactory = OkHttpDataSource.Factory(api.streamHttpClient)
                 .setUserAgent(StreamCastApi.ANDROID_UA)
                 .setDefaultRequestProperties(headerMap)
             val dsFactory = DefaultDataSource.Factory(this@WatchActivity, okFactory)
+            val fastFailAuthPolicy = object : DefaultLoadErrorHandlingPolicy() {
+                override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+                    val ex = loadErrorInfo.exception
+                    if (ex is HttpDataSource.InvalidResponseCodeException && ex.responseCode in setOf(401, 403, 410)) {
+                        return C.TIME_UNSET
+                    }
+                    return super.getRetryDelayMsFor(loadErrorInfo)
+                }
+            }
             val sourceFactory = DefaultMediaSourceFactory(dsFactory)
+                .setLoadErrorHandlingPolicy(fastFailAuthPolicy)
             val itemMeta = MediaMetadata.Builder()
                 .setTitle(currentTitle.ifBlank { "StreamCast" })
                 .setArtist(currentUploader.ifBlank { "StreamCast" })
                 .apply { if (currentThumbUrl.isNotBlank()) setArtworkUri(Uri.parse(currentThumbUrl)) }
                 .build()
-            exo.setMediaSource(sourceFactory.createMediaSource(MediaItem.Builder().setUri(Uri.parse(newHlsUrl)).setMediaMetadata(itemMeta).build()))
+            exo.setMediaSource(sourceFactory.createMediaSource(MediaItem.Builder().setUri(Uri.parse(targetUrl)).setMediaMetadata(itemMeta).build()))
             exo.prepare()
             if (resumeMs > 1000L) exo.seekTo(resumeMs)
             exo.playbackParameters = PlaybackParameters(currentSpeed)
@@ -1904,6 +2355,7 @@ class WatchActivity : AppCompatActivity() {
             requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
             binding.watchDetailsScroll.visibility = View.GONE
             binding.watchPartyBanner.visibility = View.GONE
+            binding.hsvWpAdminDrifts.visibility = View.GONE
             applyResponsiveTabletLayout()
             insets.hide(WindowInsetsCompat.Type.systemBars())
             insets.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
@@ -1948,6 +2400,59 @@ class WatchActivity : AppCompatActivity() {
 
                 tick++
                 if (tick % 8 == 0) {
+                    if (posSec > 0.5) lastKnownGoodPosSec = posSec
+                    // 真っ暗画面・バッファ固着・再生フリーズ自動復帰ウォッチドッグ (約1秒周期)
+                    if (!isOfflineMode && !isRecoveringStreamError && !isSeekingUser && currentVideoId.isNotBlank()) {
+                        val st = exo.playbackState
+                        if (st == Player.STATE_READY && !renderedFirstFrame && exo.videoSize.width >= 0) {
+                            wdBlackScreenSec++
+                            if (wdBlackScreenSec == 4 && !wdSurfaceReboundOnce) {
+                                // Stage 1: SurfaceView 再バインド + キーフレーム強制フラッシュで真っ暗画面を即時解消
+                                wdSurfaceReboundOnce = true
+                                try {
+                                    binding.watchPlayerView.player = null
+                                    binding.watchPlayerView.player = exo
+                                    exo.seekTo((curMs + 120L).coerceAtLeast(0L))
+                                } catch (_: Exception) {}
+                            } else if (wdBlackScreenSec >= 7 && streamErrorRecoveryCount < 6) {
+                                wdBlackScreenSec = 0
+                                streamErrorRecoveryCount++
+                                recoverFromStreamError(curMs, exo.playWhenReady || partyRoomId.isNotBlank(), 0, "BLACK_SCREEN")
+                            }
+                        } else {
+                            wdBlackScreenSec = 0
+                        }
+
+                        if (exo.playWhenReady && st == Player.STATE_BUFFERING) {
+                            wdBufferingSec++
+                            if (wdBufferingSec >= 9 && streamErrorRecoveryCount < 6) {
+                                wdBufferingSec = 0
+                                streamErrorRecoveryCount++
+                                recoverFromStreamError(curMs, true, 0, "BUFFERING_STALL")
+                            }
+                        } else {
+                            wdBufferingSec = 0
+                        }
+
+                        if (exo.playWhenReady && st == Player.STATE_READY) {
+                            if (wdLastPosMs >= 0L && abs(curMs - wdLastPosMs) < 80L) {
+                                wdFreezeSec++
+                                if (wdFreezeSec == 4) {
+                                    try { exo.seekTo(curMs + 180L); exo.play() } catch (_: Exception) {}
+                                } else if (wdFreezeSec >= 7 && streamErrorRecoveryCount < 6) {
+                                    wdFreezeSec = 0
+                                    streamErrorRecoveryCount++
+                                    recoverFromStreamError(curMs, true, 0, "PLAYBACK_FREEZE")
+                                }
+                            } else {
+                                wdFreezeSec = 0
+                            }
+                            wdLastPosMs = curMs
+                        } else {
+                            wdFreezeSec = 0
+                            wdLastPosMs = curMs
+                        }
+                    }
                     // スリープタイマー確認
                     if (sleepEndAtMs > 0L && System.currentTimeMillis() >= sleepEndAtMs) {
                         sleepEndAtMs = 0L; sleepLabel = "OFF"
@@ -2015,6 +2520,8 @@ class WatchActivity : AppCompatActivity() {
         if (exo.isPlaying) {
             if (prefs.autoBackgroundAudio) {
                 val posSec = exo.currentPosition / 1000.0
+                handedOffToBgAudio = true
+                applyingPartySync = true
                 exo.pause()
                 BackgroundAudioService.startAudio(
                     context = this,
@@ -2023,7 +2530,9 @@ class WatchActivity : AppCompatActivity() {
                     artist = currentUploader.ifBlank { "StreamCast" },
                     thumbUrl = currentThumbUrl,
                     positionSec = posSec,
-                    token = prefs.authToken
+                    token = prefs.authToken,
+                    forceOnline = partyRoomId.isNotBlank(),
+                    autoPlay = true
                 )
             } else if (prefs.pipEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 try {
@@ -2054,18 +2563,60 @@ class WatchActivity : AppCompatActivity() {
         netMonitor?.start()
         netMonitor?.emitCurrent()
         updateOfflineBtnLabel()
+        // 他画面（チャンネル・検索・フレンド等）から戻ってきた際にミニプレイヤーへ退避していた ExoPlayer を復帰
+        if (handedOffToMiniPlayer) {
+            val reclaimed = MiniPlayerHolder.takeIfMatches(currentVideoId)
+            handedOffToMiniPlayer = false
+            if (reclaimed != null) {
+                renderedFirstFrame = false
+                wdBlackScreenSec = 0
+                wdSurfaceReboundOnce = false
+                player = reclaimed
+                binding.watchPlayerView.player = null
+                binding.watchPlayerView.player = reclaimed
+                try {
+                    val pMs = reclaimed.currentPosition.coerceAtLeast(0L)
+                    if (reclaimed.playbackState == Player.STATE_READY) reclaimed.seekTo(pMs)
+                } catch (_: Exception) {}
+            } else if (currentVideoId.isNotBlank() && !isOfflineMode) {
+                // 退避プレイヤーが別再生等で解放されていた場合は真っ暗画面のままにせず自動再読込
+                initialStartSec = lastKnownGoodPosSec
+                loadVideo(currentVideoId, currentTitle)
+            }
+        } else {
+            // スリープ復帰や画面切替後に SurfaceView 描画が外れて真っ暗になる現象を防止
+            val curExo = player
+            if (curExo != null && binding.watchPlayerView.player !== curExo) {
+                renderedFirstFrame = false
+                binding.watchPlayerView.player = curExo
+            } else if (curExo != null && !renderedFirstFrame && curExo.playbackState == Player.STATE_READY) {
+                binding.watchPlayerView.player = null
+                binding.watchPlayerView.player = curExo
+                try { curExo.seekTo(curExo.currentPosition.coerceAtLeast(0L)) } catch (_: Exception) {}
+            }
+        }
+        com.streamcast.app.network.PresenceSessionManager.updateActivity(
+            type = if (partyRoomId.isNotBlank()) "watchparty" else "watching",
+            videoId = currentVideoId,
+            videoTitle = currentTitle
+        )
     }
 
     override fun onPause() {
         super.onPause()
         netMonitor?.stop()
         val exo = player
-        if (isFinishing && !handedOffToBgAudio && exo != null && exo.isPlaying && !prefs.isTvDevice()) {
-            // ホーム画面へ戻る際、再生中の ExoPlayer をそのままアプリ内ミニプレイヤーへ引き継ぐ
+        val inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode
+        val shouldParkToMini = !handedOffToBgAudio && !inPip && !prefs.isTvDevice() && exo != null &&
+            currentVideoId.isNotBlank() &&
+            (exo.isPlaying || partyRoomId.isNotBlank() || exo.playbackState == Player.STATE_READY || exo.playbackState == Player.STATE_BUFFERING)
+        if (shouldParkToMini) {
+            val activeExo = exo ?: return
+            // ホーム・検索・チャンネル・フレンド等どの画面へ移動しても再生中バーを常時表示するため MiniPlayerHolder へ引き継ぐ
             handedOffToMiniPlayer = true
             binding.watchPlayerView.player = null
             MiniPlayerHolder.park(
-                exo = exo,
+                exo = activeExo,
                 videoId = currentVideoId,
                 title = currentTitle.ifBlank { "再生中" },
                 uploader = currentUploader,
@@ -2076,9 +2627,44 @@ class WatchActivity : AppCompatActivity() {
             )
             return
         }
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N || !isInPictureInPictureMode) {
+        if (!inPip) {
             player?.pause()
         }
+    }
+
+    private fun updateSeekPreviewCard(progress: Int, targetSec: Double) {
+        val card = binding.watchSeekPreviewCard
+        val containerW = binding.playerContainer.width
+        card.visibility = View.VISIBLE
+        binding.tvWatchSeekTime.text = FormatUtils.duration(targetSec)
+        val ch = chapters.lastOrNull { targetSec >= it.startSec }
+        if (ch != null && ch.title.isNotBlank()) {
+            binding.tvWatchSeekChapter.text = ch.title
+            binding.tvWatchSeekChapter.visibility = View.VISIBLE
+        } else {
+            binding.tvWatchSeekChapter.visibility = View.GONE
+        }
+        val cardW = card.width.takeIf { it > 0 } ?: dp(168)
+        if (containerW > cardW) {
+            val ratio = (progress.coerceIn(0, 1000)) / 1000f
+            val pad = dp(10).toFloat()
+            val usableW = (containerW - pad * 2f).coerceAtLeast(1f)
+            val desiredX = (pad + usableW * ratio - cardW / 2f).coerceIn(dp(6).toFloat(), (containerW - cardW - dp(6)).toFloat())
+            card.translationX = desiredX
+        }
+        seekPreviewJob?.cancel()
+        seekPreviewJob = lifecycleScope.launch {
+            val bmp = seekSpriteLoader.getThumbnailAt(targetSec)
+            if (isSeekingUser && bmp != null && !bmp.isRecycled) {
+                binding.ivWatchSeekPreview.setImageBitmap(bmp)
+                binding.ivWatchSeekPreview.visibility = View.VISIBLE
+            }
+        }
+    }
+
+    private fun hideSeekPreviewCard() {
+        seekPreviewJob?.cancel()
+        binding.watchSeekPreviewCard.visibility = View.GONE
     }
 
     override fun onDestroy() {
@@ -2087,7 +2673,11 @@ class WatchActivity : AppCompatActivity() {
         partyActivityListener = null
         tickJob?.cancel()
         nextCountdownJob?.cancel()
+        seekPreviewJob?.cancel()
+        seekSpriteLoader.release()
         handler.removeCallbacksAndMessages(null)
+        audioDsp?.release()
+        audioDsp = null
         loudnessEnhancer?.release()
         loudnessEnhancer = null
         releaseSystemMediaSession()
@@ -2351,21 +2941,166 @@ class WatchActivity : AppCompatActivity() {
         if (locked) binding.btnWatchSkipIntro.visibility = View.GONE
     }
 
+    private var lastWpAdminDriftKey: String = ""
+
+    private fun isAdminUser(): Boolean {
+        val raw = prefs.cachedUserJson
+        if (raw.isBlank()) return false
+        return try {
+            org.json.JSONObject(raw).optString("role", "").equals("admin", ignoreCase = true)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun showWpChatRightOverlay(name: String, message: String) {
+        if (isDestroyed || isFinishing || message.isBlank()) return
+        val container = binding.llWpChatOverlay
+        while (container.childCount >= 4) {
+            container.removeViewAt(0)
+        }
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(0x88080E1A.toInt())
+                setStroke(dp(1), 0x28FFFFFF)
+                cornerRadius = dp(11).toFloat()
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                gravity = android.view.Gravity.END
+                bottomMargin = dp(6)
+            }
+            alpha = 0f
+            translationX = dp(16).toFloat()
+        }
+        card.addView(TextView(this).apply {
+            text = name
+            setTextColor(0xFF7DD3FC.toInt())
+            textSize = 10.5f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            maxLines = 1
+        })
+        card.addView(TextView(this).apply {
+            text = message
+            setTextColor(0xFFF1F5F9.toInt())
+            textSize = 12f
+            maxLines = 3
+            setShadowLayer(3f, 0f, 1f, 0x99000000.toInt())
+        })
+        container.addView(card)
+        card.animate().alpha(0.88f).translationX(0f).setDuration(260L).start()
+        handler.postDelayed({
+            if (isDestroyed || isFinishing) return@postDelayed
+            card.animate().alpha(0f).translationX(dp(10).toFloat()).setDuration(300L).withEndAction {
+                try { container.removeView(card) } catch (_: Exception) {}
+            }.start()
+        }, 5500L)
+    }
+
     private fun updateWatchPartyBannerUi() {
         val active = partyRoomId.isNotBlank() && WatchPartySessionManager.isActive()
+        val admin = isAdminUser()
         if (!active || isFullscreen) {
-            binding.watchPartyBanner.visibility = View.GONE
+            if (binding.watchPartyBanner.visibility != View.GONE) {
+                binding.watchPartyBanner.visibility = View.GONE
+            }
+            if (binding.hsvWpAdminDrifts.visibility != View.GONE) {
+                binding.hsvWpAdminDrifts.visibility = View.GONE
+            }
+            lastWpBannerStatusText = ""
+            lastWpAdminDriftKey = ""
         } else {
             val snap = WatchPartySessionManager.snapshot()
-            val role = if (snap.isHost) "ホスト" else "ゲスト同期中"
-            binding.tvWpStatus.text = "Watch Party · ${snap.memberCount}人 ($role)"
-            binding.btnWpMembers.text = if (snap.isHost) "権限譲渡" else "参加者"
-            binding.watchPartyBanner.visibility = View.VISIBLE
+            val statusDetail = if (snap.isHost) {
+                if (admin) {
+                    val guestDrift = snap.members.firstOrNull { !it.isHost && it.driftMs != null }?.driftMs
+                    if (guestDrift != null) "ホスト · 誤差 ${if (guestDrift >= 0) "+" else ""}${guestDrift}ms" else "ホスト"
+                } else {
+                    "ホスト"
+                }
+            } else {
+                if (admin) {
+                    val absMs = abs(lastPartyDriftMs)
+                    val sign = if (lastPartyDriftMs >= 0) "+" else ""
+                    val rateStr = if (abs(lastPartyAppliedRate - currentSpeed) >= 0.008f) " · ${String.format("%.2fx", lastPartyAppliedRate)}" else ""
+                    if (absMs < 60) "同期中 ${sign}${lastPartyDriftMs}ms" else "誤差 ${sign}${lastPartyDriftMs}ms$rateStr"
+                } else {
+                    "同期中"
+                }
+            }
+            val nextStatus = "同時視聴 ${snap.memberCount}人 · $statusDetail"
+            if (nextStatus != lastWpBannerStatusText) {
+                lastWpBannerStatusText = nextStatus
+                binding.tvWpStatus.text = nextStatus
+            }
+            val nextBtnText = if (snap.isHost) "権限譲渡" else "参加者"
+            if (binding.btnWpMembers.text?.toString() != nextBtnText) {
+                binding.btnWpMembers.text = nextBtnText
+            }
+            if (binding.watchPartyBanner.visibility != View.VISIBLE) {
+                binding.watchPartyBanner.visibility = View.VISIBLE
+            }
+            if (admin && snap.members.isNotEmpty()) {
+                val driftKey = snap.members.joinToString("|") { "${it.memberId}:${it.name}:${it.isHost}:${it.driftMs}:${it.rttMs}" }
+                if (driftKey != lastWpAdminDriftKey) {
+                    lastWpAdminDriftKey = driftKey
+                    binding.llWpAdminDrifts.removeAllViews()
+                    for (m in snap.members) {
+                        val chipText = buildString {
+                            append(m.name)
+                            if (m.isHost) {
+                                append(" · ホスト")
+                            } else if (m.driftMs != null) {
+                                val sign = if (m.driftMs >= 0) "+" else ""
+                                append("  ${sign}${m.driftMs}ms")
+                                if (m.rttMs > 0) append(" (RTT ${m.rttMs}ms)")
+                            } else {
+                                append(" · 同期中")
+                            }
+                        }
+                        val (bgCol, txtCol) = when {
+                            m.isHost -> Pair(0x330EA5E9, 0xFF7DD3FC.toInt())
+                            m.driftMs == null -> Pair(0x22FFFFFF, 0xFFCBD5E1.toInt())
+                            abs(m.driftMs) < 80 -> Pair(0x2E10B981, 0xFF6EE7B7.toInt())
+                            abs(m.driftMs) < 250 -> Pair(0x2EF59E0B, 0xFFFCD34D.toInt())
+                            else -> Pair(0x33F43F5E, 0xFFFDA4AF.toInt())
+                        }
+                        val tv = TextView(this).apply {
+                            text = chipText
+                            setTextColor(txtCol)
+                            textSize = 10.5f
+                            typeface = android.graphics.Typeface.MONOSPACE
+                            setPadding(dp(8), dp(3), dp(8), dp(3))
+                            background = android.graphics.drawable.GradientDrawable().apply {
+                                setColor(bgCol)
+                                cornerRadius = dp(99).toFloat()
+                            }
+                            layoutParams = LinearLayout.LayoutParams(
+                                LinearLayout.LayoutParams.WRAP_CONTENT,
+                                LinearLayout.LayoutParams.WRAP_CONTENT
+                            ).apply { marginEnd = dp(6) }
+                        }
+                        binding.llWpAdminDrifts.addView(tv)
+                    }
+                }
+                if (binding.hsvWpAdminDrifts.visibility != View.VISIBLE) {
+                    binding.hsvWpAdminDrifts.visibility = View.VISIBLE
+                }
+            } else if (binding.hsvWpAdminDrifts.visibility != View.GONE) {
+                binding.hsvWpAdminDrifts.visibility = View.GONE
+            }
         }
-        binding.tvActWatchParty.text = if (active) {
-            "同時視聴 (${WatchPartySessionManager.snapshot().memberCount}人)"
+        val nextActText = if (active) {
+            "同時視聴 ${WatchPartySessionManager.snapshot().memberCount}人"
         } else {
-            "Watch Party"
+            "同時視聴"
+        }
+        if (binding.tvActWatchParty.text?.toString() != nextActText) {
+            binding.tvActWatchParty.text = nextActText
         }
     }
 
@@ -2377,28 +3112,34 @@ class WatchActivity : AppCompatActivity() {
             Toast.makeText(this, "参加メンバー情報を取得中です...", Toast.LENGTH_SHORT).show()
             return
         }
+        val admin = isAdminUser()
         val myId = snap.myMemberId
+        fun formatMemberLine(m: com.streamcast.app.network.WatchPartyMemberInfo): String = buildString {
+            append(m.name)
+            if (m.isHost) append(" · ホスト")
+            if (myId.isNotBlank() && m.memberId == myId) append(" · あなた")
+            if (admin && !m.isHost && m.driftMs != null) {
+                val sign = if (m.driftMs >= 0) "+" else ""
+                append(" [${sign}${m.driftMs}ms")
+                if (m.rttMs > 0) append(" / RTT ${m.rttMs}ms")
+                append("]")
+            }
+        }
         if (snap.isHost) {
             val candidates = members.filter { !it.isHost && it.memberId.isNotBlank() && it.memberId != myId }
             if (candidates.isEmpty()) {
-                val labels = members.map { m ->
-                    buildString {
-                        append(if (m.isHost) "★ [ホスト] " else "・")
-                        append(m.name)
-                        if (myId.isNotBlank() && m.memberId == myId) append(" (あなた)")
-                    }
-                }.toTypedArray()
+                val labels = members.map { formatMemberLine(it) }.toTypedArray()
                 AlertDialog.Builder(this)
-                    .setTitle("参加者一覧 (${snap.memberCount}人)")
+                    .setTitle("参加者 ${snap.memberCount}人")
                     .setItems(labels, null)
-                    .setPositiveButton("QR/招待を表示") { _, _ -> showActiveWatchPartyQrDialog() }
+                    .setPositiveButton("QR・招待") { _, _ -> showActiveWatchPartyQrDialog() }
                     .setNegativeButton("閉じる", null)
                     .show()
                 return
             }
-            val labels = candidates.map { "${it.name} にホスト権限を譲渡" }.toTypedArray()
+            val labels = candidates.map { "${formatMemberLine(it)} に権限を譲渡" }.toTypedArray()
             AlertDialog.Builder(this)
-                .setTitle("ホスト権限を譲渡 (${snap.memberCount}人参加中)")
+                .setTitle("ホスト権限の譲渡")
                 .setItems(labels) { _, which ->
                     val target = candidates[which]
                     AlertDialog.Builder(this)
@@ -2415,15 +3156,9 @@ class WatchActivity : AppCompatActivity() {
                 .setNegativeButton("閉じる", null)
                 .show()
         } else {
-            val labels = members.map { m ->
-                buildString {
-                    append(if (m.isHost) "★ [ホスト] " else "・")
-                    append(m.name)
-                    if (myId.isNotBlank() && m.memberId == myId) append(" (あなた)")
-                }
-            }.toTypedArray()
+            val labels = members.map { formatMemberLine(it) }.toTypedArray()
             AlertDialog.Builder(this)
-                .setTitle("参加者一覧 (${snap.memberCount}人)")
+                .setTitle("参加者 ${snap.memberCount}人")
                 .setItems(labels, null)
                 .setPositiveButton("QR/招待") { _, _ -> showActiveWatchPartyQrDialog() }
                 .setNegativeButton("閉じる", null)
@@ -2435,18 +3170,31 @@ class WatchActivity : AppCompatActivity() {
         if (partyRoomId.isNotBlank() && WatchPartySessionManager.isActive()) {
             val snap = WatchPartySessionManager.snapshot()
             val items = if (snap.isHost) {
-                arrayOf("QRコード / 招待URL を表示", "ホスト権限を譲渡・参加者一覧", "ルームチャットを送信", "Watch Party から退出")
+                arrayOf(
+                    "自分のオンライン端末・フレンドを招待 (QR不要)",
+                    "QRコード / 招待URL を表示",
+                    "ホスト権限を譲渡・参加者一覧",
+                    "ルームチャットを送信",
+                    "Watch Party から退出"
+                )
             } else {
-                arrayOf("QRコード / 招待URL を表示", "参加者一覧を表示", "ルームチャットを送信", "Watch Party から退出")
+                arrayOf(
+                    "自分のオンライン端末・フレンドを招待 (QR不要)",
+                    "QRコード / 招待URL を表示",
+                    "参加者一覧を表示",
+                    "ルームチャットを送信",
+                    "Watch Party から退出"
+                )
             }
             AlertDialog.Builder(this)
                 .setTitle("Watch Party (${snap.memberCount}人参加中)")
                 .setItems(items) { _, which ->
                     when (which) {
-                        0 -> showActiveWatchPartyQrDialog()
-                        1 -> showWatchPartyMembersDialog()
-                        2 -> showWatchPartyChatDialog()
-                        3 -> confirmLeaveWatchParty()
+                        0 -> FriendsActivity.open(this, currentVideoId, currentTitle, partyRoomId)
+                        1 -> showActiveWatchPartyQrDialog()
+                        2 -> showWatchPartyMembersDialog()
+                        3 -> showWatchPartyChatDialog()
+                        4 -> confirmLeaveWatchParty()
                     }
                 }
                 .setNegativeButton("閉じる", null)
@@ -2458,7 +3206,8 @@ class WatchActivity : AppCompatActivity() {
             return
         }
         val items = arrayOf(
-            "この動画で Watch Party を作成する",
+            "自分のオンライン端末・フレンドと開始 (QR不要)",
+            "この動画で Watch Party を作成する (QR / URL)",
             "ルームID / 招待URL を入力して参加",
             "QRコードを読み取って参加"
         )
@@ -2466,9 +3215,10 @@ class WatchActivity : AppCompatActivity() {
             .setTitle("Watch Party（同時視聴）")
             .setItems(items) { _, which ->
                 when (which) {
-                    0 -> createAndStartWatchParty()
-                    1 -> promptJoinWatchPartyByInput()
-                    2 -> startActivity(Intent(this, QrScannerActivity::class.java))
+                    0 -> FriendsActivity.open(this, currentVideoId, currentTitle, "")
+                    1 -> createAndStartWatchParty()
+                    2 -> promptJoinWatchPartyByInput()
+                    3 -> startActivity(Intent(this, QrScannerActivity::class.java))
                 }
             }
             .setNegativeButton("キャンセル", null)
@@ -2607,13 +3357,144 @@ class WatchActivity : AppCompatActivity() {
             .show()
     }
 
+    private fun startPartyDriftLoop() {
+        partyDriftLoopRunnable?.let { handler.removeCallbacks(it) }
+        val r = object : Runnable {
+            override fun run() {
+                if (isFinishing || isDestroyed) return
+                val wp = watchPartyClient
+                if (wp != null && wp.isJoined()) {
+                    val nowEl = android.os.SystemClock.elapsedRealtime()
+                    if (wp.isHost) {
+                        if (nowEl - lastPartyHostHbElapsedMs >= 3500L) {
+                            lastPartyHostHbElapsedMs = nowEl
+                            broadcastPartySyncIfHost("heartbeat", force = false)
+                        }
+                    } else {
+                        runAndroidContinuousDriftControl(wp)
+                    }
+                    handler.postDelayed(this, 500L)
+                } else {
+                    partyDriftLoopRunnable = null
+                }
+            }
+        }
+        partyDriftLoopRunnable = r
+        handler.postDelayed(r, 500L)
+    }
+
+    private fun runAndroidContinuousDriftControl(wp: WatchPartyClient) {
+        val sync = wp.latestSyncState ?: WatchPartySessionManager.latestSync ?: return
+        val exo = player ?: return
+        if (!playerMediaReadyOnce || exo.playbackState == Player.STATE_IDLE || exo.playbackState == Player.STATE_BUFFERING) return
+        if (sync.videoId.isNotBlank() && sync.videoId != currentVideoId) return
+
+        val targetRate = sync.playbackRate.coerceIn(0.25f, 4.0f)
+        val targetSec = wp.computeAuthoritativeTimeSec(sync)
+        val curSec = (exo.currentPosition.coerceAtLeast(0L)) / 1000.0
+        val rawDrift = targetSec - curSec // >0: 遅れている(速める), <0: 進んでいる(遅める)
+
+        if (!sync.playing) {
+            smoothedPartyDriftSec = 0.0
+            lastPartyDriftMs = (rawDrift * 1000.0).toInt()
+            lastPartyAppliedRate = targetRate
+            if (abs(rawDrift) >= 0.35 && (android.os.SystemClock.elapsedRealtime() - lastRemotePartySeekElapsedMs) >= 2000L) {
+                applyingPartySync = true
+                exo.seekTo((targetSec * 1000.0).toLong().coerceAtLeast(0L))
+                lastRemotePartySeekElapsedMs = android.os.SystemClock.elapsedRealtime()
+                handler.postDelayed({ applyingPartySync = false }, 350L)
+            }
+            if (abs(exo.playbackParameters.speed - targetRate) >= 0.006f) {
+                exo.playbackParameters = PlaybackParameters(targetRate, 1.0f)
+            }
+            updateWatchPartyBannerUi()
+            return
+        }
+
+        if (!exo.playWhenReady) {
+            // オーナー再生中なのにゲストが停止したままになっていたら、オーナーの一時停止操作なしで自動同期＆再生開始する
+            val nowUnstick = android.os.SystemClock.elapsedRealtime()
+            if (exo.playbackState == Player.STATE_READY && (nowUnstick - lastRemotePartySeekElapsedMs) >= 1200L) {
+                applyingPartySync = true
+                if (abs(rawDrift) >= 0.35) {
+                    exo.seekTo((targetSec * 1000.0).toLong().coerceAtLeast(0L))
+                    lastRemotePartySeekElapsedMs = nowUnstick
+                    smoothedPartyDriftSec = 0.0
+                }
+                exo.playbackParameters = PlaybackParameters(targetRate, 1.0f)
+                exo.playWhenReady = true
+                exo.play()
+                handler.postDelayed({ applyingPartySync = false }, 420L)
+            }
+            if (nowUnstick - lastPartyDriftReportElapsedMs >= 2000L) {
+                lastPartyDriftReportElapsedMs = nowUnstick
+                wp.sendDriftReport((rawDrift * 1000.0).toInt(), targetRate, playing = false, buffering = (exo.playbackState == Player.STATE_BUFFERING))
+            }
+            return
+        }
+
+        smoothedPartyDriftSec = if (abs(rawDrift) > 1.2) {
+            rawDrift
+        } else {
+            smoothedPartyDriftSec * 0.35 + rawDrift * 0.65
+        }
+        val absDrift = abs(smoothedPartyDriftSec)
+        val nowEl = android.os.SystemClock.elapsedRealtime()
+        var appliedRate = targetRate
+
+        if (abs(rawDrift) >= 2.50 && (nowEl - lastRemotePartySeekElapsedMs) >= 6000L) {
+            // 大きなズレのみハードシーク (遅れている場合はシーク後の読込時間分を先取りして再ストールを防止)
+            applyingPartySync = true
+            val seekTarget = if (rawDrift > 0) targetSec + 0.35 else targetSec
+            exo.seekTo((seekTarget * 1000.0).toLong().coerceAtLeast(0L))
+            lastRemotePartySeekElapsedMs = nowEl
+            smoothedPartyDriftSec = 0.0
+            lastPartyRateChangeElapsedMs = nowEl
+            exo.playbackParameters = PlaybackParameters(targetRate, 1.0f)
+            handler.postDelayed({ applyingPartySync = false }, 600L)
+        } else if (absDrift >= 0.15 && (exo.bufferedPosition - exo.currentPosition) >= 1200L) {
+            // デッドバンド 0.15s 超でのみ最大 ±5% の緩やかなレート補正 (映像・音声のカクつきを抹本的に排除)
+            val gain = (smoothedPartyDriftSec * 0.05).coerceIn(-0.05, 0.05)
+            appliedRate = (Math.round(targetRate * (1.0 + gain) * 100.0) / 100.0).toFloat().coerceIn(0.5f, 2.0f)
+            if (abs(exo.playbackParameters.speed - appliedRate) >= 0.01f && (nowEl - lastPartyRateChangeElapsedMs) >= 1500L) {
+                lastPartyRateChangeElapsedMs = nowEl
+                exo.playbackParameters = PlaybackParameters(appliedRate, 1.0f)
+            }
+        } else {
+            appliedRate = targetRate
+            if (abs(exo.playbackParameters.speed - targetRate) >= 0.01f && ((nowEl - lastPartyRateChangeElapsedMs) >= 1500L || abs(exo.playbackParameters.speed - targetRate) > 0.08f)) {
+                lastPartyRateChangeElapsedMs = nowEl
+                exo.playbackParameters = PlaybackParameters(targetRate, 1.0f)
+            }
+        }
+
+        lastPartyDriftMs = (smoothedPartyDriftSec * 1000.0).toInt()
+        lastPartyAppliedRate = appliedRate
+        updateWatchPartyBannerUi()
+
+        if (nowEl - lastPartyDriftReportElapsedMs >= 2000L) {
+            lastPartyDriftReportElapsedMs = nowEl
+            wp.sendDriftReport(
+                lastPartyDriftMs,
+                appliedRate,
+                playing = exo.playWhenReady && exo.playbackState == Player.STATE_READY,
+                buffering = exo.playbackState == Player.STATE_BUFFERING
+            )
+        }
+    }
+
     private fun initWatchPartyClient() {
         val listener = object : WatchPartySessionManager.ActivityListener {
             override fun onPartyJoined(rid: String, isHost: Boolean, initialSync: WatchPartySyncState) {
                 partyRoomId = rid
+                smoothedPartyDriftSec = 0.0
+                lastPartyDriftMs = 0
+                lastPartyAppliedRate = initialSync.playbackRate
+                lastNotifiedPartyMemberCount = WatchPartySessionManager.snapshot().memberCount
                 updatePartyGuestLockUi()
                 updateWatchPartyBannerUi()
-                showGestureFeedback(if (isHost) "同時視聴開始 (ホスト) · $rid" else "同時視聴に参加 (ホストが操作中)")
+                startPartyDriftLoop()
+                showGestureFeedback(if (isHost) "同時視聴開始 · ホスト" else "同時視聴に参加")
                 if (!isHost) applyIncomingPartySync(initialSync)
             }
 
@@ -2624,8 +3505,13 @@ class WatchActivity : AppCompatActivity() {
             override fun onPartyMembersUpdated(summary: WatchPartyMemberSummary) {
                 updatePartyGuestLockUi()
                 updateWatchPartyBannerUi()
-                val role = if (watchPartyClient?.isHost == true) "ホスト" else "同期中"
-                showGestureFeedback("同時視聴中 · ${summary.count}人 ($role)")
+                val prevCount = lastNotifiedPartyMemberCount
+                lastNotifiedPartyMemberCount = summary.count
+                // 2秒ごとの同期誤差レポートによる member 更新では中央HUDを出さず、参加人数が変化した時のみ通知
+                if (prevCount >= 0 && summary.count != prevCount) {
+                    val role = if (watchPartyClient?.isHost == true) "ホスト" else "同期中"
+                    showGestureFeedback("同時視聴中 · ${summary.count}人 ($role)")
+                }
             }
 
             override fun onPartyRoleChanged(isHost: Boolean) {
@@ -2635,11 +3521,14 @@ class WatchActivity : AppCompatActivity() {
             }
 
             override fun onPartyChatReceived(name: String, message: String) {
-                Toast.makeText(this@WatchActivity, "[$name] $message", Toast.LENGTH_SHORT).show()
+                showWpChatRightOverlay(name, message)
             }
         }
         partyActivityListener = listener
         WatchPartySessionManager.attachActivityListener(listener)
+        if (partyRoomId.isNotBlank() && WatchPartySessionManager.isActive()) {
+            startPartyDriftLoop()
+        }
     }
 
     private fun broadcastPartySyncIfHost(reason: String, force: Boolean = false, overridePosSec: Double? = null) {
@@ -2647,9 +3536,10 @@ class WatchActivity : AppCompatActivity() {
         if (applyingPartySync || !wp.isJoined() || !wp.isHost) return
         val exo = player ?: return
         val posSec = overridePosSec ?: ((exo.currentPosition.coerceAtLeast(0L)) / 1000.0)
+        val effectivePlaying = exo.playWhenReady && exo.playbackState != Player.STATE_BUFFERING && reason != "buffering"
         wp.sendSync(
             videoId = currentVideoId,
-            playing = exo.playWhenReady,
+            playing = effectivePlaying,
             currentTimeSec = posSec,
             playbackRate = currentSpeed,
             reason = reason,
@@ -2678,16 +3568,20 @@ class WatchActivity : AppCompatActivity() {
         val isExplicitForce = sync.force && (
             sync.reason == "welcome" ||
             sync.reason == "resync" ||
+            sync.reason == "auto_unstick" ||
+            sync.reason == "auto_catchup" ||
+            sync.reason == "post_join_catchup" ||
             sync.reason == "video_change" ||
             sync.reason == "server_segment_jump" ||
             sync.reason == "seek" ||
             sync.reason == "seeked" ||
             sync.reason == "play" ||
             sync.reason == "pause"
-        ) && (sync.seq <= 0L || sync.seq > lastAppliedPartyForceSeq || sync.reason == "welcome" || sync.reason == "resync")
+        ) && (sync.seq <= 0L || sync.seq > lastAppliedPartyForceSeq || sync.reason == "welcome" || sync.reason == "resync" || sync.reason == "auto_unstick" || sync.reason == "auto_catchup" || sync.reason == "post_join_catchup")
 
-        // バッファリング中の定期時計同期でシークすると同一セグメントで無限ループするため絶対にスキップ
+        // バッファリング中の非強制時計同期は破棄せず保留し、STATE_READY 到達時に即時同期＆再生開始する
         if (exo.playbackState == Player.STATE_BUFFERING && !isExplicitForce) {
+            pendingPartySync = sync
             return
         }
 
@@ -2702,49 +3596,36 @@ class WatchActivity : AppCompatActivity() {
         partyNudgeRestoreRunnable?.let { handler.removeCallbacks(it) }
         try {
             val nowElapsed = android.os.SystemClock.elapsedRealtime()
-            val seekCooldownOk = (nowElapsed - lastRemotePartySeekElapsedMs) >= 4000L
+            val seekCooldownOk = (nowElapsed - lastRemotePartySeekElapsedMs) >= 6000L
+            val isAutoCatchup = sync.reason == "auto_catchup" || sync.reason == "post_join_catchup" || sync.reason == "auto_unstick"
+            val forceSeekThreshold = if (isAutoCatchup) 1.2 else 0.35
 
             if (isExplicitForce) {
                 if (sync.seq > lastAppliedPartyForceSeq) lastAppliedPartyForceSeq = sync.seq
-                if (absDrift >= 0.70 || !sync.playing) {
+                if (absDrift >= forceSeekThreshold || !sync.playing) {
                     exo.seekTo((targetSec * 1000.0).toLong().coerceAtLeast(0L))
                     lastRemotePartySeekElapsedMs = nowElapsed
+                    smoothedPartyDriftSec = 0.0
                 }
                 currentSpeed = targetRate
-                exo.playbackParameters = PlaybackParameters(currentSpeed)
+                lastPartyAppliedRate = targetRate
+                exo.playbackParameters = PlaybackParameters(currentSpeed, 1.0f)
                 binding.btnWatchSpeed.text = "${currentSpeed}x"
-            } else if (absDrift >= 2.3 && seekCooldownOk) {
+            } else if (absDrift >= 2.50 && seekCooldownOk) {
                 // 大きなズレのみクールダウン付きで単発ハードシーク
                 exo.seekTo((targetSec * 1000.0).toLong().coerceAtLeast(0L))
                 lastRemotePartySeekElapsedMs = nowElapsed
+                smoothedPartyDriftSec = 0.0
                 currentSpeed = targetRate
-                exo.playbackParameters = PlaybackParameters(currentSpeed)
+                lastPartyAppliedRate = targetRate
+                exo.playbackParameters = PlaybackParameters(currentSpeed, 1.0f)
                 binding.btnWatchSpeed.text = "${currentSpeed}x"
-            } else if (sync.playing && absDrift in 0.40..2.29) {
-                // 中程度のズレはシークせず再生速度微調整 (±6%) でシームレス追従 (HLS再バッファ＆ループ完全防止)
-                val nudgedRate = if (driftSec > 0) {
-                    (targetRate * 1.06f).coerceAtMost(2.0f)
-                } else {
-                    (targetRate * 0.94f).coerceAtLeast(0.5f)
-                }
-                exo.playbackParameters = PlaybackParameters(nudgedRate)
-                val holdMs = ((absDrift / 0.06) * 1000.0).toLong().coerceIn(700L, 2600L)
-                val restore = Runnable {
-                    val p = player ?: return@Runnable
-                    if (watchPartyClient?.isHost != true) {
-                        p.playbackParameters = PlaybackParameters(currentSpeed)
-                    }
-                }
-                partyNudgeRestoreRunnable = restore
-                handler.postDelayed(restore, holdMs)
             } else {
-                // ズレが許容範囲内: 通常速度へ戻す
-                if (abs(currentSpeed - targetRate) > 0.01f || abs(exo.playbackParameters.speed - targetRate) > 0.01f) {
-                    currentSpeed = targetRate
-                    exo.playbackParameters = PlaybackParameters(currentSpeed)
-                    binding.btnWatchSpeed.text = "${currentSpeed}x"
-                }
+                currentSpeed = targetRate
+                binding.btnWatchSpeed.text = "${currentSpeed}x"
+                runAndroidContinuousDriftControl(wp)
             }
+            if (partyDriftLoopRunnable == null) startPartyDriftLoop()
 
             // isPlaying ではなく playWhenReady で比較 (バッファリング中の誤判定防止)
             if (sync.playing && !exo.playWhenReady) {
@@ -2782,8 +3663,7 @@ class WatchActivity : AppCompatActivity() {
             return
         }
         val cfg = pluginConfig
-        val isAdmin = cfg?.optBoolean("isAdmin", false) == true
-        val g = if (isAdmin) cfg?.optJSONObject("gemini") else null
+        val g = cfg?.optJSONObject("gemini")
         val enabled = g?.optBoolean("enabled", false) == true
         val hasAny = enabled && (
             g?.optBoolean("watchQa", false) == true ||
@@ -2796,7 +3676,6 @@ class WatchActivity : AppCompatActivity() {
 
     private fun showAdminAiToolsMenu() {
         val cfg = pluginConfig ?: return
-        if (!cfg.optBoolean("isAdmin", false)) return
         val g = cfg.optJSONObject("gemini") ?: return
         if (!g.optBoolean("enabled", false)) return
 
@@ -2940,7 +3819,7 @@ class WatchActivity : AppCompatActivity() {
         const val EXTRA_START_SEC = "start_sec"
 
         fun open(context: Context, videoId: String, title: String = "", bypassPartyGuard: Boolean = false, startSec: Double = 0.0) {
-            if (!bypassPartyGuard && maybePromptPartyGuard(context, videoId, title, offline = false)) return
+            if (!bypassPartyGuard && maybePromptPartyGuard(context, videoId, title, offline = false, startSec = startSec)) return
             context.startActivity(Intent(context, WatchActivity::class.java).apply {
                 putExtra(EXTRA_VIDEO_ID, videoId)
                 putExtra(EXTRA_TITLE, title)
@@ -2948,28 +3827,44 @@ class WatchActivity : AppCompatActivity() {
             })
         }
 
-        fun openParty(context: Context, videoId: String, title: String = "", roomId: String) {
+        fun openParty(context: Context, videoId: String, title: String = "", roomId: String, startSec: Double = 0.0) {
             context.startActivity(Intent(context, WatchActivity::class.java).apply {
                 putExtra(EXTRA_VIDEO_ID, videoId)
                 putExtra(EXTRA_TITLE, title)
                 putExtra(EXTRA_PARTY_ROOM_ID, roomId)
+                if (startSec > 0.0) putExtra(EXTRA_START_SEC, startSec)
             })
         }
 
-        fun openOffline(context: Context, videoId: String, title: String = "", bypassPartyGuard: Boolean = false) {
-            if (!bypassPartyGuard && maybePromptPartyGuard(context, videoId, title, offline = true)) return
+        fun openOffline(context: Context, videoId: String, title: String = "", bypassPartyGuard: Boolean = false, startSec: Double = 0.0) {
+            if (!bypassPartyGuard && maybePromptPartyGuard(context, videoId, title, offline = true, startSec = startSec)) return
             context.startActivity(Intent(context, WatchActivity::class.java).apply {
                 putExtra(EXTRA_VIDEO_ID, videoId)
                 putExtra(EXTRA_TITLE, title)
                 putExtra(EXTRA_OFFLINE_MODE, true)
+                if (startSec > 0.0) putExtra(EXTRA_START_SEC, startSec)
             })
         }
 
-        private fun maybePromptPartyGuard(context: Context, targetVideoId: String, targetTitle: String, offline: Boolean): Boolean {
+        private fun maybePromptPartyGuard(context: Context, targetVideoId: String, targetTitle: String, offline: Boolean, startSec: Double = 0.0): Boolean {
             val snap = WatchPartySessionManager.snapshot()
             if (!snap.active) return false
             if (snap.videoId == targetVideoId && !offline) {
-                openParty(context, targetVideoId, targetTitle.ifBlank { snap.videoTitle }, snap.roomId)
+                openParty(context, targetVideoId, targetTitle.ifBlank { snap.videoTitle }, snap.roomId, startSec = startSec)
+                return true
+            }
+            // ホスト権限を持っている場合は警告を出さず、そのまま Watch Party の動画をシームレスに切り替える
+            if (snap.isHost && !offline) {
+                WatchPartySessionManager.updateVideoMeta(targetVideoId, targetTitle)
+                WatchPartySessionManager.client?.sendSync(
+                    videoId = targetVideoId,
+                    playing = true,
+                    currentTimeSec = 0.0,
+                    playbackRate = 1.0f,
+                    reason = "video_change",
+                    force = true
+                )
+                openParty(context, targetVideoId, targetTitle, snap.roomId)
                 return true
             }
             val act = context as? Activity ?: return false
@@ -2979,7 +3874,7 @@ class WatchActivity : AppCompatActivity() {
             val dialogMsg = if (!snap.isHost) {
                 "現在「$currentName」を同時視聴中です。\n別の動画を再生するにはウォッチパーティーから退出する必要があります。どうしますか？"
             } else {
-                "現在「$currentName」を同時視聴中です。\n別の動画を再生するとウォッチパーティーから退出します。どうしますか？"
+                "オフライン動画を再生するにはウォッチパーティーから退出する必要があります。どうしますか？"
             }
             AlertDialog.Builder(act)
                 .setTitle(dialogTitle)

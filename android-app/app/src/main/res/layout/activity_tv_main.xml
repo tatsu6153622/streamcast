@@ -401,7 +401,7 @@
                 android:layout_height="38dp"
                 android:layout_weight="1"
                 android:background="@drawable/bg_action_chip"
-                android:hint="作品名・タグ・字幕セリフを入力（スマホリモコン入力対応）"
+                android:hint="タイトル・タグ・セリフを検索"
                 android:paddingStart="12dp"
                 android:paddingEnd="12dp"
                 android:textColor="#FFFFFF"

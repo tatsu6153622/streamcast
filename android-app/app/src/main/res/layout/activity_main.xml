@@ -274,11 +274,20 @@
                     </LinearLayout>
 
                     <Button
+                        android:id="@+id/btn_offline_music_player"
+                        style="@style/Widget.Material3.Button.TonalButton"
+                        android:layout_width="wrap_content"
+                        android:layout_height="38dp"
+                        android:layout_marginEnd="6dp"
+                        android:text="音楽"
+                        android:textSize="12sp" />
+
+                    <Button
                         android:id="@+id/btn_offline_quality_settings"
                         style="@style/Widget.Material3.Button.OutlinedButton"
                         android:layout_width="wrap_content"
                         android:layout_height="38dp"
-                        android:text="画質・Wi-Fi設定"
+                        android:text="設定"
                         android:textSize="12sp" />
                 </LinearLayout>
 
@@ -542,6 +551,36 @@
                         </LinearLayout>
 
                         <View android:layout_width="match_parent" android:layout_height="1dp" android:background="@color/sc_border" />
+
+                        <LinearLayout
+                            android:id="@+id/row_tool_friends"
+                            android:layout_width="match_parent"
+                            android:layout_height="52dp"
+                            android:orientation="horizontal"
+                            android:gravity="center_vertical"
+                            android:paddingStart="16dp"
+                            android:paddingEnd="14dp">
+                            <ImageView
+                                android:layout_width="20dp"
+                                android:layout_height="20dp"
+                                android:src="@drawable/ic_person"
+                                app:tint="@color/sc_accent" />
+                            <TextView
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:layout_marginStart="14dp"
+                                android:text="フレンド &amp; オンライン端末"
+                                android:textColor="#FFFFFF"
+                                android:textSize="14sp" />
+                            <ImageView
+                                android:layout_width="16dp"
+                                android:layout_height="16dp"
+                                android:src="@drawable/ic_chevron_right"
+                                app:tint="#64748B" />
+                        </LinearLayout>
+
+                        <View android:layout_width="match_parent" android:layout_height="1dp" android:background="#1E293B" />
 
                         <LinearLayout
                             android:id="@+id/row_tool_remote"

@@ -11,6 +11,7 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import coil.load
 import com.streamcast.app.audio.BackgroundAudioService
+import com.streamcast.app.audio.MusicPlayerActivity
 import com.streamcast.app.databinding.ActivityOfflineBinding
 import com.streamcast.app.databinding.ItemOfflineVideoBinding
 import com.streamcast.app.ui.WatchActivity
@@ -94,8 +95,11 @@ class OfflineActivity : AppCompatActivity() {
             b.pbProgress.progress = item.progress
 
             val ready = item.status == "done"
-            b.btnPlayVideo.isEnabled = ready
+            val isAudioOnly = item.mediaType == "audio"
+            b.btnPlayVideo.visibility = if (isAudioOnly) View.GONE else View.VISIBLE
+            b.btnPlayVideo.isEnabled = ready && !isAudioOnly
             b.btnPlayAudio.isEnabled = ready
+            b.btnPlayAudio.text = "音楽再生"
 
             b.btnPlayVideo.setOnClickListener {
                 WatchActivity.openOffline(this@OfflineActivity, item.videoId, item.title)
@@ -105,15 +109,7 @@ class OfflineActivity : AppCompatActivity() {
                     Toast.makeText(this@OfflineActivity, "音声ファイルが見つかりません", Toast.LENGTH_SHORT).show()
                     return@setOnClickListener
                 }
-                BackgroundAudioService.startAudio(
-                    context = this@OfflineActivity,
-                    videoId = item.videoId,
-                    title = item.title,
-                    artist = item.uploaderName.ifBlank { "StreamCast" },
-                    thumbUrl = "",
-                    positionSec = 0.0
-                )
-                Toast.makeText(this@OfflineActivity, "オフライン音声をバックグラウンド再生します", Toast.LENGTH_SHORT).show()
+                MusicPlayerActivity.open(this@OfflineActivity, item.videoId)
             }
             b.btnDelete.setOnClickListener {
                 repo.delete(item.videoId)

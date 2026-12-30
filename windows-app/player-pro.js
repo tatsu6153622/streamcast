@@ -38,6 +38,11 @@
     activeCues: [],
     chapters: [],        // [{ title, start_sec, end_sec, kind }]
     specialChapters: [], // op / intro / ed / outro
+    seekSpriteCues: [],  // [{ start, end, file, x, y, w, h }]
+    seekSpriteImgUrl: '',
+    seekSpriteNaturalW: 0,
+    seekSpriteNaturalH: 0,
+    seekSpriteReqId: 0,
     rafId: null,
     lastSubHtml: '',
     // Player Pro toggles
@@ -420,6 +425,88 @@
     renderSettingsMenu();
   }
 
+  function parseSeekSpriteVtt(vttText) {
+    const out = [];
+    const lines = String(vttText || '').replace(/\r/g, '').split('\n');
+    const tsToSec = (s) => {
+      const p = String(s || '').trim().split(':').map(Number);
+      if (p.length === 3) return p[0] * 3600 + p[1] * 60 + p[2];
+      if (p.length === 2) return p[0] * 60 + p[1];
+      return 0;
+    };
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i].trim();
+      const tm = line.match(/^(\d{1,2}:\d{2}(?::\d{2})?(?:\.\d+)?)\s*-->\s*(\d{1,2}:\d{2}(?::\d{2})?(?:\.\d+)?)/);
+      if (!tm) continue;
+      const start = tsToSec(tm[1]);
+      const end = tsToSec(tm[2]);
+      let body = '';
+      for (let j = i + 1; j < lines.length; j++) {
+        const l2 = lines[j].trim();
+        if (!l2) { i = j; break; }
+        if (!body) body = l2;
+        if (j === lines.length - 1) i = j;
+      }
+      if (!body) continue;
+      const [filePart, hashPart] = body.split('#');
+      const xywh = (hashPart || '').match(/xywh=(\d+),(\d+),(\d+),(\d+)/i);
+      if (!xywh) continue;
+      out.push({
+        start,
+        end,
+        file: (filePart || 'sprite.jpg').trim(),
+        x: parseInt(xywh[1], 10),
+        y: parseInt(xywh[2], 10),
+        w: parseInt(xywh[3], 10),
+        h: parseInt(xywh[4], 10)
+      });
+    }
+    return out;
+  }
+
+  function findSeekSpriteCue(sec) {
+    const list = pro.seekSpriteCues;
+    if (!list || !list.length) return null;
+    for (let i = 0; i < list.length; i++) {
+      if (sec >= list[i].start && sec < list[i].end) return list[i];
+    }
+    if (sec < list[0].start) return list[0];
+    return list[list.length - 1];
+  }
+
+  async function loadSeekSpritesForBundle(bundle) {
+    const reqId = ++pro.seekSpriteReqId;
+    pro.seekSpriteCues = [];
+    pro.seekSpriteImgUrl = '';
+    pro.seekSpriteNaturalW = 0;
+    pro.seekSpriteNaturalH = 0;
+    const rawVttUrl = bundle && bundle.playback && bundle.playback.seekSpriteVttUrl;
+    if (!rawVttUrl) return;
+    try {
+      const proxiedVtt = await window.ScApp.proxyUrl(rawVttUrl);
+      const resp = await fetch(proxiedVtt);
+      if (!resp.ok || reqId !== pro.seekSpriteReqId) return;
+      const cues = parseSeekSpriteVtt(await resp.text());
+      if (!cues.length || reqId !== pro.seekSpriteReqId) return;
+      const baseNoQuery = String(rawVttUrl).split('?')[0];
+      const queryPart = String(rawVttUrl).includes('?') ? ('?' + String(rawVttUrl).split('?').slice(1).join('?')) : '';
+      const dir = baseNoQuery.slice(0, baseNoQuery.lastIndexOf('/'));
+      const ref = cues[0].file || 'sprite.jpg';
+      const rawImgUrl = /^https?:\/\//i.test(ref) ? ref : `${dir}/${ref.replace(/^\/+/, '')}${queryPart}`;
+      const proxiedImg = await window.ScApp.proxyUrl(rawImgUrl);
+      if (reqId !== pro.seekSpriteReqId) return;
+      pro.seekSpriteCues = cues;
+      pro.seekSpriteImgUrl = proxiedImg;
+      const preload = new Image();
+      preload.onload = () => {
+        if (reqId !== pro.seekSpriteReqId) return;
+        pro.seekSpriteNaturalW = preload.naturalWidth || 0;
+        pro.seekSpriteNaturalH = preload.naturalHeight || 0;
+      };
+      preload.src = proxiedImg;
+    } catch {}
+  }
+
   // ─── Chapters & Seekbar Preview ───────────────────────────────
   function parseChaptersFromDesc(description, durationSec = 0) {
     if (!description) return [];
@@ -576,7 +663,9 @@
     cancelNextCountdown();
     pro.nextRemain = 5;
     $('next-ep-title').textContent = nextItem.title || '次の動画';
-    $('next-ep-thumb').src = resolveImg(nextItem.id, nextItem.thumbnailUrl || nextItem.thumbnail);
+    $('next-ep-thumb').src = nextItem.isOffline
+      ? (nextItem.thumbnailUrl || '')
+      : resolveImg(nextItem.id, nextItem.thumbnailUrl || nextItem.thumbnail);
     $('next-ep-count').textContent = String(pro.nextRemain);
     $('next-ep-overlay').classList.add('show');
     pro.nextTimer = setInterval(() => {
@@ -584,7 +673,8 @@
       $('next-ep-count').textContent = String(Math.max(0, pro.nextRemain));
       if (pro.nextRemain <= 0) {
         cancelNextCountdown();
-        if (state.tv.active && state.tv.watching) openTvFullscreenVideo(nextItem.id, nextItem.title);
+        if (nextItem.isOffline) openOfflineVideo(nextItem.id);
+        else if (state.tv.active && state.tv.watching) openTvFullscreenVideo(nextItem.id, nextItem.title);
         else openVideo(nextItem.id, nextItem.title);
       }
     }, 1000);
@@ -604,8 +694,10 @@
 
   function updateSettingsLabels() {
     const hls = state.watchHls;
-    const curQ = (hls && hls.currentLevel >= 0 && hls.levels[hls.currentLevel])
-      ? `${hls.levels[hls.currentLevel].height}p` : '自動';
+    const curQ = state.watchIsDirectPlay
+      ? 'ダイレクト'
+      : ((hls && hls.currentLevel >= 0 && hls.levels[hls.currentLevel])
+        ? `${hls.levels[hls.currentLevel].height}p` : '自動');
     const spd = watchVid.playbackRate || 1;
     const subName = pro.activeSubIdx >= 0 && pro.subTracks[pro.activeSubIdx] ? pro.subTracks[pro.activeSubIdx].label : 'OFF';
     const qBadge = $('hud-q-badge');
@@ -625,8 +717,10 @@
       ? (audTracks[hls.audioTrack].name || audTracks[hls.audioTrack].lang || '標準') : '標準';
 
     if (pro.settingsView === 'main') {
+      const modeLabel = state.watchIsDirectPlay ? 'ダイレクト' : 'HLS';
       pop.innerHTML = `
         ${pro.chapters.length ? `<button class="pset-row" data-ps="chapters"><span>チャプター</span><b>${pro.chapters.length}件 ›</b></button>` : ''}
+        ${state.watchHasDirectSource ? `<button class="pset-row" data-pact="toggle-playmode"><span>再生方式</span><b style="color:${state.watchIsDirectPlay ? '#34d399' : '#38bdf8'};">${modeLabel} ⇄</b></button>` : ''}
         <button class="pset-row" data-ps="quality"><span>画質</span><b>${esc(curQ)} ›</b></button>
         <button class="pset-row" data-ps="speed"><span>再生速度</span><b>${esc(spd)} ›</b></button>
         <button class="pset-row" data-ps="subtitle"><span>字幕</span><b>${esc(subName)} ›</b></button>
@@ -646,10 +740,19 @@
     } else if (pro.settingsView === 'quality') {
       const levels = (hls && hls.levels) || [];
       const curLv = hls ? hls.currentLevel : -1;
+      const isDirect = Boolean(state.watchIsDirectPlay);
+      const hasDirect = Boolean(state.watchHasDirectSource);
+      const fallbackHeights = Array.isArray(state.watchAvailableHeights) && state.watchAvailableHeights.length
+        ? state.watchAvailableHeights
+        : [1080, 720, 480, 360];
+      const levelButtonsHtml = levels.length > 0
+        ? levels.map((lv, i) => `<button class="pset-opt ${!isDirect && curLv === i ? 'on' : ''}" data-set-q="${i}" data-set-qh="${lv.height || 0}">${lv.height ? `${lv.height}p` : `Lv ${i}`}${lv.bitrate ? ` · ${(lv.bitrate / 1e6).toFixed(1)}Mbps` : ''}</button>`).reverse().join('')
+        : fallbackHeights.map((h) => `<button class="pset-opt" data-set-q="-2" data-set-qh="${h}">${h}p</button>`).join('');
       pop.innerHTML = `
         <button class="pset-back" data-ps="main">‹ 画質</button>
-        <button class="pset-opt ${curLv === -1 ? 'on' : ''}" data-set-q="-1">自動 (最適画質)</button>
-        ${levels.map((lv, i) => `<button class="pset-opt ${curLv === i ? 'on' : ''}" data-set-q="${i}">${lv.height ? `${lv.height}p` : `Lv ${i}`}${lv.bitrate ? ` · ${(lv.bitrate / 1e6).toFixed(1)}Mbps` : ''}</button>`).reverse().join('')}
+        ${hasDirect ? `<button class="pset-opt ${isDirect ? 'on' : ''}" data-set-direct="1">ダイレクト再生 (無変換・即時)</button>` : ''}
+        <button class="pset-opt ${!isDirect && curLv === -1 ? 'on' : ''}" data-set-q="-1" data-set-qh="-1">自動 (HLS)</button>
+        ${levelButtonsHtml}
       `;
     } else if (pro.settingsView === 'speed') {
       const curS = watchVid.playbackRate || 1;
@@ -704,7 +807,28 @@
     }
 
     pop.querySelectorAll('[data-ps]').forEach((b) => { b.onclick = (e) => { e.stopPropagation(); pro.settingsView = b.dataset.ps; renderSettingsMenu(); }; });
-    pop.querySelectorAll('[data-set-q]').forEach((b) => { b.onclick = (e) => { e.stopPropagation(); if (state.watchHls) state.watchHls.currentLevel = Number(b.dataset.setQ); updateSettingsLabels(); toggleSettingsPopover(false); }; });
+    pop.querySelectorAll('[data-set-direct]').forEach((b) => {
+      b.onclick = (e) => {
+        e.stopPropagation();
+        if (window.scWinSwitchToDirectPlay) window.scWinSwitchToDirectPlay();
+        updateSettingsLabels();
+        toggleSettingsPopover(false);
+      };
+    });
+    pop.querySelectorAll('[data-set-q]').forEach((b) => {
+      b.onclick = (e) => {
+        e.stopPropagation();
+        const lvIdx = Number(b.dataset.setQ);
+        const h = Number(b.dataset.setQh || -1);
+        if (window.scWinSwitchToHlsQuality) {
+          window.scWinSwitchToHlsQuality(h, lvIdx >= -1 ? lvIdx : null);
+        } else if (state.watchHls && lvIdx >= -1) {
+          state.watchHls.currentLevel = lvIdx;
+        }
+        updateSettingsLabels();
+        toggleSettingsPopover(false);
+      };
+    });
     pop.querySelectorAll('[data-set-spd]').forEach((b) => {
       b.onclick = (e) => {
         e.stopPropagation();
@@ -731,7 +855,14 @@
       b.onclick = (e) => {
         e.stopPropagation();
         const act = b.dataset.pact;
-        if (act === 'dboost') setDialogueBoost(pro.dialogueBoost + 1);
+        if (act === 'toggle-playmode') {
+          if (state.watchIsDirectPlay) {
+            if (window.scWinSwitchToHlsQuality) window.scWinSwitchToHlsQuality(-1, -1);
+          } else {
+            if (window.scWinSwitchToDirectPlay) window.scWinSwitchToDirectPlay();
+          }
+          toggleSettingsPopover(false);
+        } else if (act === 'dboost') setDialogueBoost(pro.dialogueBoost + 1);
         else if (act === 'autoskip') {
           state.config.autoSkipIntro = !state.config.autoSkipIntro;
           window.ScApp.saveConfig({ autoSkipIntro: state.config.autoSkipIntro });
@@ -779,6 +910,20 @@
       else selectSubtitleTrack(0);
     };
     $('hud-gear').onclick = (e) => { e.stopPropagation(); toggleSettingsPopover(); };
+    if ($('hud-q-badge')) {
+      $('hud-q-badge').style.cursor = 'pointer';
+      $('hud-q-badge').onclick = (e) => {
+        e.stopPropagation();
+        const pop = $('player-settings-pop');
+        if (pop && pop.classList.contains('open') && pro.settingsView === 'quality') {
+          toggleSettingsPopover(false);
+        } else {
+          toggleSettingsPopover(true);
+          pro.settingsView = 'quality';
+          renderSettingsMenu();
+        }
+      };
+    }
     $('hud-theater').onclick = (e) => {
       e.stopPropagation();
       pro.theaterMode = !pro.theaterMode;
@@ -796,24 +941,39 @@
       const nxt = state.watchNextCandidate;
       cancelNextCountdown();
       if (nxt && nxt.id) {
-        if (state.tv.active && state.tv.watching) openTvFullscreenVideo(nxt.id, nxt.title);
+        if (nxt.isOffline) openOfflineVideo(nxt.id);
+        else if (state.tv.active && state.tv.watching) openTvFullscreenVideo(nxt.id, nxt.title);
         else openVideo(nxt.id, nxt.title);
       }
     };
 
-    // Seekbar hover time + chapter tooltip
+    // Seekbar hover time + sprite preview thumbnail + chapter tooltip
     const seekWrap = $('hud-seek-wrap');
     const tip = $('hud-seek-tip');
-    seekWrap.addEventListener('mousemove', (e) => {
+    const updateSeekTipAtClientX = (clientX) => {
       if (!watchVid.duration) return;
       const rect = seekWrap.getBoundingClientRect();
-      const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+      if (!rect.width) return;
+      const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
       const sec = ratio * watchVid.duration;
       const ch = getChapterAtTime(sec);
-      tip.innerHTML = `${ch ? `<div class="tip-ch">${esc(ch.title || '')}</div>` : ''}<div class="tip-tm">${fmtDur(sec)}</div>`;
-      tip.style.left = `${Math.max(42, Math.min(rect.width - 42, e.clientX - rect.left))}px`;
+      const cue = findSeekSpriteCue(sec);
+      let spriteHtml = '';
+      if (cue && pro.seekSpriteImgUrl) {
+        const scaleX = 160 / Math.max(1, cue.w);
+        const scaleY = 90 / Math.max(1, cue.h);
+        const bgSize = (pro.seekSpriteNaturalW > 0 && pro.seekSpriteNaturalH > 0)
+          ? `${pro.seekSpriteNaturalW}px ${pro.seekSpriteNaturalH}px`
+          : 'auto';
+        spriteHtml = `<div class="tip-sprite-wrap"><div class="tip-sprite-inner" style="width:${cue.w}px;height:${cue.h}px;background-image:url('${esc(pro.seekSpriteImgUrl)}');background-position:-${cue.x}px -${cue.y}px;background-size:${bgSize};transform:scale(${scaleX.toFixed(4)},${scaleY.toFixed(4)});"></div></div>`;
+      }
+      tip.innerHTML = `${spriteHtml}${ch ? `<div class="tip-ch">${esc(ch.title || '')}</div>` : ''}<div class="tip-tm">${fmtDur(sec)}</div>`;
+      const halfW = spriteHtml ? 90 : 44;
+      tip.style.left = `${Math.max(halfW, Math.min(rect.width - halfW, clientX - rect.left))}px`;
       tip.classList.add('show');
-    });
+    };
+    seekWrap.addEventListener('mousemove', (e) => updateSeekTipAtClientX(e.clientX));
+    seekWrap.addEventListener('mousedown', (e) => updateSeekTipAtClientX(e.clientX));
     seekWrap.addEventListener('mouseleave', () => tip.classList.remove('show'));
 
     // Long-press 2.0x on video stage
@@ -841,7 +1001,7 @@
 
     document.addEventListener('click', (e) => {
       const pop = $('player-settings-pop');
-      if (pop && pop.classList.contains('open') && !pop.contains(e.target) && e.target.id !== 'hud-gear') {
+      if (pop && pop.classList.contains('open') && !pop.contains(e.target) && e.target.id !== 'hud-gear' && e.target.id !== 'hud-q-badge') {
         toggleSettingsPopover(false);
       }
     });
@@ -903,6 +1063,7 @@
         (bundle && bundle.video && Number(bundle.video.duration)) || 0
       );
       renderChaptersUi(mergedCh);
+      loadSeekSpritesForBundle(bundle).catch(() => {});
       if (pro.subTracks.length > 0 && state.config.defaultSubtitles !== false) {
         await selectSubtitleTrack(0);
       } else {
@@ -912,6 +1073,10 @@
     },
     onLoadedOfflineSubs: async (subs) => {
       cancelNextCountdown();
+      pro.seekSpriteCues = [];
+      pro.seekSpriteImgUrl = '';
+      pro.seekSpriteNaturalW = 0;
+      pro.seekSpriteNaturalH = 0;
       pro.subTracks = (subs || []).map((s, i) => ({ label: s.filename || `字幕 ${i + 1}`, lang: 'ja', filename: s.filename || '', url: s.url, cues: null }));
       renderChaptersUi([]);
       if (pro.subTracks.length > 0 && state.config.defaultSubtitles !== false) await selectSubtitleTrack(0);
@@ -993,6 +1158,11 @@
       if (state.config.autoPlayNext !== false && state.watchNextCandidate) {
         startNextCountdown(state.watchNextCandidate);
       }
+    },
+    refreshQualityUi: () => {
+      updateSettingsLabels();
+      const pop = $('player-settings-pop');
+      if (pop && pop.classList.contains('open')) renderSettingsMenu();
     }
   };
 })();

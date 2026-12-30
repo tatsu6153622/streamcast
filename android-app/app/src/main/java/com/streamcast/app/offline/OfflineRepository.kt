@@ -17,7 +17,11 @@ data class OfflineVideoItem(
     val subtitleFiles: List<String> = emptyList(),
     val description: String = "",
     val errorMessage: String = "",
-    val savedAt: Long = System.currentTimeMillis()
+    val savedAt: Long = System.currentTimeMillis(),
+    val mediaType: String = "video", // "video" | "audio"
+    val audioFileName: String = "audio.m4a",
+    val audioCodec: String = "",
+    val audioLabel: String = ""
 )
 
 class OfflineRepository(context: Context) {
@@ -26,7 +30,10 @@ class OfflineRepository(context: Context) {
 
     fun dirFor(videoId: String): File = File(baseDir, videoId).apply { mkdirs() }
     fun getVideoFile(videoId: String): File = File(dirFor(videoId), "video.mp4")
-    fun getAudioFile(videoId: String): File = File(dirFor(videoId), "audio.m4a")
+    fun getAudioFile(videoId: String, fileName: String = "audio.m4a"): File {
+        val safeName = File(fileName.ifBlank { "audio.m4a" }).name
+        return File(dirFor(videoId), safeName)
+    }
     fun getThumbFile(videoId: String): File = File(dirFor(videoId), "thumb.jpg")
     fun getChaptersFile(videoId: String): File = File(dirFor(videoId), "chapters.json")
 
@@ -36,8 +43,17 @@ class OfflineRepository(context: Context) {
     }
 
     fun getAudioFileIfReady(videoId: String): File? {
-        val f = getAudioFile(videoId)
-        return if (f.exists() && f.length() > 1024) f else null
+        val item = listAll().firstOrNull { it.videoId == videoId }
+        val candidates = mutableListOf<File>()
+        if (item != null && item.audioFileName.isNotBlank()) {
+            candidates.add(getAudioFile(videoId, item.audioFileName))
+        }
+        val d = dirFor(videoId)
+        candidates.add(File(d, "audio.flac"))
+        candidates.add(File(d, "audio.mp4"))
+        candidates.add(File(d, "audio.webm"))
+        candidates.add(File(d, "audio.m4a"))
+        return candidates.firstOrNull { it.exists() && it.length() > 1024 }
     }
 
     @Synchronized
@@ -64,7 +80,11 @@ class OfflineRepository(context: Context) {
                     subtitleFiles = subs,
                     description = o.optString("description", ""),
                     errorMessage = o.optString("errorMessage", ""),
-                    savedAt = o.optLong("savedAt", 0L)
+                    savedAt = o.optLong("savedAt", 0L),
+                    mediaType = o.optString("mediaType", "video").ifBlank { "video" },
+                    audioFileName = o.optString("audioFileName", "audio.m4a").ifBlank { "audio.m4a" },
+                    audioCodec = o.optString("audioCodec", ""),
+                    audioLabel = o.optString("audioLabel", "")
                 )
             }.sortedByDescending { it.savedAt }
         } catch (_: Exception) {
@@ -104,6 +124,10 @@ class OfflineRepository(context: Context) {
                 put("description", it.description)
                 put("errorMessage", it.errorMessage)
                 put("savedAt", it.savedAt)
+                put("mediaType", it.mediaType)
+                put("audioFileName", it.audioFileName)
+                put("audioCodec", it.audioCodec)
+                put("audioLabel", it.audioLabel)
             })
         }
         indexFile.writeText(arr.toString())

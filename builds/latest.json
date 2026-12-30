@@ -1,18 +1,18 @@
 {
-  "updatedAt": "2026-12-29T02:29:30+09:00",
-  "notes": "StreamCast Android v2.0.6 / Windows v2.0.4 アップデート\n・Windows 版「OPをスキップ」ボタンが操作バーの裏に隠れて押せなかった不具合を修正（z-index・配置高さ引き上げ＋クリック伝播遮断）\n・Windows 版 AI 見どころハイライトのカード間隔が異常に広がっていた表示崩れを修正（white-space: normal + 6px 間隔へ整理）\n・管理者画面で AI 機能の利用権限をロール別（管理者・投稿者・一般・ゲスト）およびユーザーごとの個別許可/拒否で設定可能に（Web / Windows 全対応）\n・オープニング (OP) / エンディング (ED) をチャプター一覧・シークバー・AI生成結果から除外（スキップボタン専用として維持）\n・Android タブレット版で 16:9 横長動画の左右に黒い帯が出ていた不具合を修正（スクロール連動プレイヤーの高さを厳密な 16:9 比率で確保）",
+  "updatedAt": "2026-12-31T00:36:30+09:00",
+  "notes": "StreamCast v2.3.19 / Watch Party カクつき修正＆サーバー高速化アップデート\n・Watch Party ゲスト側（Web / Windows / Android）の再生速度補正を ±5% 上限・0.15s 不感帯・1.5s ヒステリシス・バッファ残量ガード付きに最適化し、カクつき・音飛び・再バッファループを解消\n・サーバー側 RT 変換の Watch Party 隣接ウィンドウ保護・非同期 JSON 圧縮・非同期セッション永続化・SQLite/MySQL クエリ最適化により負荷と遅延を大幅削減",
   "android": {
-    "versionCode": 34,
-    "versionName": "2.0.6",
-    "file": "StreamCast-Android-2.0.6.apk",
-    "filename": "StreamCast-Android-2.0.6.apk"
+    "versionCode": 59,
+    "versionName": "2.3.19",
+    "file": "StreamCast-Android-2.3.19.apk",
+    "filename": "StreamCast-Android-2.3.19.apk"
   },
   "windows": {
-    "version": "2.0.4",
-    "file": "StreamCast-Setup-2.0.4-x64.exe",
-    "filename": "StreamCast-Setup-2.0.4-x64.exe",
-    "portableFile": "StreamCast-Portable-2.0.4-x64.exe",
-    "portableFilename": "StreamCast-Portable-2.0.4-x64.exe"
+    "version": "2.3.19",
+    "file": "StreamCast-Setup-2.3.19-x64.exe",
+    "filename": "StreamCast-Setup-2.3.19-x64.exe",
+    "portableFile": "StreamCast-Portable-2.3.19-x64.exe",
+    "portableFilename": "StreamCast-Portable-2.3.19-x64.exe"
   },
   "ipad": {
     "version": "1.0.2",

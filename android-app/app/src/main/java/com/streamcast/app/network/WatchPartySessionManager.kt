@@ -36,6 +36,10 @@ object WatchPartySessionManager {
 
     @Volatile
     private var activeListener: ActivityListener? = null
+    @Volatile
+    private var backgroundServiceListener: ActivityListener? = null
+
+    private fun currentDispatchListener(): ActivityListener? = activeListener ?: backgroundServiceListener
 
     var client: WatchPartyClient? = null
         private set
@@ -91,6 +95,14 @@ object WatchPartySessionManager {
 
     fun detachActivityListener(l: ActivityListener?) {
         if (activeListener === l) activeListener = null
+    }
+
+    fun attachBackgroundServiceListener(l: ActivityListener?) {
+        backgroundServiceListener = l
+    }
+
+    fun detachBackgroundServiceListener(l: ActivityListener?) {
+        if (backgroundServiceListener === l) backgroundServiceListener = null
     }
 
     fun updateVideoMeta(videoId: String, videoTitle: String) {
@@ -149,12 +161,12 @@ object WatchPartySessionManager {
                 if (initialSync.from.isNotBlank()) this.hostName = initialSync.from
                 this.latestSync = initialSync
                 emitState()
-                activeListener?.onPartyJoined(joinedRid, host, initialSync)
+                currentDispatchListener()?.onPartyJoined(joinedRid, host, initialSync)
             },
             onSyncReceived = { sync ->
                 if (sync.videoId.isNotBlank()) this.videoId = sync.videoId
                 this.latestSync = sync
-                activeListener?.onPartySyncReceived(sync)
+                currentDispatchListener()?.onPartySyncReceived(sync)
             },
             onMembersUpdated = { summary ->
                 this.memberCount = summary.count
@@ -163,15 +175,23 @@ object WatchPartySessionManager {
                 this.isHost = client?.isHost == true
                 if (this.myMemberId.isBlank()) this.myMemberId = client?.myMemberId.orEmpty()
                 emitState()
-                activeListener?.onPartyMembersUpdated(summary)
+                currentDispatchListener()?.onPartyMembersUpdated(summary)
             },
             onRoleChanged = { host ->
                 this.isHost = host
                 emitState()
-                activeListener?.onPartyRoleChanged(host)
+                if (host) com.streamcast.app.audio.NotificationSoundPlayer.play(com.streamcast.app.audio.NotificationSoundPlayer.SoundKind.JOIN)
+                currentDispatchListener()?.onPartyRoleChanged(host)
             },
             onChatReceived = { name, msg ->
-                activeListener?.onPartyChatReceived(name, msg)
+                val myName = try {
+                    val u = org.json.JSONObject(prefs.cachedUserJson)
+                    u.optString("display_name").ifBlank { u.optString("username") }
+                } catch (_: Exception) { "" }
+                if (myName.isBlank() || name != myName) {
+                    com.streamcast.app.audio.NotificationSoundPlayer.play(com.streamcast.app.audio.NotificationSoundPlayer.SoundKind.CHAT)
+                }
+                currentDispatchListener()?.onPartyChatReceived(name, msg)
             }
         )
         client = newClient

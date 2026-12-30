@@ -56,6 +56,7 @@
     <link href="https://vjs.zencdn.net/8.10.0/video-js.min.css" rel="stylesheet" />
     <script src="https://vjs.zencdn.net/8.10.0/video.min.js"></script>
     <script src="/video/vendor/hls.min.js"></script>
+    <script src="/video/audio-dsp.js?v=2"></script>
     <script src="/video/watch-enhancements.js?v=1"></script>
     <script>
         // Video.js 8 の passive な touchstart 内で handleMouseDown が preventDefault() を呼ぶコンソールエラーを防止
@@ -277,8 +278,11 @@
         /* 音楽のみモード時 */
         #player-container.in-music-mode .vjs-tech {
             opacity: 0 !important;
+            visibility: hidden !important;
             pointer-events: none !important;
         }
+        #player-container.in-music-mode .vjs-poster,
+        #player-container.in-music-mode .vjs-big-play-button,
         #player-container.in-music-mode .vjs-control-bar {
             display: none !important;
         }
@@ -1393,27 +1397,17 @@
             </div>
 
             <div class="flex items-center gap-1.5 sm:gap-2 shrink-0">
-                <button type="button" id="miniplayer-open-btn" onclick="openMiniPlayerAndBrowse()" class="inline-flex items-center justify-center gap-1.5 w-8 h-8 sm:w-auto sm:px-3 sm:py-1.5 rounded-full bg-white/10 hover:bg-white/20 text-xs font-bold text-gray-200 hover:text-white transition-colors" title="ミニプレイヤーで再生しながら移動 (I)">
+                <button type="button" id="miniplayer-open-btn" onclick="openMiniPlayerAndBrowse()" class="inline-flex items-center justify-center w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-white/10 hover:bg-white/20 text-xs text-gray-200 hover:text-white transition-colors" title="ミニプレイヤー">
                     <i class="fas fa-compress"></i>
-                    <span class="hidden lg:inline">ミニプレイヤー</span>
-                </button>
-                <button type="button" id="theater-mode-btn" onclick="toggleTheaterMode()" class="hidden lg:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/10 hover:bg-white/20 text-xs font-bold text-gray-200 hover:text-white transition-colors" title="シアターモード切替 (T)">
-                    <i id="theater-mode-icon" class="fas fa-expand-alt"></i>
-                    <span id="theater-mode-label">シアター</span>
-                </button>
-                <button type="button" onclick="openRemotePageTop()" class="inline-flex items-center justify-center gap-1.5 px-2.5 h-8 sm:h-auto sm:px-3 sm:py-1.5 rounded-full bg-[#00a8e1]/15 hover:bg-[#00a8e1]/25 border border-[#00a8e1]/35 text-xs font-bold text-[#00a8e1] transition-colors" title="TVリモコンを開く">
-                    <i class="fas fa-gamepad"></i>
-                    <span class="hidden sm:inline">リモコン</span>
                 </button>
                 <a href="/video/search.html" class="hidden sm:flex w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 items-center justify-center text-white text-sm transition-colors" title="検索">
                     <i class="fas fa-search"></i>
                 </a>
-                <a href="/video/playlist.html" class="hidden md:flex px-3 py-1.5 rounded-full bg-white/10 hover:bg-white/20 text-xs font-bold text-white transition-colors items-center gap-1.5" title="プレイリスト">
-                    <i class="fas fa-list"></i> <span>プレイリスト</span>
+                <a href="/video/friends.html" id="header-friends-link" class="relative inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/10 hover:bg-white/20 text-xs font-bold text-white transition-colors shrink-0" title="フレンド">
+                    <i class="fas fa-user-friends text-[11px]"></i>
+                    <span class="hidden sm:inline">フレンド</span>
+                    <span class="sc-friends-badge-dot" style="display:none;min-width:16px;height:16px;padding:0 4px;border-radius:999px;background:#ef4444;color:#fff;font-size:10px;align-items:center;justify-content:center;"></span>
                 </a>
-                <button onclick="toggleWatchlist()" id="header-watchlist-btn" class="hidden sm:flex px-3.5 py-1.5 rounded-full bg-white/10 hover:bg-white/20 text-xs font-bold text-white transition-colors items-center justify-center gap-1.5" title="ウォッチリストに追加">
-                    <i class="fas fa-plus"></i><span>ウォッチリスト</span>
-                </button>
                 <a href="/video/manage.html" id="header-manage-btn" class="hidden w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white text-xs sm:text-sm" title="Studio">
                     <i class="fas fa-cog"></i>
                 </a>
@@ -1478,6 +1472,9 @@
             <div id="player-container" class="relative w-full aspect-video bg-black rounded-xl sm:rounded-2xl overflow-hidden shadow-2xl border border-white/10">
                 <video id="player" class="video-js vjs-default-skin vjs-big-play-centered" playsinline webkit-playsinline x-webkit-airplay="allow" controls preload="auto"></video>
 
+                <!-- Watch Party 右側うっすらチャットオーバーレイ (全画面対応・自動フェードアウト) -->
+                <div id="wp-chat-toast-overlay" style="position:absolute;top:52px;right:16px;z-index:45;width:min(300px,48%);pointer-events:none;display:flex;flex-direction:column;gap:6px;align-items:flex-end;"></div>
+
                 <!-- 🔴 ライブ配信 オフライン / 待機中 / 終了通知オーバーレイ -->
                 <div id="live-offline-overlay" class="absolute inset-0 z-30 bg-[#00050d]/95 backdrop-blur-md flex flex-col items-center justify-center text-center p-6 hidden pointer-events-auto">
                     <div class="relative w-16 h-16 mb-4 flex items-center justify-center">
@@ -1522,6 +1519,14 @@
                             <span id="ripple-right-text" class="text-[11px] font-bold">+10秒</span>
                         </div>
                     </div>
+                </div>
+
+                <!-- 途中再開ワンタップ「最初から」ピル -->
+                <div id="sc-resume-pill" style="display:none" onclick="event.stopPropagation()" class="absolute left-3 bottom-16 sm:bottom-20 z-40 items-center gap-2 bg-black/80 backdrop-blur-md border border-white/20 text-white px-3 py-1.5 rounded-full text-xs shadow-2xl">
+                    <i class="fas fa-history text-[#00a8e1] text-[11px]"></i>
+                    <span id="sc-resume-pill-text" class="font-semibold">0:00 から再開</span>
+                    <button type="button" onclick="restartFromBeginningPill()" class="ml-1 px-2.5 py-0.5 rounded-full bg-[#00a8e1] hover:bg-[#1a98ff] text-black font-bold text-[11px] cursor-pointer transition-colors">最初から</button>
+                    <button type="button" onclick="hideResumePill()" class="text-gray-400 hover:text-white text-[11px] px-1 cursor-pointer" title="閉じる"><i class="fas fa-times"></i></button>
                 </div>
 
                 <!-- 画面上部 中央HUD通知 (音量・再生速度・再生/一時停止アイコン) -->
@@ -1595,6 +1600,15 @@
                 <div id="settings-menu" class="hidden absolute bg-[#0f172a]/96 border border-white/15 rounded-2xl shadow-2xl w-60 sm:w-64 max-w-[calc(100vw-24px)] max-h-[65vh] overflow-y-auto backdrop-blur-xl text-xs text-white select-none">
                     <!-- メイン画面 -->
                     <div id="settings-view-main" class="p-1.5 space-y-0.5">
+                        <button type="button" id="settings-playmode-row" onclick="toggleWebPlaybackMode()" class="w-full px-3 py-2 rounded-xl hover:bg-white/10 flex items-center justify-between transition-colors">
+                            <span class="flex items-center gap-2.5 font-bold">
+                                <i class="fas fa-bolt text-emerald-400 w-4 text-center"></i> 再生方式
+                            </span>
+                            <span class="text-gray-300 flex items-center gap-1.5">
+                                <span id="settings-cur-playmode" class="font-bold text-emerald-300">HLS</span>
+                                <i class="fas fa-repeat text-[10px] text-gray-500"></i>
+                            </span>
+                        </button>
                         <button type="button" onclick="openSettingsView('quality')" class="w-full px-3 py-2 rounded-xl hover:bg-white/10 flex items-center justify-between transition-colors">
                             <span class="flex items-center gap-2.5 font-bold">
                                 <i class="fas fa-sliders text-sky-400 w-4 text-center"></i> 画質
@@ -1628,6 +1642,15 @@
                             </span>
                             <span class="text-gray-300 flex items-center gap-1.5">
                                 <span id="settings-cur-audio" class="font-bold text-gray-300">標準</span>
+                                <i class="fas fa-chevron-right text-[10px] text-gray-500"></i>
+                            </span>
+                        </button>
+                        <button type="button" onclick="openWebAudioDspModal()" class="w-full px-3 py-2 rounded-xl hover:bg-white/10 flex items-center justify-between transition-colors">
+                            <span class="flex items-center gap-2.5 font-bold">
+                                <i class="fas fa-sliders text-sky-400 w-4 text-center"></i> サウンド・空間オーディオ
+                            </span>
+                            <span class="text-gray-300 flex items-center gap-1.5">
+                                <span id="settings-cur-sound" class="font-bold text-[#00a8e1]">自動</span>
                                 <i class="fas fa-chevron-right text-[10px] text-gray-500"></i>
                             </span>
                         </button>
@@ -1717,7 +1740,7 @@
                         <div id="subtitle-options" class="p-1.5 max-h-40 sm:max-h-52 overflow-y-auto space-y-0.5"></div>
                         <div class="p-1.5 border-t border-white/10 space-y-1.5">
                             <button type="button" id="settings-gemini-sub-ja-btn" onclick="translateWatchSubtitlesWithGemini('ja')" class="hidden w-full px-3 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 font-bold text-[11px] flex items-center justify-between transition-colors">
-                                <span class="flex items-center gap-2"><i class="fas fa-language"></i> <span id="settings-gemini-sub-ja-label">英語字幕を日本語に翻訳 (AI)</span></span>
+                                <span class="flex items-center gap-2"><i class="fas fa-language"></i> <span id="settings-gemini-sub-ja-label">日本語に翻訳</span></span>
                                 <i class="fas fa-arrow-right text-[10px]"></i>
                             </button>
                             <div class="px-1">
@@ -1730,7 +1753,7 @@
                                 </div>
                             </div>
                             <button type="button" onclick="toggleSettingsMenu(false); openSubtitleStyleModal();" class="w-full px-3 py-2 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/30 text-sky-300 font-bold text-[11px] flex items-center justify-between transition-colors">
-                                <span class="flex items-center gap-2"><i class="fas fa-palette"></i> 字幕の見た目設定</span>
+                                <span class="flex items-center gap-2"><i class="fas fa-palette"></i> 字幕スタイル</span>
                                 <i class="fas fa-sliders-h text-[10px]"></i>
                             </button>
                         </div>
@@ -1739,10 +1762,10 @@
                     <!-- 音声トラックサブメニュー -->
                     <div id="settings-view-audio" class="hidden">
                         <button type="button" onclick="openSettingsView('main')" class="w-full px-3 py-2.5 border-b border-white/10 hover:bg-white/5 flex items-center gap-2 font-bold text-gray-200">
-                            <i class="fas fa-chevron-left text-[10px]"></i> 音声トラック (吹替/原音)
+                            <i class="fas fa-chevron-left text-[10px]"></i> 音声トラック
                         </button>
                         <div id="audio-options" class="p-1.5 max-h-44 overflow-y-auto space-y-0.5">
-                            <div class="px-3 py-2 text-[11px] text-gray-400">標準音声（1トラック）</div>
+                            <div class="px-3 py-2 text-[11px] text-gray-400">標準</div>
                         </div>
                     </div>
 
@@ -1761,8 +1784,14 @@
                     <div class="absolute inset-0 bg-gradient-to-t from-[#00050d] via-[#00050d]/80 to-transparent"></div>
 
                     <!-- 画面上部 ヘッダーバッジ & 戻るボタン -->
-                    <div class="absolute top-3 left-3 sm:top-4 sm:left-4 z-20 bg-[#00a8e1]/20 border border-[#00a8e1]/40 text-[#00a8e1] text-[10px] sm:text-xs font-black px-2.5 py-1 rounded-full flex items-center gap-1.5 backdrop-blur-md">
-                        <i class="fas fa-headphones"></i> 音楽モード
+                    <div class="absolute top-3 left-3 sm:top-4 sm:left-4 z-20 flex items-center gap-2">
+                        <div class="bg-[#00a8e1]/20 border border-[#00a8e1]/40 text-[#00a8e1] text-[10px] sm:text-xs font-black px-2.5 py-1 rounded-full flex items-center gap-1.5 backdrop-blur-md">
+                            <i class="fas fa-headphones"></i> 音楽モード
+                        </div>
+                        <div id="music-wp-pill" class="hidden bg-sky-500/20 border border-sky-400/40 text-sky-200 text-[10px] sm:text-xs font-bold px-2.5 py-1 rounded-full items-center gap-1.5 backdrop-blur-md">
+                            <i class="fas fa-users text-[#00a8e1]"></i>
+                            <span id="music-wp-pill-text">同時視聴中</span>
+                        </div>
                     </div>
                     <button type="button" onclick="toggleMusicMode()" class="absolute top-3 right-3 sm:top-4 sm:right-4 z-20 px-3 py-1.5 rounded-full bg-white/10 hover:bg-white/20 active:scale-95 text-white text-[11px] sm:text-xs font-bold transition-all border border-white/15 flex items-center gap-1.5 shadow-lg backdrop-blur-md cursor-pointer hover:border-[#00a8e1]/40">
                         <i class="fas fa-video text-[#00a8e1]"></i> <span>動画に戻す</span>
@@ -1826,6 +1855,11 @@
                             <button type="button" onclick="doSeek(10, 'right')" class="w-11 h-11 rounded-full bg-white/10 hover:bg-white/20 active:scale-90 text-white flex flex-col items-center justify-center transition-all shadow-md cursor-pointer border border-white/10" title="10秒進む (L / →)">
                                 <i class="fas fa-rotate-right text-xs"></i>
                                 <span class="text-[8px] font-black leading-none mt-0.5">10</span>
+                            </button>
+
+                            <!-- 次の曲 -->
+                            <button type="button" id="music-next-btn" onclick="playNextMusicFromWebOverlay()" class="w-9 h-9 rounded-full bg-white/5 hover:bg-white/15 active:scale-95 text-gray-200 hover:text-white flex items-center justify-center text-xs transition-all cursor-pointer border border-white/10" title="次の曲">
+                                <i class="fas fa-forward-step"></i>
                             </button>
 
                             <!-- 音量ミュート -->
@@ -1984,8 +2018,12 @@
                     <i class="fas fa-plus text-[11px]"></i> <span>マイリスト</span>
                 </button>
 
-                <button onclick="openCastToTvModal()" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-full bg-white/[0.08] hover:bg-[#00a8e1]/25 border border-white/12 text-xs font-bold text-white transition-colors shrink-0" title="テレビで再生 (キャスト)">
-                    <i class="fas fa-tv text-[#00a8e1]"></i> <span>TV送信</span>
+                <button type="button" id="action-music-btn" onclick="toggleMusicMode()" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-full bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/35 text-xs font-bold text-sky-200 transition-colors shrink-0" title="音楽のみで聴く">
+                    <i class="fas fa-headphones text-[11px] text-[#00a8e1]"></i> <span>音楽で聴く</span>
+                </button>
+
+                <button type="button" id="action-watchparty-main-btn" onclick="openWebWatchPartyLauncher()" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-full bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-xs font-bold text-emerald-300 transition-colors shrink-0" title="自分のオンライン端末・フレンドと同時視聴 (Watch Party)">
+                    <i class="fas fa-users"></i> <span>同時視聴</span>
                 </button>
 
                 <button onclick="openPlaylistSaveModal()" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-full bg-white/[0.08] hover:bg-white/15 border border-white/12 text-xs font-bold text-white transition-colors shrink-0" title="プレイリストに保存">
@@ -2011,7 +2049,7 @@
                     </button>
                     <div id="more-actions-menu" class="hidden w-64 sm:w-72 max-w-[calc(100vw-24px)] bg-[#131a29]/98 border border-white/15 rounded-2xl shadow-2xl p-1.5 backdrop-blur-xl text-xs space-y-0.5 overflow-y-auto">
                         <div class="px-2.5 pt-1.5 pb-1 text-[10px] font-bold text-gray-500 uppercase tracking-wider">再生・字幕</div>
-                        <button type="button" onclick="toggleMoreActionsMenu(false); toggleMusicMode();" id="action-music-btn" class="w-full flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl hover:bg-white/10 text-left text-gray-200 transition-colors">
+                        <button type="button" onclick="toggleMoreActionsMenu(false); toggleMusicMode();" id="action-music-more-btn" class="w-full flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl hover:bg-white/10 text-left text-gray-200 transition-colors">
                             <span class="flex items-center gap-2.5 min-w-0">
                                 <i class="fas fa-headphones w-4 text-center text-sky-400"></i>
                                 <span class="truncate font-semibold">音楽のみで聴く</span>
@@ -2027,40 +2065,44 @@
                         </button>
                         <button type="button" onclick="toggleMoreActionsMenu(false); openSubtitleStyleModal();" class="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl hover:bg-white/10 text-left text-gray-200 transition-colors">
                             <i class="fas fa-palette w-4 text-center text-cyan-400"></i>
-                            <span class="font-semibold">字幕の見た目設定</span>
+                            <span class="font-semibold">字幕スタイル</span>
                         </button>
-                        <div class="px-2.5 pt-2 pb-1 text-[10px] font-bold text-gray-500 uppercase tracking-wider border-t border-white/10 mt-1">TV連携・同時視聴</div>
+                        <button type="button" onclick="toggleMoreActionsMenu(false); toggleTheaterMode();" class="hidden lg:flex w-full items-center gap-2.5 px-3 py-2 rounded-xl hover:bg-white/10 text-left text-gray-200 transition-colors">
+                            <i id="theater-mode-icon" class="fas fa-expand-alt w-4 text-center text-sky-400"></i>
+                            <span id="theater-mode-label" class="font-semibold">シアター</span>
+                        </button>
+                        <div class="px-2.5 pt-2 pb-1 text-[10px] font-bold text-gray-500 uppercase tracking-wider border-t border-white/10 mt-1">TV連携</div>
+                        <button type="button" onclick="toggleMoreActionsMenu(false); openCastToTvModal();" class="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl hover:bg-white/10 text-left text-gray-200 transition-colors">
+                            <i class="fas fa-tv w-4 text-center text-[#00a8e1]"></i>
+                            <span class="font-semibold">TV送信 (キャスト)</span>
+                        </button>
                         <button type="button" onclick="toggleMoreActionsMenu(false); openRemotePageTop();" class="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl hover:bg-white/10 text-left text-gray-200 transition-colors">
                             <i class="fas fa-gamepad w-4 text-center text-[#00a8e1]"></i>
-                            <span class="font-semibold">TVリモコン画面を開く</span>
+                            <span class="font-semibold">TVリモコン</span>
                         </button>
                         <button type="button" onclick="toggleMoreActionsMenu(false); toggleWebTvReceiverMode();" id="action-tv-receiver-btn" class="w-full flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl hover:bg-white/10 text-left text-gray-200 transition-colors">
                             <span class="flex items-center gap-2.5 min-w-0">
                                 <i class="fas fa-satellite-dish w-4 text-center text-amber-400"></i>
-                                <span class="truncate font-semibold">この端末をTV待機にする</span>
+                                <span class="truncate font-semibold">TV待機モード</span>
                             </span>
                             <span id="more-tv-rx-badge" class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-white/10 text-gray-400 shrink-0">OFF</span>
                         </button>
-                        <button type="button" onclick="toggleMoreActionsMenu(false); startOrToggleWatchParty();" id="action-party-btn" class="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl hover:bg-white/10 text-left text-gray-200 transition-colors">
-                            <i class="fas fa-users w-4 text-center text-emerald-400"></i>
-                            <span class="font-semibold">Watch Party（同時視聴）</span>
-                        </button>
                         <button type="button" onclick="toggleMoreActionsMenu(false); triggerAirPlayPicker();" id="action-airplay-btn" style="display:none" class="w-full items-center gap-2.5 px-3 py-2 rounded-xl hover:bg-white/10 text-left text-gray-200 transition-colors">
                             <i class="fas fa-tv w-4 text-center text-sky-400"></i>
-                            <span class="font-semibold">AirPlay で送信</span>
+                            <span class="font-semibold">AirPlay</span>
                         </button>
                         <div class="px-2.5 pt-2 pb-1 text-[10px] font-bold text-gray-500 uppercase tracking-wider border-t border-white/10 mt-1">共有・ツール</div>
                         <button type="button" onclick="toggleMoreActionsMenu(false); openClipShareModal();" class="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl hover:bg-white/10 text-left text-gray-200 transition-colors">
                             <i class="fas fa-scissors w-4 text-center text-amber-400"></i>
-                            <span class="font-semibold">区間クリップを共有</span>
+                            <span class="font-semibold">クリップを共有</span>
                         </button>
                         <button type="button" onclick="toggleMoreActionsMenu(false); openGuestShareLinksModal();" id="action-guest-share-btn" style="display:none" class="w-full items-center gap-2.5 px-3 py-2 rounded-xl hover:bg-white/10 text-left text-gray-200 transition-colors">
                             <i class="fas fa-link w-4 text-center text-sky-400"></i>
-                            <span class="font-semibold">期限付き招待リンク管理</span>
+                            <span class="font-semibold">招待リンク</span>
                         </button>
                         <button type="button" onclick="toggleMoreActionsMenu(false); triggerWhisperTranscribe();" id="action-transcribe-btn" style="display:none" class="w-full items-center gap-2.5 px-3 py-2 rounded-xl hover:bg-white/10 text-left text-gray-200 transition-colors">
                             <i class="fas fa-closed-captioning w-4 text-center text-purple-400"></i>
-                            <span class="font-semibold">文字起こし (Whisper)</span>
+                            <span class="font-semibold">文字起こし</span>
                         </button>
                         <button type="button" onclick="toggleMoreActionsMenu(false); openShortcutsModal();" class="w-full hidden sm:flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl hover:bg-white/10 text-left text-gray-400 hover:text-white transition-colors border-t border-white/10 mt-1 pt-2">
                             <span class="flex items-center gap-2.5"><i class="fas fa-keyboard w-4 text-center"></i><span class="font-semibold">ショートカット一覧</span></span>
@@ -2107,27 +2149,27 @@
                     <button id="desc-toggle-btn" onclick="toggleDesc()" class="hidden text-xs text-[#00a8e1] hover:underline font-bold mt-1 flex items-center gap-1">
                         もっと見る <i class="fas fa-chevron-down text-xs ml-0.5"></i>
                     </button>
-                    <p id="meta-ai-generated-note" class="hidden text-[11px] text-gray-400 mt-1.5">※この動画の概要欄には AI によって自動生成された内容が含まれます。</p>
+                    <p id="meta-ai-generated-note" class="hidden text-[11px] text-gray-400 mt-1.5">AIによる自動生成を含みます</p>
                 </div>
                 <div id="meta-tags" class="flex flex-wrap gap-1.5 hidden"></div>
 
-                <!-- Gemini AI 動画質問 & ハイライトバー (Gemini プラグイン ON 時のみ表示) -->
+                <!-- AI 動画質問 & ハイライト -->
                 <div id="watch-gemini-qa-box" class="hidden pt-2 border-t border-white/[0.07] space-y-2">
                     <div id="watch-gemini-qa-row" class="hidden flex items-center gap-2">
-                        <input id="watch-gemini-qa-input" type="text" onkeydown="if(event.key==='Enter')askWatchGeminiQa()" placeholder="この動画について AI に質問（例: 要点を3行で教えて）..." class="flex-1 bg-black/40 border border-white/10 rounded-lg px-3 py-1.5 text-xs text-white focus:outline-none focus:border-[#00a8e1]">
-                        <button id="watch-gemini-qa-btn" type="button" onclick="askWatchGeminiQa()" class="px-3 py-1.5 rounded-lg bg-[#00a8e1] hover:bg-[#1a98ff] text-[#050a14] text-xs font-bold shrink-0">AI質問</button>
+                        <input id="watch-gemini-qa-input" type="text" onkeydown="if(event.key==='Enter')askWatchGeminiQa()" placeholder="動画について質問" class="flex-1 bg-black/40 border border-white/10 rounded-lg px-3 py-1.5 text-xs text-white focus:outline-none focus:border-[#00a8e1]">
+                        <button id="watch-gemini-qa-btn" type="button" onclick="askWatchGeminiQa()" class="px-3 py-1.5 rounded-lg bg-[#00a8e1] hover:bg-[#1a98ff] text-[#050a14] text-xs font-bold shrink-0">質問</button>
                     </div>
                     <div class="flex flex-wrap items-center gap-1.5">
                         <div id="watch-gemini-qa-presets" class="hidden flex flex-wrap items-center gap-1.5">
-                            <button type="button" onclick="askWatchGeminiPreset('この動画の要点を3行で分かりやすく要約してください')" class="px-2.5 py-1 rounded-full bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] text-gray-200">3行で要約</button>
+                            <button type="button" onclick="askWatchGeminiPreset('この動画の要点を3行で分かりやすく要約してください')" class="px-2.5 py-1 rounded-full bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] text-gray-200">要約</button>
                             <button type="button" onclick="askWatchGeminiPreset('この動画の重要なポイントや見どころをタイムスタンプ付きで教えてください')" class="px-2.5 py-1 rounded-full bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] text-gray-200">見どころ</button>
                             <button type="button" onclick="askWatchGeminiPreset('この動画に出てくる専門用語や背景知識を簡単に解説してください')" class="px-2.5 py-1 rounded-full bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] text-gray-200">用語解説</button>
                         </div>
                         <button id="watch-gemini-highlights-btn" type="button" onclick="loadWatchGeminiHighlights(false)" class="hidden px-2.5 py-1 rounded-full bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/30 text-[11px] text-sky-300 font-bold">
-                            <i class="fas fa-bolt mr-1"></i>AI ハイライト
+                            <i class="fas fa-bolt mr-1"></i>ハイライト
                         </button>
                         <button id="watch-gemini-sub-translate-btn" type="button" onclick="translateWatchSubtitlesWithGemini('ja')" class="hidden px-2.5 py-1 rounded-full bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-[11px] text-emerald-300 font-bold">
-                            <i class="fas fa-language mr-1"></i><span id="watch-gemini-sub-translate-label">英語字幕を日本語に翻訳 (AI)</span>
+                            <i class="fas fa-language mr-1"></i><span id="watch-gemini-sub-translate-label">日本語に翻訳</span>
                         </button>
                     </div>
                     <div id="watch-gemini-highlights-box" class="hidden bg-black/35 border border-sky-500/20 rounded-lg p-2.5 space-y-1.5"></div>
@@ -2161,7 +2203,7 @@
             <div class="bg-[#161f30] border border-white/10 rounded-2xl p-5 flex items-start gap-4 shadow-xl">
                 <div class="w-10 h-10 rounded-full bg-[#00a8e1] text-black font-black flex items-center justify-center text-sm flex-shrink-0 bg-cover bg-center overflow-hidden border border-white/20" id="user-avatar-text">?</div>
                 <div class="flex-1">
-                    <textarea id="comment-input" rows="2" placeholder="作品の感想やレビューを投稿... (例: 12:34 ここ最高！)" class="w-full bg-black/40 border border-white/10 rounded-xl p-3 text-xs sm:text-sm text-white focus:outline-none focus:border-[#00a8e1] resize-none"></textarea>
+                    <textarea id="comment-input" rows="2" placeholder="コメントを入力" class="w-full bg-black/40 border border-white/10 rounded-xl p-3 text-xs sm:text-sm text-white focus:outline-none focus:border-[#00a8e1] resize-none"></textarea>
                     <div class="flex items-center justify-between mt-2">
                         <button type="button" onclick="insertCurrentTimeToComment()" class="text-[11px] text-cyan-300 hover:text-cyan-200 bg-white/5 hover:bg-white/10 px-2.5 py-1.5 rounded-lg font-mono font-bold">
                             <i class="fas fa-clock mr-1"></i>現在時刻を挿入
@@ -2227,6 +2269,9 @@
                         <button type="button" id="wp-resync-btn" onclick="requestWatchPartyResync()" class="hidden px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-cyan-300 text-[11px] font-bold" title="ホストの再生位置へ即時同期">
                             <i class="fas fa-sync-alt mr-1"></i>今すぐ同期
                         </button>
+                        <button type="button" onclick="window.openWpInvitePickerModal && window.openWpInvitePickerModal({ roomId: wpRoomId || '', videoId: videoId || '', videoTitle: (document.getElementById('video-title')?.textContent || '').trim(), onRoomReady: (rid) => { if (!wpRoomId && rid) connectWatchParty(rid); } })" class="px-2.5 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/35 text-[11px] font-bold" title="自分のオンライン端末で即時開始 / フレンドを招待">
+                            <i class="fas fa-user-plus mr-1"></i>端末・フレンド招待
+                        </button>
                         <button type="button" onclick="copyWatchPartyLink()" class="px-3 py-1 rounded-lg bg-[#0ea5e9] hover:bg-[#0284c7] text-white text-[11px] font-bold">
                             <i class="fas fa-link mr-1"></i>招待URLコピー
                         </button>
@@ -2236,11 +2281,11 @@
                 <div id="wp-members-bar" class="hidden flex-wrap items-center gap-1.5 text-[11px]"></div>
                 <div id="wp-guest-lock-notice" class="hidden text-[11px] text-amber-300 bg-amber-500/10 border border-amber-500/25 rounded-lg px-3 py-1.5 flex items-center gap-2">
                     <i class="fas fa-lock shrink-0"></i>
-                    <span>再生・シークはホストが管理中（音量・字幕・画質は操作可）</span>
+                    <span id="wp-guest-lock-notice-txt">ホストが再生を操作しています</span>
                 </div>
                 <div id="wp-chat-messages" class="bg-black/40 border border-white/10 rounded-xl p-3 h-36 overflow-y-auto space-y-1.5 text-xs"></div>
                 <div class="flex gap-2">
-                    <input type="text" id="wp-chat-input" onkeydown="if(event.key==='Enter')sendWatchPartyChat()" placeholder="ルームチャットにメッセージ..." class="flex-1 bg-black/50 border border-white/15 rounded-xl px-3 py-1.5 text-xs text-white focus:outline-none focus:border-[#0ea5e9]">
+                    <input type="text" id="wp-chat-input" onkeydown="if(event.key==='Enter')sendWatchPartyChat()" placeholder="メッセージを入力" class="flex-1 bg-black/50 border border-white/15 rounded-xl px-3 py-1.5 text-xs text-white focus:outline-none focus:border-[#0ea5e9]">
                     <button type="button" onclick="sendWatchPartyChat()" class="px-4 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold">送信</button>
                 </div>
             </div>
@@ -2324,6 +2369,19 @@
                     </div>
                 </div>
 
+                <!-- ユーザー再生キュー (次に再生) パネル -->
+                <section id="watch-queue-panel" class="hidden space-y-2.5 bg-[#121a2b]/90 border border-[#00a8e1]/30 rounded-2xl p-3">
+                    <div class="flex items-center justify-between gap-2">
+                        <div class="flex items-center gap-1.5 text-xs font-bold text-white">
+                            <i class="fas fa-list-ol text-[#00a8e1]"></i>
+                            <span>次に再生キュー</span>
+                            <span id="watch-queue-count" class="text-[10px] font-mono px-1.5 py-0.5 rounded-full bg-[#00a8e1]/20 text-sky-300">0</span>
+                        </div>
+                        <button type="button" onclick="clearWebPlayQueue()" class="text-[11px] text-gray-400 hover:text-rose-300 font-semibold cursor-pointer">クリア</button>
+                    </div>
+                    <div id="watch-queue-list" class="space-y-1.5 max-h-64 overflow-y-auto custom-scroll"></div>
+                </section>
+
                 <!-- おすすめ動画サイドバー (PC右カラム / シアター時は横グリッド) -->
                 <section id="watch-recommend-panel" class="space-y-3">
                     <div class="flex items-center justify-between gap-2 px-0.5">
@@ -2372,8 +2430,7 @@
                 <div class="bg-[#141824] border border-white/15 rounded-2xl w-full max-w-lg max-h-[92vh] overflow-y-auto p-4 sm:p-5 space-y-4 shadow-2xl text-xs text-white">
                     <div class="flex items-center justify-between border-b border-white/10 pb-3">
                         <div>
-                            <h3 class="text-sm font-bold text-white flex items-center gap-2"><i class="fas fa-closed-captioning text-[#0ea5e9]"></i> 字幕の見た目設定</h3>
-                            <p id="sub-style-sync-note" class="text-[10px] text-gray-400 mt-0.5">すべての端末・OSで統一された字幕表示になります</p>
+                            <h3 class="text-sm font-bold text-white flex items-center gap-2"><i class="fas fa-closed-captioning text-[#0ea5e9]"></i> 字幕スタイル</h3>
                         </div>
                         <button type="button" onclick="closeSubtitleStyleModal()" class="text-gray-400 hover:text-white p-1"><i class="fas fa-times text-base"></i></button>
                     </div>
@@ -2417,10 +2474,10 @@
                             <input type="range" id="sub-size-slider" min="60" max="200" step="5" value="100" oninput="updateSubtitleStyleField('fontSize', Number(this.value))" class="flex-1 accent-[#0ea5e9]">
                         </div>
                         <div class="grid grid-cols-4 gap-1.5">
-                            <button type="button" data-sub-size="75" onclick="updateSubtitleStyleField('fontSize',75)" class="sub-opt-btn py-1 rounded-lg border border-white/10 bg-white/5 hover:bg-white/15 text-[11px]">小 (75%)</button>
-                            <button type="button" data-sub-size="100" onclick="updateSubtitleStyleField('fontSize',100)" class="sub-opt-btn py-1 rounded-lg border border-white/10 bg-white/5 hover:bg-white/15 text-[11px]">標準 (100%)</button>
-                            <button type="button" data-sub-size="130" onclick="updateSubtitleStyleField('fontSize',130)" class="sub-opt-btn py-1 rounded-lg border border-white/10 bg-white/5 hover:bg-white/15 text-[11px]">大 (130%)</button>
-                            <button type="button" data-sub-size="160" onclick="updateSubtitleStyleField('fontSize',160)" class="sub-opt-btn py-1 rounded-lg border border-white/10 bg-white/5 hover:bg-white/15 text-[11px]">特大 (160%)</button>
+                            <button type="button" data-sub-size="75" onclick="updateSubtitleStyleField('fontSize',75)" class="sub-opt-btn py-1 rounded-lg border border-white/10 bg-white/5 hover:bg-white/15 text-[11px]">小</button>
+                            <button type="button" data-sub-size="100" onclick="updateSubtitleStyleField('fontSize',100)" class="sub-opt-btn py-1 rounded-lg border border-white/10 bg-white/5 hover:bg-white/15 text-[11px]">標準</button>
+                            <button type="button" data-sub-size="130" onclick="updateSubtitleStyleField('fontSize',130)" class="sub-opt-btn py-1 rounded-lg border border-white/10 bg-white/5 hover:bg-white/15 text-[11px]">大</button>
+                            <button type="button" data-sub-size="160" onclick="updateSubtitleStyleField('fontSize',160)" class="sub-opt-btn py-1 rounded-lg border border-white/10 bg-white/5 hover:bg-white/15 text-[11px]">特大</button>
                         </div>
                     </div>
 
@@ -2459,9 +2516,9 @@
                                 <span id="sub-height-val" class="font-mono text-sky-400 font-bold text-[11px]">下 6%</span>
                             </div>
                             <div class="grid grid-cols-3 gap-1.5 mb-2">
-                                <button type="button" data-sub-pos="bottom" onclick="setSubtitlePositionPreset('bottom', 6)" class="sub-opt-btn py-1.5 rounded-lg border border-white/10 bg-white/5 hover:bg-white/15 text-[11px]">下(標準)</button>
-                                <button type="button" data-sub-pos="mid_low" onclick="setSubtitlePositionPreset('mid_low', 18)" class="sub-opt-btn py-1.5 rounded-lg border border-white/10 bg-white/5 hover:bg-white/15 text-[11px]">やや上</button>
-                                <button type="button" data-sub-pos="top" onclick="setSubtitlePositionPreset('top', 82)" class="sub-opt-btn py-1.5 rounded-lg border border-white/10 bg-white/5 hover:bg-white/15 text-[11px]">上部</button>
+                                <button type="button" data-sub-pos="bottom" onclick="setSubtitlePositionPreset('bottom', 6)" class="sub-opt-btn py-1.5 rounded-lg border border-white/10 bg-white/5 hover:bg-white/15 text-[11px]">下</button>
+                                <button type="button" data-sub-pos="mid_low" onclick="setSubtitlePositionPreset('mid_low', 18)" class="sub-opt-btn py-1.5 rounded-lg border border-white/10 bg-white/5 hover:bg-white/15 text-[11px]">中央下</button>
+                                <button type="button" data-sub-pos="top" onclick="setSubtitlePositionPreset('top', 82)" class="sub-opt-btn py-1.5 rounded-lg border border-white/10 bg-white/5 hover:bg-white/15 text-[11px]">上</button>
                             </div>
                             <div class="flex items-center gap-1.5">
                                 <button type="button" onclick="nudgeSubtitleHeight(-2)" class="px-2 py-1 rounded-lg bg-white/5 hover:bg-white/15 border border-white/10 text-[10px] font-bold shrink-0" title="下へ移動">▼</button>
@@ -2484,23 +2541,23 @@
                             <input type="range" id="sub-bg-opacity-slider" min="0" max="100" step="5" value="0" oninput="updateSubtitleStyleField('bgOpacity', Number(this.value))" class="flex-1 min-w-[120px] accent-[#0ea5e9]">
                         </div>
                         <div class="grid grid-cols-4 gap-1.5">
-                            <button type="button" onclick="updateSubtitleStyleField('bgOpacity',0)" class="py-1 rounded-lg border border-white/10 bg-white/5 hover:bg-white/15 text-[10px]">背景なし</button>
-                            <button type="button" onclick="updateSubtitleStyleField('bgOpacity',45)" class="py-1 rounded-lg border border-white/10 bg-white/5 hover:bg-white/15 text-[10px]">半透明(45%)</button>
-                            <button type="button" onclick="updateSubtitleStyleField('bgOpacity',75)" class="py-1 rounded-lg border border-white/10 bg-white/5 hover:bg-white/15 text-[10px]">濃いめ(75%)</button>
-                            <button type="button" onclick="updateSubtitleStyleField('bgOpacity',100)" class="py-1 rounded-lg border border-white/10 bg-white/5 hover:bg-white/15 text-[10px]">不透明(100%)</button>
+                            <button type="button" onclick="updateSubtitleStyleField('bgOpacity',0)" class="py-1 rounded-lg border border-white/10 bg-white/5 hover:bg-white/15 text-[10px]">なし</button>
+                            <button type="button" onclick="updateSubtitleStyleField('bgOpacity',45)" class="py-1 rounded-lg border border-white/10 bg-white/5 hover:bg-white/15 text-[10px]">半透明</button>
+                            <button type="button" onclick="updateSubtitleStyleField('bgOpacity',75)" class="py-1 rounded-lg border border-white/10 bg-white/5 hover:bg-white/15 text-[10px]">濃いめ</button>
+                            <button type="button" onclick="updateSubtitleStyleField('bgOpacity',100)" class="py-1 rounded-lg border border-white/10 bg-white/5 hover:bg-white/15 text-[10px]">不透明</button>
                         </div>
                     </div>
 
                     <!-- 字幕タイミング微調整 -->
                     <div class="pt-2 border-t border-white/10">
                         <div class="flex items-center justify-between mb-1.5">
-                            <label class="text-[11px] font-bold text-gray-300">タイミング微調整（ソースずれ補正）</label>
+                            <label class="text-[11px] font-bold text-gray-300">タイミング調整</label>
                             <span id="sub-offset-val" class="font-mono text-sky-400 font-bold">0.0秒</span>
                         </div>
                         <div class="flex items-center gap-1.5">
                             <button type="button" onclick="nudgeSubtitleTimingOffset(-0.5)" class="px-2 py-1 rounded-lg bg-white/5 hover:bg-white/15 border border-white/10 text-[10px] font-mono">-0.5s</button>
                             <button type="button" onclick="nudgeSubtitleTimingOffset(-0.1)" class="px-2 py-1 rounded-lg bg-white/5 hover:bg-white/15 border border-white/10 text-[10px] font-mono">-0.1s</button>
-                            <button type="button" onclick="setSubtitleTimingOffset(0)" class="flex-1 py-1 rounded-lg bg-white/5 hover:bg-white/15 border border-white/10 text-[10px]">0.0s (標準)</button>
+                            <button type="button" onclick="setSubtitleTimingOffset(0)" class="flex-1 py-1 rounded-lg bg-white/5 hover:bg-white/15 border border-white/10 text-[10px]">0.0s</button>
                             <button type="button" onclick="nudgeSubtitleTimingOffset(0.1)" class="px-2 py-1 rounded-lg bg-white/5 hover:bg-white/15 border border-white/10 text-[10px] font-mono">+0.1s</button>
                             <button type="button" onclick="nudgeSubtitleTimingOffset(0.5)" class="px-2 py-1 rounded-lg bg-white/5 hover:bg-white/15 border border-white/10 text-[10px] font-mono">+0.5s</button>
                         </div>
@@ -2530,8 +2587,8 @@
                         <div class="flex items-center justify-between py-1 border-b border-white/5"><span>音量アップ / ダウン</span><span><kbd class="px-2 py-0.5 rounded bg-white/10 font-mono">↑</kbd> / <kbd class="px-2 py-0.5 rounded bg-white/10 font-mono">↓</kbd></span></div>
                         <div class="flex items-center justify-between py-1 border-b border-white/5"><span>ミュート切替</span><kbd class="px-2 py-0.5 rounded bg-white/10 font-mono">M</kbd></div>
                         <div class="flex items-center justify-between py-1 border-b border-white/5"><span>全画面切替</span><kbd class="px-2 py-0.5 rounded bg-white/10 font-mono">F</kbd></div>
-                        <div class="flex items-center justify-between py-1 border-b border-white/5"><span>ピクチャ・イン・ピクチャ (PiP)</span><kbd class="px-2 py-0.5 rounded bg-white/10 font-mono">P</kbd></div>
-                        <div class="flex items-center justify-between py-1 border-b border-white/5"><span>シアターモード切替 (PC)</span><kbd class="px-2 py-0.5 rounded bg-white/10 font-mono">T</kbd></div>
+                        <div class="flex items-center justify-between py-1 border-b border-white/5"><span>ピクチャ・イン・ピクチャ</span><kbd class="px-2 py-0.5 rounded bg-white/10 font-mono">P</kbd></div>
+                        <div class="flex items-center justify-between py-1 border-b border-white/5"><span>シアターモード</span><kbd class="px-2 py-0.5 rounded bg-white/10 font-mono">T</kbd></div>
                         <div class="flex items-center justify-between py-1 border-b border-white/5"><span>ミニプレイヤーで移動</span><kbd class="px-2 py-0.5 rounded bg-white/10 font-mono">I</kbd></div>
                         <div class="flex items-center justify-between py-1 border-b border-white/5"><span>クイック検索パレット</span><kbd class="px-2 py-0.5 rounded bg-white/10 font-mono">Ctrl + K</kbd></div>
                         <div class="flex items-center justify-between py-1"><span>この一覧を表示 / 閉じる</span><kbd class="px-2 py-0.5 rounded bg-white/10 font-mono">?</kbd></div>
@@ -2548,11 +2605,11 @@
                     </div>
                     <div class="grid grid-cols-2 gap-3 text-xs">
                         <div>
-                            <label class="text-gray-400 block mb-1">開始秒 (例: 90)</label>
+                            <label class="text-gray-400 block mb-1">開始秒</label>
                             <input type="number" id="clip-start-sec" min="0" step="1" class="w-full bg-black/50 border border-white/15 rounded-lg px-3 py-2 text-white font-mono">
                         </div>
                         <div>
-                            <label class="text-gray-400 block mb-1">終了秒 (例: 120)</label>
+                            <label class="text-gray-400 block mb-1">終了秒</label>
                             <input type="number" id="clip-end-sec" min="1" step="1" class="w-full bg-black/50 border border-white/15 rounded-lg px-3 py-2 text-white font-mono">
                         </div>
                     </div>
@@ -2586,12 +2643,12 @@
                             </select>
                         </div>
                         <div>
-                            <label class="text-gray-400 block mb-1">視聴回数上限 (0=無制限)</label>
+                            <label class="text-gray-400 block mb-1">視聴回数上限</label>
                             <input type="number" id="gshare-maxviews" min="0" max="10000" value="5" class="w-full bg-black/50 border border-white/15 rounded-lg px-2.5 py-2 text-white font-mono">
                         </div>
                         <div>
-                            <label class="text-gray-400 block mb-1">メモ (任意)</label>
-                            <input type="text" id="gshare-note" maxlength="60" placeholder="例: 友人向け" class="w-full bg-black/50 border border-white/15 rounded-lg px-2.5 py-2 text-white">
+                            <label class="text-gray-400 block mb-1">メモ</label>
+                            <input type="text" id="gshare-note" maxlength="60" placeholder="メモ" class="w-full bg-black/50 border border-white/15 rounded-lg px-2.5 py-2 text-white">
                         </div>
                     </div>
                     <button type="button" onclick="createGuestShareLink()" class="w-full bg-[#0ea5e9] hover:bg-[#0284c7] text-white font-bold py-2 rounded-xl text-xs">
@@ -2608,29 +2665,28 @@
             <div id="whisper-transcribe-modal" style="display:none" onclick="if(event.target===this)closeWhisperModal()" class="fixed inset-0 bg-black/75 backdrop-blur-sm items-center justify-center z-50 p-4">
                 <div class="bg-[#171a22] border border-white/15 rounded-2xl w-full max-w-md p-5 space-y-4 shadow-2xl text-xs">
                     <div class="flex items-center justify-between border-b border-white/10 pb-3">
-                        <h3 class="text-sm font-bold text-white flex items-center gap-2"><i class="fas fa-closed-captioning text-purple-400"></i> 文字起こし (Whisper)</h3>
+                        <h3 class="text-sm font-bold text-white flex items-center gap-2"><i class="fas fa-closed-captioning text-purple-400"></i> 文字起こし</h3>
                         <button type="button" onclick="closeWhisperModal()" class="text-gray-400 hover:text-white"><i class="fas fa-times"></i></button>
                     </div>
-                    <p class="text-[11px] text-gray-400 leading-relaxed">音声から字幕を作成します。</p>
                     <div class="space-y-3">
                         <div>
-                            <label class="text-gray-300 font-bold block mb-1">使用モデル</label>
+                            <label class="text-gray-300 font-bold block mb-1">モデル</label>
                             <select id="watch-whisper-model" class="w-full bg-black/50 border border-white/15 rounded-lg px-3 py-2 text-white">
-                                <option value="large-v3-turbo">large-v3-turbo（High・高速×最高精度 / おすすめ）</option>
-                                <option value="large-v3">large-v3（High・最高精度フラグシップ / 重め）</option>
-                                <option value="large-v2">large-v2（High・高精度安定版）</option>
-                                <option value="medium">medium（高精度・バランス型）</option>
-                                <option value="small" selected>small（標準・日本語推奨）</option>
-                                <option value="base">base（軽量・高速）</option>
-                                <option value="tiny">tiny（超高速・簡易確認向け）</option>
+                                <option value="large-v3-turbo">large-v3-turbo</option>
+                                <option value="large-v3">large-v3</option>
+                                <option value="large-v2">large-v2</option>
+                                <option value="medium">medium</option>
+                                <option value="small" selected>small</option>
+                                <option value="base">base</option>
+                                <option value="tiny">tiny</option>
                             </select>
                         </div>
                         <div>
-                            <label class="text-gray-300 font-bold block mb-1">音声の言語</label>
+                            <label class="text-gray-300 font-bold block mb-1">言語</label>
                             <select id="watch-whisper-lang" class="w-full bg-black/50 border border-white/15 rounded-lg px-3 py-2 text-white">
-                                <option value="ja" selected>日本語 (ja)</option>
-                                <option value="auto">自動検出 (auto)</option>
-                                <option value="en">英語 (en)</option>
+                                <option value="ja" selected>日本語</option>
+                                <option value="auto">自動検出</option>
+                                <option value="en">英語</option>
                             </select>
                         </div>
                     </div>
@@ -3092,6 +3148,46 @@
                 const _origIsFullscreen = player.isFullscreen.bind(player);
                 const _origRequestFullscreen = player.requestFullscreen.bind(player);
                 const _origExitFullscreen = player.exitFullscreen.bind(player);
+                const _origDuration = player.duration.bind(player);
+                const _origCurrentTime = player.currentTime.bind(player);
+                let _compatSeekTimer = null;
+
+                player.duration = function(val) {
+                    if (arguments.length > 0) return _origDuration(val);
+                    if (scDirectPlayActive && scDirectPlayCompatMode && currentVideo && Number(currentVideo.duration) > 0) {
+                        return Number(currentVideo.duration);
+                    }
+                    const d = _origDuration();
+                    if ((!isFinite(d) || d <= 0) && currentVideo && Number(currentVideo.duration) > 0 && !isLiveMode) {
+                        return Number(currentVideo.duration);
+                    }
+                    return d;
+                };
+                player.currentTime = function(val) {
+                    if (arguments.length === 0) {
+                        const rawT = Number(_origCurrentTime()) || 0;
+                        return (scDirectPlayActive && scDirectPlayCompatMode) ? (scDirectCompatBaseSec + rawT) : rawT;
+                    }
+                    const target = Math.max(0, Number(val) || 0);
+                    if (scDirectPlayActive && scDirectPlayCompatMode) {
+                        const rawDur = Number(_origDuration()) || 0;
+                        if (target >= scDirectCompatBaseSec && rawDur > 0 && target <= scDirectCompatBaseSec + rawDur - 0.4) {
+                            return _origCurrentTime(target - scDirectCompatBaseSec);
+                        }
+                        if (_compatSeekTimer) clearTimeout(_compatSeekTimer);
+                        _compatSeekTimer = setTimeout(() => {
+                            _compatSeekTimer = null;
+                            switchToDirectMp4Playback({
+                                resumeSec: target,
+                                autoplay: !player.paused(),
+                                silent: true,
+                                forceCompatStream: true
+                            });
+                        }, 120);
+                        return target;
+                    }
+                    return _origCurrentTime(target);
+                };
 
                 player.isFullscreen = function(val) {
                     if (arguments.length > 0) {
@@ -3317,12 +3413,127 @@
                     }
                 });
 
-                player.on('error', () => {
+                let scPlayerAutoRecoverCount = 0;
+                let scPlayerAutoRecoverTimer = null;
+                let scPlayerLastRecoverAt = 0;
+                let scUniversalLastTime = -1;
+                let scUniversalStallTicks = 0;
+
+                function triggerWebPlaybackSelfHeal(reason = 'error') {
+                    if (isMusicMode || isSwitchingVideo || !videoId || !player) return;
+                    const nowMs = Date.now();
+                    if ((nowMs - scPlayerLastRecoverAt) < 1800) return;
+                    scPlayerLastRecoverAt = nowMs;
+                    scPlayerAutoRecoverCount++;
+
+                    const errDisplay = player.el() && player.el().querySelector('.vjs-error-display');
+                    if (errDisplay) errDisplay.classList.add('vjs-hidden');
+                    try { player.error(null); } catch (e) {}
+
                     if (currentVideo && (currentVideo.is_processing || currentVideo.can_preview)) {
-                        const errDisplay = player.el() && player.el().querySelector('.vjs-error-display');
-                        if (errDisplay) errDisplay.classList.add('vjs-hidden');
                         startWaitingForFirstSegment();
+                        return;
                     }
+
+                    if (scPlayerAutoRecoverCount <= 6) {
+                        const delayMs = Math.min(5000, 450 * scPlayerAutoRecoverCount);
+                        if (typeof showHud === 'function') {
+                            showHud('fa-sync-alt', `再生を再接続しています (${scPlayerAutoRecoverCount}/6)...`);
+                        }
+                        if (scPlayerAutoRecoverTimer) clearTimeout(scPlayerAutoRecoverTimer);
+                        scPlayerAutoRecoverTimer = setTimeout(async () => {
+                            if (isMusicMode || isSwitchingVideo || !videoId) return;
+                            const isApple = typeof isAppleTouchDevice === 'function' && isAppleTouchDevice();
+                            try {
+                                // 1〜2回目: まず最新ストリームチケットを再発行して現在位置からリロード (403/トークン失効を即回復)
+                                if (scPlayerAutoRecoverCount === 1 && typeof refreshStreamTicketAndResume === 'function') {
+                                    await refreshStreamTicketAndResume();
+                                    return;
+                                }
+                                // 2回目 (Direct時): 互換リマックス Direct を試行
+                                if (scDirectPlayActive && !isLiveMode && !isApple && !scDirectPlayCompatMode && !scDirectCompatRetriedVid[videoId]) {
+                                    scDirectCompatRetriedVid[videoId] = true;
+                                    await switchToDirectMp4Playback({ manual: scUserPlaybackMode === 'direct', forceCompatStream: true, silent: true });
+                                    return;
+                                }
+                                // 3回目以降: 自動モードなら Direct <-> HLS を相互フォールバック、手動固定でも最新チケットでクリーン再読込
+                                if (scDirectPlayActive && !isLiveMode && scUserPlaybackMode !== 'direct') {
+                                    scDirectPlayFailedVid = videoId;
+                                    stopScDirectDualAudio();
+                                    scDirectPlayActive = false;
+                                    scDirectPlayCompatMode = false;
+                                    if (typeof refreshStreamTicketAndResume === 'function') {
+                                        await refreshStreamTicketAndResume();
+                                        return;
+                                    }
+                                    const tokQ = (currentVideo && currentVideo.stream_token) ? `?st=${encodeURIComponent(currentVideo.stream_token)}` : '';
+                                    loadPlayerHls(`/video/stream/${encodeURIComponent(videoId)}/master.m3u8${tokQ}`);
+                                    return;
+                                }
+                                if (!scDirectPlayActive && !isLiveMode && scUserPlaybackMode === 'auto' && currentVideo && (currentVideo.has_direct_source || currentVideo.direct_play_url) && scPlayerAutoRecoverCount >= 3) {
+                                    await switchToDirectMp4Playback({ reason: 'ダイレクト再生へ自動切替して復帰しました' });
+                                    return;
+                                }
+                                if (typeof refreshStreamTicketAndResume === 'function') {
+                                    await refreshStreamTicketAndResume();
+                                }
+                            } catch (e) {}
+                        }, delayMs);
+                    } else {
+                        if (typeof showHud === 'function') showHud('fa-exclamation-triangle', '再生の自動復帰に失敗しました（再読込をお試しください）');
+                    }
+                }
+
+                // 全モード共通の停止・真っ暗検知ウォッチドッグ (Direct / HLS 両対応)
+                if (window.__scUniversalWatchdog) clearInterval(window.__scUniversalWatchdog);
+                window.__scUniversalWatchdog = setInterval(() => {
+                    if (!player || isMusicMode || isSwitchingVideo || isUserSeeking || document.hidden || !videoId) {
+                        scUniversalStallTicks = 0;
+                        return;
+                    }
+                    const vidEl = player.el() && player.el().querySelector('video');
+                    if (!vidEl) return;
+                    if (player.paused() || player.ended()) {
+                        scUniversalLastTime = player.currentTime() || 0;
+                        scUniversalStallTicks = 0;
+                        return;
+                    }
+                    const cur = Number(player.currentTime() || 0);
+                    const noFrameBlack = !isLiveMode && vidEl.readyState >= 2 && vidEl.videoWidth === 0;
+                    const stuckTime = (scUniversalLastTime >= 0 && Math.abs(cur - scUniversalLastTime) < 0.04);
+                    if (stuckTime || noFrameBlack) {
+                        scUniversalStallTicks++;
+                        if (scUniversalStallTicks === 3 && scDirectPlayActive) {
+                            // Direct再生の軽い詰まり: 微小シークでデコーダをキック
+                            try { player.currentTime(cur + 0.12); player.play().catch(() => {}); } catch (e) {}
+                        } else if (scUniversalStallTicks >= 5) {
+                            scUniversalStallTicks = 0;
+                            triggerWebPlaybackSelfHeal(noFrameBlack ? 'black_screen' : 'stall');
+                        }
+                    } else {
+                        scUniversalStallTicks = 0;
+                        scPlayerAutoRecoverCount = 0;
+                    }
+                    scUniversalLastTime = cur;
+                }, 1500);
+
+                window.addEventListener('online', () => {
+                    if (scPlayerAutoRecoverCount > 0 && !isMusicMode && videoId) {
+                        scPlayerAutoRecoverCount = 0;
+                        triggerWebPlaybackSelfHeal('online_reconnect');
+                    }
+                });
+
+                player.on('playing', () => {
+                    scPlayerAutoRecoverCount = 0;
+                    scUniversalStallTicks = 0;
+                    const errDisplay = player.el() && player.el().querySelector('.vjs-error-display');
+                    if (errDisplay) errDisplay.classList.add('vjs-hidden');
+                });
+
+                player.on('error', () => {
+                    if (isMusicMode) return;
+                    triggerWebPlaybackSelfHeal('media_error');
                 });
 
                 player.on('loadeddata', () => {
@@ -3411,7 +3622,6 @@
                         if (skipBtn) skipBtn.style.display = 'none';
                         currentSkipTargetSec = null;
                     }
-                    if (typeof recordHeatmapHit === 'function') recordHeatmapHit(pos, dur);
                     if (typeof syncChatReplayToTime === 'function') syncChatReplayToTime(pos);
 
                     if (isMusicMode && !isSeekingMusic) {
@@ -3588,10 +3798,26 @@
 
             const resumeTime = Number(player.currentTime()) || 0;
             const wasPlaying = !player.paused();
+            destroyScHls();
             const fresh = await fetchFreshStreamTicket(videoId);
             if (!fresh || !fresh.stream_token) return false;
 
-            const hlsUrl = `/video/stream/${encodeURIComponent(videoId)}/master.m3u8?st=${encodeURIComponent(fresh.stream_token)}`;
+            const tokQ = `?st=${encodeURIComponent(fresh.stream_token)}`;
+            if (isMusicMode) {
+                const src = await resolvePreferredMusicSource(videoId, tokQ);
+                loadPlayerAudio(src.url, src.fallbackUrl, { startPosition: resumeTime, autoPlay: wasPlaying });
+                return true;
+            }
+            if (scDirectPlayActive || scUserPlaybackMode === 'direct') {
+                await switchToDirectMp4Playback({
+                    manual: scUserPlaybackMode === 'direct',
+                    resumeSec: resumeTime,
+                    autoplay: wasPlaying,
+                    silent: true
+                });
+                return true;
+            }
+            const hlsUrl = `/video/stream/${encodeURIComponent(videoId)}/master.m3u8${tokQ}`;
             loadPlayerHls(hlsUrl);
             player.one('loadedmetadata', () => {
                 if (resumeTime > 0.5) {
@@ -3604,7 +3830,7 @@
         }
 
         async function checkAndStartPlayback() {
-            if (!player || !videoId) return;
+            if (!player || !videoId || isMusicMode) return;
             const fresh = await fetchFreshStreamTicket(videoId);
             if (!fresh || !fresh.stream_token) return;
             const hlsUrl = `/video/stream/${encodeURIComponent(videoId)}/master.m3u8?st=${encodeURIComponent(fresh.stream_token)}`;
@@ -3650,6 +3876,10 @@
 
         function toggleCenterPlay() {
             if (!player) return;
+            if (typeof wpRoomId !== 'undefined' && wpRoomId && typeof wpIsHost !== 'undefined' && !wpIsHost) {
+                showHud('fa-lock', 'Watch Party: 操作はホストのみ可能です');
+                return;
+            }
             if (player.paused()) player.play().catch(()=>{});
             else player.pause();
         }
@@ -3891,6 +4121,10 @@
 
             function handleStart(e) {
                 if (!player) return;
+                if (typeof wpRoomId !== 'undefined' && wpRoomId && typeof wpIsHost !== 'undefined' && !wpIsHost) {
+                    showHud('fa-lock', 'Watch Party: 操作はホストのみ可能です');
+                    return;
+                }
                 isSeekingMusic = true;
                 isUserSeeking = true;
                 const info = getSeekInfo(e);
@@ -3948,20 +4182,99 @@
             if (bgEl) bgEl.style.backgroundImage = `url('${thumbUrl}')`;
         }
 
+        let scMusicToggleGen = 0;
+
+        function updateMusicWpPillUI() {
+            const pill = document.getElementById('music-wp-pill');
+            const txt = document.getElementById('music-wp-pill-text');
+            if (!pill || !txt) return;
+            const joined = Boolean(typeof wpRoomId !== 'undefined' && wpRoomId);
+            pill.classList.toggle('hidden', !joined);
+            pill.classList.toggle('flex', joined);
+            if (joined) {
+                txt.textContent = wpIsHost ? '同時視聴中 · ホスト' : '同時視聴中 · 同期中';
+            }
+        }
+
+        function sendWebPartyPlaybackMode(mode) {
+            if (typeof wpRoomId !== 'undefined' && wpRoomId && wpSocket && wpSocket.readyState === WebSocket.OPEN) {
+                try {
+                    wpSocket.send(JSON.stringify({ type: 'party_mode', playbackMode: mode }));
+                } catch (e) {}
+            }
+        }
+
         async function toggleMusicMode() {
-            isMusicMode = !isMusicMode;
+            const myGen = ++scMusicToggleGen;
+            const nextMusicMode = !isMusicMode;
             const overlay = document.getElementById('music-mode-overlay');
             const pContainer = document.getElementById('player-container');
             const ctrlBtn = document.querySelector('.vjs-music-mode-btn');
             const actBtn = document.getElementById('action-music-btn');
             const badge = document.getElementById('settings-music-badge');
 
-            const curTime = player ? player.currentTime() : 0;
-            const wasPlaying = player ? !player.paused() : false;
+            const isWpGuest = Boolean(typeof wpRoomId !== 'undefined' && wpRoomId && typeof wpIsHost !== 'undefined' && !wpIsHost);
+            const curTime = (isWpGuest && wpLastAuthState && wpLastAuthState.videoId === videoId)
+                ? getProjectedWatchPartyTargetTime(wpLastAuthState)
+                : (player ? Number(player.currentTime()) || 0 : 0);
+            const wasPlaying = (isWpGuest && wpLastAuthState && wpLastAuthState.videoId === videoId)
+                ? Boolean(wpLastAuthState.playing)
+                : (player ? !player.paused() : false);
+
+            // 切替中の pause / src 解除で Watch Party に誤停止やゲストロックが発火しないようガード
+            const prevSwitching = isSwitchingVideo;
+            isSwitchingVideo = true;
+            wpSuppressSync = true;
+            isMusicMode = nextMusicMode;
+
+            const finalizeModeSwitchSync = (targetMode) => {
+                if (myGen !== scMusicToggleGen) return;
+                isSwitchingVideo = false;
+                setTimeout(() => { if (myGen === scMusicToggleGen) wpSuppressSync = false; }, 220);
+                sendWebPartyPlaybackMode(targetMode);
+                updateMusicWpPillUI();
+                if (wpRoomId && wpSocket && wpSocket.readyState === WebSocket.OPEN) {
+                    if (wpIsHost) {
+                        setTimeout(() => {
+                            if (myGen === scMusicToggleGen) emitPartySync('mode_switch', false);
+                        }, 260);
+                    } else if (wpLastAuthState && wpLastAuthState.videoId === videoId) {
+                        setTimeout(() => {
+                            if (myGen === scMusicToggleGen) applyRemotePartySync({ ...wpLastAuthState, force: true, reason: 'resync' });
+                        }, 180);
+                    } else {
+                        try { wpSocket.send(JSON.stringify({ type: 'party_request_sync' })); } catch (e) {}
+                    }
+                }
+            };
+
+            // 音楽モードへ切り替えた瞬間に裏の映像ストリーム (HLS / ダイレクト再生) を即停止し、待機中の映像受信・デコードを完全に止める
+            if (isMusicMode) {
+                scDirectPlayActive = false;
+                scDirectPlayCompatMode = false;
+                scDirectCompatBaseSec = 0;
+                stopScDirectDualAudio();
+                clearScDirectStartupTimer();
+                if (firstSegmentPollTimer) { clearInterval(firstSegmentPollTimer); firstSegmentPollTimer = null; }
+                isWaitingFirstSegment = false;
+                destroyScHls();
+                if (player) {
+                    try { player.pause(); } catch (e) {}
+                    const vidElNow = player.el() && player.el().querySelector('video');
+                    if (vidElNow) {
+                        try { vidElNow.pause(); } catch (e) {}
+                        try { vidElNow.removeAttribute('src'); vidElNow.load(); } catch (e) {}
+                    }
+                }
+            }
 
             let activeTok = (currentVideo && currentVideo.stream_token) || '';
             if (!isMusicMode || !activeTok) {
                 const fresh = await fetchFreshStreamTicket(videoId);
+                if (myGen !== scMusicToggleGen) {
+                    if (!prevSwitching) isSwitchingVideo = false;
+                    return;
+                }
                 if (fresh && fresh.stream_token) activeTok = fresh.stream_token;
             }
             const tokenQuery = activeTok ? `?st=${encodeURIComponent(activeTok)}` : '';
@@ -3985,6 +4298,8 @@
                 if (pContainer) pContainer.classList.add('in-music-mode');
 
                 updateMusicModeMetadata();
+                updateMusicWpPillUI();
+                sendWebPartyPlaybackMode('audio');
 
                 if (ctrlBtn) {
                     ctrlBtn.innerHTML = '<i class="fas fa-headphones text-sm text-[#00a8e1]"></i>';
@@ -4000,12 +4315,42 @@
                 updateMusicVolumeUI();
                 updateRepeatButtonsUI();
 
-                loadPlayerAudio(`/video/stream/${videoId}/audio.m4a${tokenQuery}`);
-                player.one('loadedmetadata', () => {
-                    if (curTime > 0) player.currentTime(curTime);
+                let settled = false;
+                const finishAudioReady = () => {
+                    if (settled || myGen !== scMusicToggleGen || !isMusicMode) return;
+                    settled = true;
+                    const targetPos = (isWpGuest && wpLastAuthState && wpLastAuthState.videoId === videoId)
+                        ? getProjectedWatchPartyTargetTime(wpLastAuthState)
+                        : curTime;
+                    const shouldStart = (isWpGuest && wpLastAuthState && wpLastAuthState.videoId === videoId)
+                        ? Boolean(wpLastAuthState.playing)
+                        : wasPlaying;
+                    if (targetPos > 0 && Math.abs((player.currentTime() || 0) - targetPos) > 1.2) {
+                        try { player.currentTime(targetPos); } catch (e) {}
+                    }
                     player.playbackRate(currentSpeed);
-                    updateMusicProgressUI(curTime);
-                    if (wasPlaying) player.play().catch(()=>{});
+                    updateMusicProgressUI(targetPos);
+                    attachWebAudioDspIfNeeded();
+                    if (shouldStart) player.play().catch(()=>{});
+                    finalizeModeSwitchSync('audio');
+                };
+
+                resolvePreferredMusicSource(videoId, tokenQuery).then((src) => {
+                    if (myGen !== scMusicToggleGen || !isMusicMode) return;
+                    loadPlayerAudio(src.url, src.fallbackUrl, { startPosition: curTime, autoPlay: wasPlaying });
+                    player.one('loadedmetadata', finishAudioReady);
+                    setTimeout(() => {
+                        if (!settled && myGen === scMusicToggleGen && isMusicMode) {
+                            isSwitchingVideo = false;
+                            wpSuppressSync = false;
+                            finalizeModeSwitchSync('audio');
+                        }
+                    }, 3500);
+                }).catch(() => {
+                    if (myGen === scMusicToggleGen) {
+                        isSwitchingVideo = false;
+                        wpSuppressSync = false;
+                    }
                 });
             } else {
                 if (overlay) { overlay.classList.add('hidden'); overlay.classList.remove('flex'); }
@@ -4020,23 +4365,187 @@
                     actBtn.title = '音楽のみモード: OFF';
                 }
 
-                loadPlayerHls(`/video/stream/${videoId}/master.m3u8${tokenQuery}`);
-                player.one('loadedmetadata', () => {
-                    if (curTime > 0) player.currentTime(curTime);
-                    player.playbackRate(currentSpeed);
-                    if (wasPlaying) player.play().catch(()=>{});
-                    updateVideoOrientation();
-                    if (wpRoomId && wpSocket && wpSocket.readyState === WebSocket.OPEN) {
-                        if (wpIsHost) {
-                            setTimeout(() => emitPartySync('video_ready', true), 200);
-                        } else if (wpLastAuthState && wpLastAuthState.videoId === videoId) {
-                            setTimeout(() => applyRemotePartySync({ ...wpLastAuthState, force: true }), 150);
-                        } else {
-                            wpSocket.send(JSON.stringify({ type: 'party_request_sync' }));
+                if (scUserPlaybackMode === 'direct') {
+                    sendWebPartyPlaybackMode('direct');
+                    await switchToDirectMp4Playback({ manual: true, resumeSec: curTime, autoplay: wasPlaying, silent: true });
+                    finalizeModeSwitchSync('direct');
+                } else {
+                    sendWebPartyPlaybackMode('video');
+                    loadPlayerHls(`/video/stream/${videoId}/master.m3u8${tokenQuery}`);
+                    let settled = false;
+                    const finishVideoReady = () => {
+                        if (settled || myGen !== scMusicToggleGen || isMusicMode) return;
+                        settled = true;
+                        const targetPos = (isWpGuest && wpLastAuthState && wpLastAuthState.videoId === videoId)
+                            ? getProjectedWatchPartyTargetTime(wpLastAuthState)
+                            : curTime;
+                        const shouldStart = (isWpGuest && wpLastAuthState && wpLastAuthState.videoId === videoId)
+                            ? Boolean(wpLastAuthState.playing)
+                            : wasPlaying;
+                        if (targetPos > 0) {
+                            try { player.currentTime(targetPos); } catch (e) {}
                         }
+                        player.playbackRate(currentSpeed);
+                        if (shouldStart) player.play().catch(()=>{});
+                        updateVideoOrientation();
+                        finalizeModeSwitchSync('video');
+                    };
+                    player.one('loadedmetadata', finishVideoReady);
+                    setTimeout(() => {
+                        if (!settled && myGen === scMusicToggleGen && !isMusicMode) {
+                            finalizeModeSwitchSync('video');
+                        }
+                    }, 3500);
+                }
+            }
+        }
+
+        // ==========================================
+        // サウンド・空間オーディオ・マルチコーデック音質制御
+        // ==========================================
+        let scAudioProfileCache = { videoId: '', meta: null, tiers: [] };
+
+        function syncWebAudioDspBadge() {
+            const el = document.getElementById('settings-cur-sound');
+            if (!el || !window.ScAudioDsp) return;
+            const cfg = window.ScAudioDsp.getConfig();
+            const qObj = window.ScAudioDsp.QUALITY_OPTIONS.find(q => q.id === cfg.audioQuality);
+            const spObj = window.ScAudioDsp.SPATIAL_MODES.find(m => m.id === cfg.spatialMode);
+            el.textContent = (cfg.spatialMode && cfg.spatialMode !== 'off' && spObj) ? spObj.label : (qObj ? qObj.label : '自動');
+        }
+
+        function attachWebAudioDspIfNeeded() {
+            if (!window.ScAudioDsp || !player) return;
+            try {
+                const targetEl = (typeof scDirectDualAudioEl !== 'undefined' && scDirectDualAudioEl)
+                    ? scDirectDualAudioEl
+                    : (player.el() && player.el().querySelector('video'));
+                if (!targetEl) return;
+                const cfg = window.ScAudioDsp.getConfig();
+                const hasCustom = cfg.enabled && (
+                    cfg.spatialMode !== 'off' || cfg.crossfeed || cfg.nightMode ||
+                    cfg.bassBoost > 0 || cfg.clarity > 0 || cfg.stereoWidth !== 100 ||
+                    cfg.preampDb !== 0 || cfg.bands.some(b => Math.abs(b) > 0.05)
+                );
+                if (hasCustom) window.ScAudioDsp.attach(targetEl);
+            } catch (e) {}
+        }
+
+        async function fetchWebAudioProfiles(vid) {
+            if (!vid) return { meta: null, tiers: [] };
+            if (scAudioProfileCache.videoId === vid && scAudioProfileCache.tiers.length > 0) {
+                return scAudioProfileCache;
+            }
+            try {
+                const token = localStorage.getItem('token');
+                const hdrs = token ? { 'Authorization': `Bearer ${token}` } : {};
+                const stTok = currentVideo && currentVideo.stream_token ? currentVideo.stream_token : '';
+                const url = `/video/api/videos/${encodeURIComponent(vid)}/audio-profiles${stTok ? '?st=' + encodeURIComponent(stTok) : ''}`;
+                const r = await fetch(url, { headers: hdrs, credentials: 'same-origin', cache: 'no-store' });
+                if (r.ok) {
+                    const data = await r.json();
+                    scAudioProfileCache = { videoId: vid, meta: data.meta || null, tiers: Array.isArray(data.tiers) ? data.tiers : [] };
+                    return scAudioProfileCache;
+                }
+            } catch (e) {}
+            return { meta: null, tiers: [] };
+        }
+
+        async function resolvePreferredMusicSource(vid, tokenQuery) {
+            const q = tokenQuery || '';
+            const directFallback = `/video/stream/${encodeURIComponent(vid)}/audio.m4a${q}`;
+            const defaultHls = `/video/stream/${encodeURIComponent(vid)}/audio_hls/standard/audio.m3u8${q}`;
+            if (!window.ScAudioDsp) return { url: defaultHls, fallbackUrl: directFallback };
+            const cfg = window.ScAudioDsp.getConfig();
+            if (!cfg.audioQuality || cfg.audioQuality === 'standard') {
+                return { url: defaultHls, fallbackUrl: directFallback };
+            }
+            const info = await fetchWebAudioProfiles(vid);
+            const chosen = window.ScAudioDsp.pickCompatibleTier(info.tiers, cfg.audioQuality);
+            if (!chosen) return { url: defaultHls, fallbackUrl: directFallback };
+            const preferredUrl = (typeof window.ScAudioDsp.pickTierStreamUrl === 'function')
+                ? window.ScAudioDsp.pickTierStreamUrl(chosen, { preferHls: true })
+                : (chosen.hlsUrl || chosen.url || defaultHls);
+            return {
+                url: preferredUrl || defaultHls,
+                fallbackUrl: chosen.url || directFallback
+            };
+        }
+
+        async function resolvePreferredMusicUrl(vid, tokenQuery) {
+            const src = await resolvePreferredMusicSource(vid, tokenQuery);
+            return src.url;
+        }
+
+        async function openWebAudioDspModal() {
+            if (!window.ScAudioDsp) return;
+            const menu = document.getElementById('settings-menu');
+            if (menu) menu.classList.add('hidden');
+            try {
+                const vidEl = player && player.el() && player.el().querySelector('video');
+                if (vidEl) window.ScAudioDsp.attach(vidEl);
+            } catch (e) {}
+            const info = (!isLiveMode && videoId) ? await fetchWebAudioProfiles(videoId) : { meta: null, tiers: [] };
+            window.ScAudioDsp.openModal({
+                audioMeta: info.meta,
+                audioTiers: info.tiers,
+                onQualityChange: async (qId) => {
+                    syncWebAudioDspBadge();
+                    if (isMusicMode && player && videoId) {
+                        const pos = Number(player.currentTime()) || 0;
+                        const wasPlaying = !player.paused();
+                        const stTok = currentVideo && currentVideo.stream_token ? `?st=${encodeURIComponent(currentVideo.stream_token)}` : '';
+                        const nextSrc = await resolvePreferredMusicSource(videoId, stTok);
+                        loadPlayerAudio(nextSrc.url, nextSrc.fallbackUrl, { startPosition: pos, autoPlay: wasPlaying });
+                        player.one('loadedmetadata', () => {
+                            if (pos > 0.5 && Math.abs((player.currentTime() || 0) - pos) > 1.5) {
+                                try { player.currentTime(pos); } catch (e) {}
+                            }
+                            if (wasPlaying) player.play().catch(() => {});
+                        });
+                    }
+                }
+            });
+        }
+
+        if (window.ScAudioDsp) {
+            if (typeof window.ScAudioDsp.configureServerSync === 'function') {
+                window.ScAudioDsp.configureServerSync({
+                    getSettings: async () => {
+                        const tk = localStorage.getItem('token');
+                        if (!tk) return null;
+                        const r = await fetch('/video/api/user/player-settings', {
+                            headers: { 'Authorization': `Bearer ${tk}` },
+                            credentials: 'same-origin',
+                            cache: 'no-store'
+                        });
+                        if (!r.ok) return null;
+                        const d = await r.json();
+                        return d && d.settings && d.settings.audioDsp ? d.settings.audioDsp : null;
+                    },
+                    saveSettings: async (audioDsp) => {
+                        const tk = localStorage.getItem('token');
+                        if (!tk) return;
+                        await fetch('/video/api/user/player-settings', {
+                            method: 'PUT',
+                            headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${tk}` },
+                            credentials: 'same-origin',
+                            body: JSON.stringify({ settings: { audioDsp } })
+                        });
                     }
                 });
             }
+            window.ScAudioDsp.subscribe(() => {
+                syncWebAudioDspBadge();
+                attachWebAudioDspIfNeeded();
+            });
+            if (typeof window.ScAudioDsp.syncFromServer === 'function') {
+                window.ScAudioDsp.syncFromServer().then(() => {
+                    syncWebAudioDspBadge();
+                    attachWebAudioDspIfNeeded();
+                });
+            }
+            setTimeout(syncWebAudioDspBadge, 300);
         }
 
         // ==========================================
@@ -4541,19 +5050,386 @@
             }
             scHlsCurrentUrl = '';
             scManualQualityIdx = -1;
+            if (typeof stopScDirectDualAudio === 'function') stopScDirectDualAudio();
             if (typeof resetSubtitleTimelineAnchors === 'function') resetSubtitleTimelineAnchors();
         }
 
-        function loadPlayerAudio(audioUrl) {
+        function guessAudioMimeType(url) {
+            const u = String(url || '').toLowerCase();
+            if (u.includes('.m3u8')) return 'application/x-mpegURL';
+            if (u.includes('.flac')) return 'audio/flac';
+            if (u.includes('.webm')) return 'audio/webm';
+            return 'audio/mp4';
+        }
+
+        function loadPlayerAudio(audioUrl, fallbackDirectUrl = '', opts = {}) {
+            // 音楽モードではダイレクト再生・動画HLSタイマーを完全停止してから音声のみを読み込む
+            scDirectPlayActive = false;
+            scDirectPlayCompatMode = false;
+            scDirectCompatBaseSec = 0;
+            clearScDirectStartupTimer();
             destroyScHls();
-            scHlsCurrentUrl = audioUrl;
             if (player) {
-                player.src({ src: audioUrl, type: 'audio/mp4' });
+                player.error(null);
+                const errDisplay = player.el() && player.el().querySelector('.vjs-error-display');
+                if (errDisplay) errDisplay.classList.add('vjs-hidden');
+            }
+            scHlsCurrentUrl = audioUrl;
+            const isAudioHls = /\.m3u8(?:$|\?)/i.test(String(audioUrl || ''));
+            const vidEl = player && player.el() && player.el().querySelector('video');
+            if (vidEl && isAudioHls) {
+                // ダイレクト再生 (.mp4) 等から音声HLSへ切り替える前に既存の映像ソースを完全に解放する
+                const prevAttrSrc = vidEl.getAttribute('src') || '';
+                if (prevAttrSrc && !prevAttrSrc.startsWith('blob:')) {
+                    try { vidEl.pause(); } catch (e) {}
+                    try { vidEl.removeAttribute('src'); vidEl.load(); } catch (e) {}
+                }
+            }
+            const startPos = (opts && Number.isFinite(opts.startPosition) && opts.startPosition > 0.5)
+                ? Number(opts.startPosition)
+                : -1;
+            const preferNativeAppleHls = Boolean(
+                isAudioHls && typeof isAppleTouchDevice === 'function' && isAppleTouchDevice()
+                && vidEl && vidEl.canPlayType && vidEl.canPlayType('application/vnd.apple.mpegurl')
+            );
+
+            if (isAudioHls && vidEl && !preferNativeAppleHls && typeof Hls !== 'undefined' && Hls.isSupported()) {
+                let fellBack = false;
+                const fallbackNow = () => {
+                    if (fellBack || !fallbackDirectUrl || fallbackDirectUrl === audioUrl) return;
+                    fellBack = true;
+                    const curPos = Number(vidEl.currentTime) || (startPos > 0 ? startPos : 0);
+                    const wasPlaying = Boolean((opts && opts.autoPlay) || (!vidEl.paused && !vidEl.ended));
+                    loadPlayerAudio(fallbackDirectUrl, '', { startPosition: curPos, autoPlay: wasPlaying });
+                    if (player) {
+                        player.one('loadedmetadata', () => {
+                            if (curPos > 0.5) { try { player.currentTime(curPos); } catch (e) {} }
+                            if (wasPlaying) player.play().catch(() => {});
+                        });
+                    }
+                };
+                const inst = new Hls({
+                    enableWorker: true,
+                    startPosition: startPos,
+                    autoStartLoad: true,
+                    maxBufferLength: 24,
+                    maxMaxBufferLength: 48,
+                    backBufferLength: 15,
+                    fragLoadingTimeOut: 25000,
+                    fragLoadingMaxRetry: 6,
+                    manifestLoadingTimeOut: 15000,
+                    manifestLoadingMaxRetry: 4,
+                    xhrSetup: (xhr) => {
+                        xhr.withCredentials = true;
+                        const nonce = currentVideo && currentVideo.stream_nonce ? currentVideo.stream_nonce : '';
+                        if (nonce) {
+                            try { xhr.setRequestHeader('X-SC-Nonce', nonce); } catch (e) {}
+                        }
+                    }
+                });
+                scHls = inst;
+                let mediaRecoveries = 0;
+                inst.attachMedia(vidEl);
+                inst.on(Hls.Events.MEDIA_ATTACHED, () => {
+                    if (scHls !== inst) return;
+                    inst.loadSource(audioUrl);
+                });
+                inst.on(Hls.Events.MANIFEST_PARSED, () => {
+                    if (scHls !== inst) return;
+                    if (opts && opts.autoPlay) player.play().catch(() => {});
+                });
+                inst.on(Hls.Events.ERROR, (_ev, data) => {
+                    if (scHls !== inst || !data || !data.fatal) return;
+                    if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRecoveries < 2) {
+                        mediaRecoveries++;
+                        try { inst.recoverMediaError(); return; } catch (e) {}
+                    }
+                    fallbackNow();
+                });
+            } else if (player) {
+                player.src({ src: audioUrl, type: guessAudioMimeType(audioUrl) });
+                if (isAudioHls && fallbackDirectUrl && fallbackDirectUrl !== audioUrl) {
+                    player.one('error', () => {
+                        if (scHlsCurrentUrl === audioUrl && isMusicMode) {
+                            player.error(null);
+                            loadPlayerAudio(fallbackDirectUrl, '', opts);
+                        }
+                    });
+                }
             }
             if (typeof ensureSubtitleSyncRunning === 'function') ensureSubtitleSyncRunning();
         }
 
+        let scDirectPlayActive = false;
+        let scDirectPlayCompatMode = false;
+        let scDirectCompatBaseSec = 0;
+        let scDirectPlayFailedVid = '';
+        let scUserPlaybackMode = 'auto'; // 'auto' | 'direct' | 'hls' (ユーザーの明示選択は絶対優先)
+        const scDirectCompatRetriedVid = {};
+        let scPendingHlsTargetHeight = 0;
+        let scDirectStartupTimer = null;
+        let scDirectDualAudioEl = null;
+        let scDirectDualAudioCleanup = null;
+
+        function clearScDirectStartupTimer() {
+            if (scDirectStartupTimer) { clearTimeout(scDirectStartupTimer); scDirectStartupTimer = null; }
+        }
+
+        function canBrowserPlayDirectVideoCodec(vidEl, codecName) {
+            const c = String(codecName || '').trim().toLowerCase();
+            if (!c || c === 'h264' || c === 'avc1') return true;
+            if (!vidEl || typeof vidEl.canPlayType !== 'function') return false;
+            if (c === 'av1' || c === 'av01') return vidEl.canPlayType('video/mp4; codecs="av01.0.08M.08"') !== '';
+            if (c === 'vp9' || c === 'vp09') return vidEl.canPlayType('video/mp4; codecs="vp09.00.10.08"') !== '';
+            if (c === 'hevc' || c === 'h265' || c === 'hvc1' || c === 'hev1') {
+                return vidEl.canPlayType('video/mp4; codecs="hvc1.1.6.L93.B0"') !== '' || vidEl.canPlayType('video/mp4; codecs="hev1.1.6.L93.B0"') !== '';
+            }
+            return false;
+        }
+
+        function stopScDirectDualAudio() {
+            if (typeof scDirectDualAudioCleanup === 'function') {
+                try { scDirectDualAudioCleanup(); } catch (e) {}
+            }
+            scDirectDualAudioCleanup = null;
+            if (scDirectDualAudioEl) {
+                try { scDirectDualAudioEl.pause(); } catch (e) {}
+                try { scDirectDualAudioEl.removeAttribute('src'); scDirectDualAudioEl.load(); } catch (e) {}
+                scDirectDualAudioEl = null;
+            }
+        }
+
+        function attachScDirectDualAudio(vidEl, audioUrl, fallbackOnError) {
+            stopScDirectDualAudio();
+            if (!vidEl || !audioUrl) return;
+            const aud = new Audio();
+            aud.preload = 'auto';
+            aud.crossOrigin = 'use-credentials';
+            aud.src = audioUrl;
+            aud.volume = vidEl.volume;
+            aud.muted = vidEl.muted;
+            scDirectDualAudioEl = aud;
+
+            const syncTime = () => {
+                try {
+                    const t = vidEl.currentTime || 0;
+                    if (isFinite(t) && Math.abs((aud.currentTime || 0) - t) > 0.14) aud.currentTime = t;
+                } catch (e) {}
+            };
+            const onPlay = () => {
+                syncTime();
+                aud.playbackRate = vidEl.playbackRate || 1;
+                aud.volume = vidEl.volume;
+                aud.muted = vidEl.muted;
+                aud.play().catch(() => {});
+            };
+            const onPlaying = () => {
+                syncTime();
+                aud.playbackRate = vidEl.playbackRate || 1;
+                if (aud.paused) aud.play().catch(() => {});
+            };
+            const onPause = () => { try { aud.pause(); } catch (e) {} };
+            const onSeek = () => {
+                try {
+                    const t = vidEl.currentTime || 0;
+                    if (isFinite(t)) aud.currentTime = t;
+                } catch (e) {}
+            };
+            const onRate = () => { aud.playbackRate = vidEl.playbackRate || 1; };
+            const onVol = () => { aud.volume = vidEl.volume; aud.muted = vidEl.muted; };
+            const onTime = () => {
+                if (!vidEl.paused && !aud.paused && Math.abs((aud.currentTime || 0) - (vidEl.currentTime || 0)) > 0.10) {
+                    try { aud.currentTime = vidEl.currentTime || 0; } catch (e) {}
+                }
+            };
+            const onVidErr = () => {
+                stopScDirectDualAudio();
+                if (typeof fallbackOnError === 'function') fallbackOnError();
+            };
+
+            vidEl.addEventListener('play', onPlay);
+            vidEl.addEventListener('playing', onPlaying);
+            vidEl.addEventListener('pause', onPause);
+            vidEl.addEventListener('waiting', onPause);
+            vidEl.addEventListener('ended', onPause);
+            vidEl.addEventListener('seeking', onSeek);
+            vidEl.addEventListener('seeked', onSeek);
+            vidEl.addEventListener('ratechange', onRate);
+            vidEl.addEventListener('volumechange', onVol);
+            vidEl.addEventListener('timeupdate', onTime);
+            vidEl.addEventListener('error', onVidErr, { once: true });
+
+            scDirectDualAudioCleanup = () => {
+                vidEl.removeEventListener('play', onPlay);
+                vidEl.removeEventListener('playing', onPlaying);
+                vidEl.removeEventListener('pause', onPause);
+                vidEl.removeEventListener('waiting', onPause);
+                vidEl.removeEventListener('ended', onPause);
+                vidEl.removeEventListener('seeking', onSeek);
+                vidEl.removeEventListener('seeked', onSeek);
+                vidEl.removeEventListener('ratechange', onRate);
+                vidEl.removeEventListener('volumechange', onVol);
+                vidEl.removeEventListener('timeupdate', onTime);
+                vidEl.removeEventListener('error', onVidErr);
+            };
+        }
+
+        async function switchToDirectMp4Playback(opts = {}) {
+            if (isMusicMode) return false;
+            if (!player || !videoId || isLiveMode) return false;
+            if (opts.manual) {
+                scUserPlaybackMode = 'direct';
+                scDirectPlayFailedVid = '';
+                if (!opts.forceCompatStream) delete scDirectCompatRetriedVid[videoId];
+            }
+            const resumeSec = typeof opts.resumeSec === 'number' ? opts.resumeSec : (Number(player.currentTime()) || 0);
+            const wasPlaying = opts.autoplay !== undefined ? Boolean(opts.autoplay) : !player.paused();
+            const vidEl = player.el() && player.el().querySelector('video');
+            let directUrl = (currentVideo && currentVideo.direct_play_url) || '';
+            let compatUrl = (currentVideo && currentVideo.direct_compat_url) || '';
+            let directAudioUrl = (currentVideo && currentVideo.direct_audio_url) || '';
+            if (!directUrl && currentVideo && currentVideo.stream_token) {
+                const tokQ = `?st=${encodeURIComponent(currentVideo.stream_token)}`;
+                directUrl = `/video/stream/${encodeURIComponent(videoId)}/direct.mp4${tokQ}`;
+                compatUrl = `/video/stream/${encodeURIComponent(videoId)}/direct.mp4${tokQ}&compat=1`;
+            }
+            if (!directUrl) {
+                const fresh = await fetchFreshStreamTicket(videoId);
+                if (fresh && fresh.stream_token) {
+                    const tokQ = `?st=${encodeURIComponent(fresh.stream_token)}`;
+                    directUrl = `/video/stream/${encodeURIComponent(videoId)}/direct.mp4${tokQ}`;
+                    compatUrl = `/video/stream/${encodeURIComponent(videoId)}/direct.mp4${tokQ}&compat=1`;
+                    if (directAudioUrl) directAudioUrl = `/video/stream/${encodeURIComponent(videoId)}/audio.m4a${tokQ}`;
+                }
+            }
+            if (!directUrl) return false;
+
+            const isApple = typeof isAppleTouchDevice === 'function' && isAppleTouchDevice();
+            const origSizeBytes = Number((currentVideo && currentVideo.direct_size_bytes) || 0);
+            // 400MB以上の大容量MP4は25MB超のmoovヘッダ読込にEdge/Chromeでも30秒かかるため、
+            // 1.2KBヘッダの無変換フラグメント配信 (?compat=1&fast=1) で 1〜2 秒即時起動する (CPU < 1%)
+            const preferFastFragment = Boolean(!isApple && (opts.forceCompatStream || origSizeBytes >= 400 * 1024 * 1024));
+
+            // ブラウザが E-AC-3 等に非対応の場合は、軽量フラグメントまたは無変換デュアル再生を選択
+            let useCompat = preferFastFragment;
+            if (!useCompat) {
+                try {
+                    let srcCodec = String((currentVideo && currentVideo.direct_audio_codec) || '').toLowerCase();
+                    if (!srcCodec) {
+                        const info = await fetchWebAudioProfiles(videoId);
+                        srcCodec = String((info && info.meta && info.meta.codec) || '').toLowerCase();
+                    }
+                    if (srcCodec && !['aac', 'mp3', 'opus'].includes(srcCodec)) {
+                        const canEac3 = Boolean(vidEl && typeof vidEl.canPlayType === 'function' && vidEl.canPlayType('audio/mp4; codecs="ec-3"') !== '');
+                        if (!canEac3) useCompat = true;
+                    }
+                } catch (e) {}
+            }
+
+            destroyScHls();
+            clearScDirectStartupTimer();
+            const useDualAudio = Boolean(useCompat && directAudioUrl && !preferFastFragment && !opts.forceCompatStream);
+            scDirectPlayActive = true;
+            scDirectPlayCompatMode = Boolean(useCompat && !useDualAudio);
+            scDirectCompatBaseSec = scDirectPlayCompatMode ? Math.floor(Math.max(0, resumeSec)) : 0;
+            player.error(null);
+            const errDisplay = player.el() && player.el().querySelector('.vjs-error-display');
+            if (errDisplay) errDisplay.classList.add('vjs-hidden');
+
+            let finalUrl = scDirectPlayCompatMode ? `${compatUrl}&fast=1` : directUrl;
+            if (scDirectPlayCompatMode && scDirectCompatBaseSec > 0) {
+                finalUrl += `&t=${scDirectCompatBaseSec}`;
+            }
+            if (isApple && vidEl) {
+                try { vidEl.preload = 'metadata'; } catch (e) {}
+            }
+            scHlsCurrentUrl = finalUrl;
+            player.src({ src: finalUrl, type: 'video/mp4' });
+            if (useDualAudio && vidEl) {
+                attachScDirectDualAudio(vidEl, directAudioUrl, () => {
+                    switchToDirectMp4Playback({ ...opts, forceCompatStream: true, silent: true });
+                });
+            }
+            // 自動モード時のみ: iPad / Safari 等で巨大 MP4 の起動が 6 秒以上詰まった場合に高速 HLS へ切替
+            // ユーザーが手動でダイレクト再生を選択した場合 (scUserPlaybackMode === 'direct') は絶対に勝手に切り替えない
+            const startedVid = videoId;
+            if (isApple && scUserPlaybackMode === 'auto') {
+                scDirectStartupTimer = setTimeout(() => {
+                    scDirectStartupTimer = null;
+                    if (!scDirectPlayActive || scUserPlaybackMode !== 'auto' || videoId !== startedVid || !player) return;
+                    if (typeof player.readyState === 'function' && player.readyState() < 2) {
+                        scDirectPlayFailedVid = startedVid;
+                        stopScDirectDualAudio();
+                        scDirectPlayActive = false;
+                        scDirectPlayCompatMode = false;
+                        scDirectCompatBaseSec = 0;
+                        const tokQ = (currentVideo && currentVideo.stream_token) ? `?st=${encodeURIComponent(currentVideo.stream_token)}` : '';
+                        loadPlayerHls(`/video/stream/${encodeURIComponent(startedVid)}/master.m3u8${tokQ}`);
+                        if (typeof showHud === 'function') showHud('fa-bolt', '高速再生 (HLS) に切り替えました');
+                    }
+                }, 6000);
+            }
+            player.one('loadedmetadata', () => {
+                clearScDirectStartupTimer();
+                const isWpGuest = Boolean(typeof wpRoomId !== 'undefined' && wpRoomId && typeof wpIsHost !== 'undefined' && !wpIsHost);
+                if (!isWpGuest) {
+                    if (!scDirectPlayCompatMode && resumeSec > 0.5) {
+                        try { player.currentTime(resumeSec); } catch (e) {}
+                    }
+                    if (currentSpeed && currentSpeed !== 1) player.playbackRate(currentSpeed);
+                    if (wasPlaying) player.play().catch(() => {});
+                } else if (typeof flushPendingWatchPartySync === 'function') {
+                    isSwitchingVideo = false;
+                    flushPendingWatchPartySync();
+                }
+                attachWebAudioDspIfNeeded();
+            });
+            updateQualityMenuUI();
+            if (!opts.silent && typeof showHud === 'function') {
+                showHud('fa-bolt', opts.reason || 'ダイレクト再生 (無変換) に切り替えました');
+            }
+            return true;
+        }
+
+        function switchFromDirectToHlsQuality(targetHeight = -1, opts = {}) {
+            scPendingHlsTargetHeight = Number(targetHeight) || -1;
+            if (opts && opts.userMode) {
+                scUserPlaybackMode = opts.userMode;
+            } else {
+                scUserPlaybackMode = scPendingHlsTargetHeight > 0 ? 'hls' : 'auto';
+            }
+            const resumeSec = Number(player ? player.currentTime() : 0) || 0;
+            const wasPlaying = player ? !player.paused() : true;
+            scDirectPlayActive = false;
+            scDirectPlayCompatMode = false;
+            scDirectCompatBaseSec = 0;
+            stopScDirectDualAudio();
+            clearScDirectStartupTimer();
+            const tokQ = (currentVideo && currentVideo.stream_token) ? `?st=${encodeURIComponent(currentVideo.stream_token)}` : '';
+            loadPlayerHls(`/video/stream/${encodeURIComponent(videoId)}/master.m3u8${tokQ}`);
+            player.one('loadedmetadata', () => {
+                if (resumeSec > 0.5) {
+                    try { player.currentTime(resumeSec); } catch (e) {}
+                }
+                if (currentSpeed && currentSpeed !== 1) player.playbackRate(currentSpeed);
+                if (wasPlaying) player.play().catch(() => {});
+                if (scHls && scPendingHlsTargetHeight > 0 && Array.isArray(scHls.levels)) {
+                    const idx = scHls.levels.findIndex(l => l.height === scPendingHlsTargetHeight);
+                    if (idx >= 0) setQuality(idx);
+                }
+                scPendingHlsTargetHeight = 0;
+            });
+            if (typeof showHud === 'function') {
+                showHud('fa-sliders-h', targetHeight > 0 ? `${targetHeight}p に切り替えました` : '自動画質 (HLS) に切り替えました');
+            }
+        }
+
         function loadPlayerHls(hlsUrl) {
+            if (isMusicMode && !isLiveMode) return;
+            scDirectPlayActive = false;
+            scDirectPlayCompatMode = false;
+            scDirectCompatBaseSec = 0;
+            clearScDirectStartupTimer();
             destroyScHls();
             if (!player) return;
             player.error(null);
@@ -4610,9 +5486,7 @@
                         const lowerIdx = findNextLowerHlsLevelIndex(activeHls, curIdx);
                         if (lowerIdx >= 0 && lowerIdx !== curIdx) {
                             scStallStepDownCount++;
-                            if (scManualQualityIdx >= 0 && getNetworkProfile().lowBwActive) {
-                                scManualQualityIdx = -1; // 省データ/低速時は手動固定より途切れ防止を優先
-                            }
+                            // ユーザーが明示的に画質固定している場合は勝手に自動へ戻さない
                             if (scManualQualityIdx < 0) {
                                 activeHls.nextLoadLevel = lowerIdx;
                                 if (scStallStepDownCount >= 2) {
@@ -4808,30 +5682,42 @@
                     return;
                 }
                 if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+                    const isSlowTranscodeErr = httpCode === 404 || httpCode === 502 || httpCode === 503 || httpCode === 504 || data.details === Hls.ErrorDetails.FRAG_LOAD_TIMEOUT;
+                    const allowAutoDirectFallback = (scUserPlaybackMode === 'auto' && scManualQualityIdx < 0);
+                    if (allowAutoDirectFallback && !isLiveMode && !scDirectPlayActive && isSlowTranscodeErr && scHlsRecoverNetCount >= 1 && currentVideo && (currentVideo.has_direct_source || currentVideo.direct_play_url)) {
+                        switchToDirectMp4Playback({ reason: '変換待機中のためダイレクト再生に切り替えました' });
+                        return;
+                    }
                     if (!isLiveMode && !scProgressiveDisabled && (!videoEl || videoEl.readyState < 2)) {
                         scProgressiveDisabled = true;
                         refreshStreamTicketAndResume();
                         return;
                     }
                     if (!isLiveMode && currentVideo && (currentVideo.is_processing || currentVideo.can_preview)) {
+                        if (allowAutoDirectFallback && !scDirectPlayActive && (currentVideo.has_direct_source || currentVideo.direct_play_url)) {
+                            switchToDirectMp4Playback({ reason: '変換中のためダイレクト再生で開始しました' });
+                            return;
+                        }
                         startWaitingForFirstSegment();
                         return;
                     }
-                    if (scHlsRecoverNetCount < 8) {
+                    if (scHlsRecoverNetCount < 4) {
                         scHlsRecoverNetCount++;
-                        if (!isLiveMode && scHlsRecoverNetCount >= 2) {
+                        if (!isLiveMode && scManualQualityIdx < 0 && scHlsRecoverNetCount >= 2) {
                             const lowIdx = findLowestHlsLevelIndex(hls);
                             if (lowIdx >= 0) {
-                                scManualQualityIdx = -1;
                                 hls.nextLoadLevel = lowIdx;
                             }
                         }
-                        const delayMs = Math.min(8000, 650 * scHlsRecoverNetCount);
+                        const delayMs = Math.min(6000, 650 * scHlsRecoverNetCount);
                         setTimeout(() => {
                             if (scHls === hls) {
                                 try { hls.startLoad(); } catch (e) {}
                             }
                         }, delayMs);
+                    } else if (allowAutoDirectFallback && !isLiveMode && !scDirectPlayActive && currentVideo && (currentVideo.has_direct_source || currentVideo.direct_play_url)) {
+                        scHlsRecoverNetCount = 0;
+                        switchToDirectMp4Playback({ reason: 'ダイレクト再生 (無変換) に切り替えました' });
                     } else if (!isLiveMode) {
                         scHlsRecoverNetCount = 0;
                         refreshStreamTicketAndResume();
@@ -5053,7 +5939,7 @@
                         : (videoId ? `/video/stream/${encodeURIComponent(videoId)}/master.m3u8${currentVideo && currentVideo.stream_token ? '?st=' + encodeURIComponent(currentVideo.stream_token) : ''}` : ''));
                 const audioUrl = (isMusicMode && scHlsCurrentUrl)
                     ? scHlsCurrentUrl
-                    : (videoId ? `/video/stream/${encodeURIComponent(videoId)}/audio.m4a${currentVideo && currentVideo.stream_token ? '?st=' + encodeURIComponent(currentVideo.stream_token) : ''}` : '');
+                    : (videoId ? `/video/stream/${encodeURIComponent(videoId)}/audio_hls/standard/audio.m3u8${currentVideo && currentVideo.stream_token ? '?st=' + encodeURIComponent(currentVideo.stream_token) : ''}` : '');
 
                 if (!hlsUrl && !audioUrl) return false;
 
@@ -5636,7 +6522,29 @@
             }
         }
 
+        function syncWebPlayModeLabel() {
+            const pmRow = document.getElementById('settings-playmode-row');
+            const pmEl = document.getElementById('settings-cur-playmode');
+            if (pmRow) pmRow.style.display = isLiveMode ? 'none' : '';
+            if (pmEl) {
+                pmEl.textContent = scDirectPlayActive ? 'ダイレクト' : 'HLS';
+                pmEl.className = scDirectPlayActive ? 'font-bold text-emerald-300' : 'font-bold text-[#00a8e1]';
+            }
+        }
+
+        function toggleWebPlaybackMode() {
+            if (isLiveMode || !videoId) return;
+            toggleSettingsMenu(false);
+            if (scDirectPlayActive) {
+                switchFromDirectToHlsQuality(-1, { userMode: 'hls' });
+            } else {
+                switchToDirectMp4Playback({ manual: true, reason: 'ダイレクト再生 (無変換・即時) に切り替えました' });
+            }
+            syncWebPlayModeLabel();
+        }
+
         function updateQualityMenuUI() {
+            syncWebPlayModeLabel();
             const container = document.getElementById('quality-options');
             const curLabel = document.getElementById('settings-cur-quality');
             if (!container) return;
@@ -5665,14 +6573,59 @@
                         </button>
                     `;
                 });
+                if (!isLiveMode && currentVideo && (currentVideo.has_direct_source || currentVideo.direct_play_url)) {
+                    html += `
+                        <button type="button" onclick="toggleSettingsMenu(false); switchToDirectMp4Playback({ manual: true, reason: 'ダイレクト再生 (無変換) に切り替えました' });" class="w-full text-left px-3 py-2 text-xs hover:bg-white/10 rounded-xl flex items-center justify-between transition-colors border-t border-white/10 mt-1 pt-2 ${scDirectPlayActive ? 'text-[#00a8e1] font-bold' : 'text-emerald-300'}">
+                            <span>ダイレクト再生 (無変換・即時)</span>
+                            <i class="fas fa-check text-[#00a8e1] ${scDirectPlayActive ? '' : 'hidden'}"></i>
+                        </button>
+                    `;
+                }
                 container.innerHTML = html;
-                if (curLabel) curLabel.textContent = activeText;
+                if (curLabel) curLabel.textContent = scDirectPlayActive ? 'ダイレクト' : activeText;
+                updateQualityBadge();
+                return;
+            }
+
+            if (scDirectPlayActive) {
+                const origH = Number((currentVideo && currentVideo.orig_height) || 1080);
+                const availHeights = [2160, 1440, 1080, 720, 480, 360].filter(h => h <= origH + 20);
+                let html = `
+                    <button type="button" onclick="toggleSettingsMenu(false); switchFromDirectToHlsQuality(-1);" class="w-full text-left px-3 py-2 text-xs hover:bg-white/10 rounded-xl flex items-center justify-between text-white">
+                        <span>自動 (HLS)</span>
+                    </button>
+                `;
+                availHeights.forEach((h) => {
+                    const bInfo = getResolutionBadgeInfo(h);
+                    const tag = bInfo ? ` <span class="text-[9px] opacity-75">(${bInfo.label})</span>` : '';
+                    html += `
+                        <button type="button" onclick="toggleSettingsMenu(false); switchFromDirectToHlsQuality(${h});" class="w-full text-left px-3 py-2 text-xs hover:bg-white/10 rounded-xl flex items-center justify-between text-white">
+                            <span>${h}p${tag}</span>
+                        </button>
+                    `;
+                });
+                html += `
+                    <div class="w-full text-left px-3 py-2 text-xs rounded-xl flex items-center justify-between border-t border-white/10 mt-1 pt-2 text-[#00a8e1] font-bold">
+                        <span>ダイレクト再生 (無変換・即時)</span>
+                        <i class="fas fa-check text-[#00a8e1]"></i>
+                    </div>
+                `;
+                container.innerHTML = html;
+                if (curLabel) curLabel.textContent = 'ダイレクト';
                 updateQualityBadge();
                 return;
             }
 
             if (!qualityLevels || qualityLevels.length === 0) {
-                container.innerHTML = '<div class="text-[11px] text-gray-400 px-3 py-2">自動調整のみ対応</div>';
+                let html = '<div class="text-[11px] text-gray-400 px-3 py-2">自動調整</div>';
+                if (!isLiveMode && currentVideo && (currentVideo.has_direct_source || currentVideo.direct_play_url)) {
+                    html += `
+                        <button type="button" onclick="toggleSettingsMenu(false); switchToDirectMp4Playback({ manual: true, reason: 'ダイレクト再生 (無変換) に切り替えました' });" class="w-full text-left px-3 py-2 text-xs hover:bg-white/10 rounded-xl flex items-center justify-between transition-colors border-t border-white/10 mt-1 pt-2 text-emerald-300">
+                            <span>ダイレクト再生 (無変換・即時)</span>
+                        </button>
+                    `;
+                }
+                container.innerHTML = html;
                 if (curLabel) curLabel.textContent = '自動';
                 updateQualityBadge();
                 return;
@@ -5699,6 +6652,13 @@
                     <button type="button" onclick="setQuality(${i})" class="w-full text-left px-3 py-2 text-xs hover:bg-white/10 rounded-xl flex items-center justify-between transition-colors ${isSelected ? 'text-[#00a8e1] font-bold' : 'text-white'}">
                         <span>${label}${tag}</span>
                         <i class="fas fa-check text-[#00a8e1] ${isSelected ? '' : 'hidden'}" id="q-check-${i}"></i>
+                    </button>
+                `;
+            }
+            if (!isLiveMode && currentVideo && (currentVideo.has_direct_source || currentVideo.direct_play_url)) {
+                html += `
+                    <button type="button" onclick="toggleSettingsMenu(false); switchToDirectMp4Playback({ manual: true, reason: 'ダイレクト再生 (無変換) に切り替えました' });" class="w-full text-left px-3 py-2 text-xs hover:bg-white/10 rounded-xl flex items-center justify-between transition-colors border-t border-white/10 mt-1 pt-2 text-emerald-300">
+                        <span>ダイレクト再生 (無変換・即時)</span>
                     </button>
                 `;
             }
@@ -5895,6 +6855,7 @@
 
                 if (index === -1) {
                     scManualQualityIdx = -1;
+                    scUserPlaybackMode = 'auto';
                     preferredQualityPref = 'auto';
                     appliedPrefQualityVideoId = videoId;
                     scHls._pendingSwitchNotice = null;
@@ -5915,6 +6876,7 @@
                 const qName = extractQualityNameFromLevel(targetLvl);
 
                 scManualQualityIdx = index;
+                scUserPlaybackMode = 'hls';
                 preferredQualityPref = targetLvl.height ? Number(targetLvl.height) : 'auto';
                 appliedPrefQualityVideoId = videoId;
                 if (!silent) {
@@ -6052,6 +7014,10 @@
 
         function doSeek(sec, side) {
             if (!player || isLiveMode) return;
+            if (typeof wpRoomId !== 'undefined' && wpRoomId && typeof wpIsHost !== 'undefined' && !wpIsHost) {
+                showHud('fa-lock', 'Watch Party: 操作はホストのみ可能です');
+                return;
+            }
             try {
                 isUserSeeking = true;
                 resetSmoothPlayheadGuard();
@@ -6087,7 +7053,7 @@
                 if (document.activeElement && document.activeElement.isContentEditable) return;
 
                 const key = e.key.toLowerCase();
-                if (wpRoomId && !wpIsHost && [' ', 'k', 'j', 'l', 'arrowleft', 'arrowright'].includes(key)) {
+                if (wpRoomId && !wpIsHost && ([' ', 'k', 'j', 'l', 'arrowleft', 'arrowright', '<', '>'].includes(key) || /^[0-9]$/.test(key))) {
                     e.preventDefault();
                     showHud('fa-lock', 'Watch Party: 操作はホストのみ可能です');
                     return;
@@ -6125,6 +7091,7 @@
                         const nextVol = Math.min(1, player.volume() + 0.1);
                         player.muted(false);
                         player.volume(nextVol);
+                        if (isMusicMode) updateMusicVolumeUI();
                         showHud('fa-volume-high', `${Math.round(nextVol * 100)}%`);
                         break;
                     }
@@ -6132,14 +7099,34 @@
                         e.preventDefault();
                         const nextVol = Math.max(0, player.volume() - 0.1);
                         player.volume(nextVol);
+                        if (isMusicMode) updateMusicVolumeUI();
                         showHud(nextVol === 0 ? 'fa-volume-xmark' : 'fa-volume-low', `${Math.round(nextVol * 100)}%`);
                         break;
                     }
                     case 'm':
                         e.preventDefault();
                         player.muted(!player.muted());
+                        if (isMusicMode) updateMusicVolumeUI();
                         showHud(player.muted() ? 'fa-volume-xmark' : 'fa-volume-high', player.muted() ? 'ミュート' : `${Math.round(player.volume() * 100)}%`);
                         break;
+                    case '>': {
+                        e.preventDefault();
+                        const speeds = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
+                        const cur = Number(player.playbackRate()) || 1;
+                        const next = speeds.find(s => s > cur + 0.01) || speeds[speeds.length - 1];
+                        if (typeof changePlaybackSpeed === 'function') changePlaybackSpeed(next);
+                        else { player.playbackRate(next); showHud('fa-gauge-high', `再生速度 ${next}x`); }
+                        break;
+                    }
+                    case '<': {
+                        e.preventDefault();
+                        const speeds = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
+                        const cur = Number(player.playbackRate()) || 1;
+                        const prev = [...speeds].reverse().find(s => s < cur - 0.01) || speeds[0];
+                        if (typeof changePlaybackSpeed === 'function') changePlaybackSpeed(prev);
+                        else { player.playbackRate(prev); showHud('fa-gauge-high', `再生速度 ${prev}x`); }
+                        break;
+                    }
                     case 'f':
                         e.preventDefault();
                         if (player.isFullscreen()) player.exitFullscreen();
@@ -6498,7 +7485,22 @@
                 const videoApiUrl = shareParam
                     ? `/video/api/videos/${videoId}?share=${encodeURIComponent(shareParam)}${lowBwQ ? '&' + lowBwQ : ''}`
                     : `/video/api/videos/${videoId}${lowBwQ ? '?' + lowBwQ : ''}`;
-                const res = await fetch(videoApiUrl, { headers: authHeader, credentials: 'same-origin', cache: 'no-store' });
+                let res = null;
+                let lastFetchErr = null;
+                const retryDelays = [0, 500, 1200];
+                for (let attempt = 0; attempt < retryDelays.length; attempt++) {
+                    if (retryDelays[attempt] > 0) {
+                        await new Promise(r => setTimeout(r, retryDelays[attempt]));
+                    }
+                    try {
+                        res = await fetch(videoApiUrl, { headers: authHeader, credentials: 'same-origin', cache: 'no-store' });
+                        lastFetchErr = null;
+                        break;
+                    } catch (fetchErr) {
+                        lastFetchErr = fetchErr;
+                    }
+                }
+                if (!res) throw lastFetchErr || new Error('Failed to fetch');
                 if (res.status === 410) {
                     let errData = {};
                     try { errData = await res.json(); } catch (e) {}
@@ -6603,6 +7605,7 @@
 
                 currentVideo = video;
                 if (scStreamSid && scStreamSid !== (video.stream_sid || '')) {
+                    destroyScHls();
                     revokeActiveStreamSession(scStreamSid);
                 }
                 scStreamSid = video.stream_sid || '';
@@ -6643,14 +7646,59 @@
                         } catch (e) {}
                     }
 
+                    const rawVidForCodec = player.el() && player.el().querySelector('video');
+                    const isAppleTouch = typeof isAppleTouchDevice === 'function' && isAppleTouchDevice();
+                    const isLowBw = typeof isLowBandwidthMode === 'function' && isLowBandwidthMode();
+                    const isHugeNonFastStartOnApple = isAppleTouch && Number(video.direct_size_bytes || 0) >= 400 * 1024 * 1024;
+                    const hasDirectAvail = Boolean(video.has_direct_source || video.direct_play_url);
+                    const canDirectStart = scUserPlaybackMode === 'direct'
+                        ? hasDirectAvail
+                        : (scUserPlaybackMode === 'hls'
+                            ? false
+                            : Boolean(
+                                video.prefer_direct_play &&
+                                !isLowBw &&
+                                hasDirectAvail &&
+                                scDirectPlayFailedVid !== video.id &&
+                                !isHugeNonFastStartOnApple &&
+                                canBrowserPlayDirectVideoCodec(rawVidForCodec, video.direct_video_codec)
+                            ));
+                    if (!isMusicMode) {
+                        // 音楽モード切替時の API 待ち時間を 0ms にするため、動画読み込み直後に音声プロファイルを裏で先読みキャッシュ
+                        fetchWebAudioProfiles(video.id).catch(() => {});
+                    }
+                    const releaseSwitchLock = () => {
+                        if (isSwitchingVideo) {
+                            isSwitchingVideo = false;
+                            if (typeof flushPendingWatchPartySync === 'function') flushPendingWatchPartySync();
+                        }
+                    };
                     if (isMusicMode) {
                         updateMusicModeMetadata();
                         updateMusicProgressUI(0);
-                        loadPlayerAudio(audioUrl);
+                        updateMusicWpPillUI();
+                        const capturedLoadVid = video.id;
+                        resolvePreferredMusicSource(video.id, queryStr).then((src) => {
+                            if (videoId !== capturedLoadVid || !isMusicMode) return;
+                            loadPlayerAudio(src.url, src.fallbackUrl, { autoPlay: Boolean(opts.autoplay && (!wpRoomId || wpIsHost)) });
+                            attachWebAudioDspIfNeeded();
+                            player.one('loadedmetadata', releaseSwitchLock);
+                            setTimeout(releaseSwitchLock, 2500);
+                        }).catch(() => releaseSwitchLock());
+                    } else if (canDirectStart) {
+                        switchToDirectMp4Playback({
+                            autoplay: Boolean(opts.autoplay || curParams.get('autoplay') === '1' || curParams.get('autoplay') === 'true'),
+                            resumeSec: 0,
+                            reason: 'ダイレクト再生 (無変換・即時)'
+                        });
+                        player.one('loadedmetadata', releaseSwitchLock);
+                        setTimeout(releaseSwitchLock, 900);
                     } else {
                         loadPlayerHls(hlsUrl);
+                        attachWebAudioDspIfNeeded();
+                        player.one('loadedmetadata', releaseSwitchLock);
+                        setTimeout(releaseSwitchLock, 900);
                     }
-                    setTimeout(() => { isSwitchingVideo = false; }, 1200);
                 } else {
                     isSwitchingVideo = false;
                 }
@@ -6671,6 +7719,10 @@
                         if (!player || videoId !== capturedVidForSeek || isUserSeeking) return;
                         // 既にユーザー操作や再生進行で位置が進んでいる場合は古いレジューム位置で巻き戻さない
                         if (Number(player.currentTime() || 0) > 5) return;
+                        if (scDirectPlayActive && scDirectPlayCompatMode) {
+                            switchToDirectMp4Playback({ resumeSec: pos, autoplay: !player.paused(), silent: true });
+                            return;
+                        }
                         player.currentTime(pos);
                     };
                     if (player.readyState() >= 1) doSeekOnce();
@@ -6691,17 +7743,24 @@
                         if (pData.position > 5 && (dur <= 0 || pData.position < dur - 5)) {
                             applyInitialSeek(pData.position);
                             document.getElementById('play-btn-text').textContent = '続きから観る';
+                            if (pData.position >= 10) showResumePill(pData.position);
                         } else {
                             document.getElementById('play-btn-text').textContent = '今すぐ観る';
+                            hideResumePill();
                         }
                     }
                 } else {
                     document.getElementById('play-btn-text').textContent = '今すぐ観る';
+                    hideResumePill();
                 }
 
+                renderWebPlayQueue();
                 loadEpisodes();
                 loadWatchRecommendations();
                 loadComments();
+                if (typeof renderSeekbarChapterTicks === 'function') {
+                    player.one('loadedmetadata', () => setTimeout(renderSeekbarChapterTicks, 150));
+                }
 
                 const shouldAutoplay = opts.autoplay || curParams.get('autoplay') === '1' || curParams.get('autoplay') === 'true';
                 if (shouldAutoplay && player) {
@@ -6947,9 +8006,14 @@
                 try {
                     const token = localStorage.getItem('token');
                     const authH = token ? { 'Authorization': `Bearer ${token}` } : {};
-                    const res = await fetch(`/video/api/videos/${videoId}`, { headers: authH });
+                    const res = await fetch(`/video/api/videos/${videoId}?poll=1`, { headers: authH, credentials: 'same-origin', cache: 'no-store' });
                     if (res.ok) {
                         const updated = await res.json();
+                        if (currentVideo && currentVideo.stream_token && !updated.stream_token) {
+                            updated.stream_token = currentVideo.stream_token;
+                            updated.stream_sid = currentVideo.stream_sid;
+                            updated.stream_nonce = currentVideo.stream_nonce;
+                        }
                         currentVideo = updated;
                         updateBadge(updated);
                     }
@@ -6993,7 +8057,7 @@
                     .trim();
                 if (typeof window.scLinkifyText === 'function') {
                     descEl.innerHTML = window.scLinkifyText(displayDesc, {
-                        maxUrlLen: 46,
+                        maxUrlLen: 34,
                         transformPlain: (escaped) => linkifyTimestamps(escaped)
                     });
                 } else {
@@ -7123,19 +8187,21 @@
             renderVisibleChaptersUi(currentChapters);
 
             // MediaSession / 字幕トラック / シークスプライト / AirPlay / WatchParty / クリップ / 拡張機能初期化
+            const isLiveItem = Boolean(isLiveMode || (v && String(v.id || '').startsWith('live_')));
             const skipBtnInit = document.getElementById('skip-chapter-btn');
             if (skipBtnInit) skipBtnInit.style.display = 'none';
             currentSkipTargetSec = null;
             updateMediaSessionForVideo(v);
-            loadVideoSubtitles(v.id);
-            loadSeekSpriteVtt(v.id);
             initAirPlaySupport();
-            initClipRangeWatcher();
-            if (typeof loadDbChaptersAndMerge === 'function') loadDbChaptersAndMerge(v);
-            if (typeof loadVideoHeatmap === 'function') loadVideoHeatmap(v.id);
-            if (typeof loadArchivedChatReplay === 'function') loadArchivedChatReplay(v.id);
-            if (typeof updateOwnerExtraActionButtons === 'function') updateOwnerExtraActionButtons(v);
-            if (typeof checkWatchWhisperStatusOnLoad === 'function') checkWatchWhisperStatusOnLoad(v.id);
+            if (!isLiveItem) {
+                loadVideoSubtitles(v.id);
+                loadSeekSpriteVtt(v.id);
+                initClipRangeWatcher();
+                if (typeof loadDbChaptersAndMerge === 'function') loadDbChaptersAndMerge(v);
+                if (typeof loadArchivedChatReplay === 'function') loadArchivedChatReplay(v.id);
+                if (typeof updateOwnerExtraActionButtons === 'function') updateOwnerExtraActionButtons(v);
+                if (typeof checkWatchWhisperStatusOnLoad === 'function') checkWatchWhisperStatusOnLoad(v.id);
+            }
             const urlPartyId = new URLSearchParams(window.location.search).get('party');
             const savedParty = getSavedWatchPartySession();
             const targetPartyId = urlPartyId || (savedParty && savedParty.roomId) || '';
@@ -7148,6 +8214,34 @@
                 if (!wpSocket || wpRoomId !== targetPartyId) {
                     connectWatchParty(targetPartyId);
                 }
+            }
+        }
+
+        function openWebWatchPartyLauncher() {
+            const titleTxt = (document.getElementById('meta-title')?.textContent || document.title || '').replace(/\s*-\s*StreamCast.*$/, '').trim();
+            if (typeof window.openWpInvitePickerModal === 'function') {
+                window.openWpInvitePickerModal({
+                    roomId: (typeof wpRoomId !== 'undefined' && wpRoomId) ? wpRoomId : '',
+                    videoId: videoId || '',
+                    videoTitle: titleTxt,
+                    onRoomReady: (rid) => {
+                        if (rid) {
+                            try {
+                                const u = new URL(window.location.href);
+                                u.searchParams.set('party', rid);
+                                window.history.replaceState({}, '', u.toString());
+                            } catch (e) {}
+                            if (!wpRoomId || wpRoomId !== rid || !wpSocket || wpSocket.readyState !== WebSocket.OPEN) {
+                                connectWatchParty(rid);
+                            }
+                        }
+                    },
+                    onCreateNew: () => {
+                        if (typeof startOrToggleWatchParty === 'function') startOrToggleWatchParty();
+                    }
+                });
+            } else if (typeof startOrToggleWatchParty === 'function') {
+                startOrToggleWatchParty();
             }
         }
 
@@ -7235,10 +8329,26 @@
         let wpHostHeartbeatTimer = null;
         let wpPingTimer = null;
         let wpDriftCorrectTimer = null;
+        let wpDriftLoopTimer = null;
+        let wpSmoothedDriftSec = 0;
+        let wpLastDriftReportAt = 0;
         let wpReconnectTimer = null;
         let wpReconnectAttempts = 0;
         let wpIntentionalLeave = false;
         let wpLastAuthState = null;
+
+        function getWatchPartyDeviceId() {
+            try {
+                let id = localStorage.getItem('sc_browser_device_id');
+                if (!id) {
+                    id = 'web_' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+                    localStorage.setItem('sc_browser_device_id', id);
+                }
+                return id;
+            } catch (e) {
+                return '';
+            }
+        }
 
         function getOrCreateWatchPartyClientId() {
             try {
@@ -7329,25 +8439,181 @@
             if (notice) notice.classList.toggle('hidden', !locked);
             if (resyncBtn) resyncBtn.classList.toggle('hidden', !locked);
             if (mainPlay && locked) mainPlay.style.display = 'none';
+            if (typeof updateMusicWpPillUI === 'function') updateMusicWpPillUI();
         }
 
-        function updateWatchPartyDriftBadge(driftSec, trackingSource = '') {
+        function isWebAdminUser() {
+            return Boolean(currentUser && currentUser.role === 'admin');
+        }
+
+        function updateWatchPartyDriftBadge(driftSec, trackingSource = '', appliedRate = null, hostRate = 1) {
             const el = document.getElementById('wp-drift-badge');
             if (!el) return;
-            if (!wpRoomId || wpIsHost) {
+            if (!wpRoomId || wpIsHost || !isWebAdminUser()) {
                 el.classList.add('hidden');
                 return;
             }
             el.classList.remove('hidden');
-            const absD = Math.abs(driftSec);
-            const sign = driftSec >= 0 ? '+' : '-';
-            const srvTag = trackingSource && trackingSource.includes('segment') ? ' · 配信計測' : '';
-            el.textContent = absD < 0.25
-                ? `同期中 (${sign}${absD.toFixed(2)}s · ${Math.round(wpRttMs)}ms${srvTag})`
-                : `補正中 (${sign}${absD.toFixed(2)}s${srvTag})`;
-            el.className = absD < 0.35
+            const driftMs = Math.round(driftSec * 1000);
+            const absMs = Math.abs(driftMs);
+            const sign = driftMs >= 0 ? '+' : '-';
+            const rateTag = (appliedRate && Math.abs(appliedRate - hostRate) >= 0.008)
+                ? ` · ${appliedRate.toFixed(2)}x`
+                : '';
+            el.textContent = absMs < 60
+                ? `同期中 ${sign}${absMs}ms`
+                : `誤差 ${sign}${absMs}ms${rateTag}`;
+            el.className = absMs < 80
                 ? 'text-[10px] font-mono text-emerald-300 bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 rounded-full'
-                : 'text-[10px] font-mono text-amber-300 bg-amber-500/15 border border-amber-500/30 px-2 py-0.5 rounded-full';
+                : (absMs < 250
+                    ? 'text-[10px] font-mono text-amber-300 bg-amber-500/15 border border-amber-500/30 px-2 py-0.5 rounded-full'
+                    : 'text-[10px] font-mono text-rose-300 bg-rose-500/15 border border-rose-500/35 px-2 py-0.5 rounded-full');
+        }
+
+        let wpLastRateChangeAt = 0;
+        function wpBufferedAheadSec() {
+            try {
+                if (!player) return 0;
+                const rawVid = (typeof player.el === 'function' && player.el()) ? player.el().querySelector('video') : null;
+                if (!rawVid) return 99;
+                const t = rawVid.currentTime || 0;
+                const b = rawVid.buffered;
+                for (let i = 0; i < b.length; i++) {
+                    if (t >= b.start(i) - 0.1 && t <= b.end(i)) return Math.max(0, b.end(i) - t);
+                }
+                return 0;
+            } catch (e) { return 99; }
+        }
+
+        function setWebVideoPlaybackRateSmooth(nextRate, immediate = false) {
+            if (!player) return;
+            try {
+                const rawVid = (typeof player.el === 'function' && player.el()) ? player.el().querySelector('video') : document.querySelector('#player-container video');
+                if (rawVid) {
+                    if ('preservesPitch' in rawVid) rawVid.preservesPitch = true;
+                    if ('webkitPreservesPitch' in rawVid) rawVid.webkitPreservesPitch = true;
+                }
+                const quantized = Math.round(nextRate * 100) / 100;
+                const nowMs = Date.now();
+                // フラッピング防止: 0.01x 未満の差・1.5秒以内の連続変更は無視 (ホストレート復帰時は即時)
+                if (Math.abs((player.playbackRate() || 1) - quantized) >= 0.01 && (immediate || (nowMs - wpLastRateChangeAt) >= 1500)) {
+                    wpLastRateChangeAt = nowMs;
+                    wpSuppressSync = true;
+                    player.playbackRate(quantized);
+                    setTimeout(() => { wpSuppressSync = false; }, 120);
+                }
+            } catch (e) {}
+        }
+
+        function runGuestContinuousDriftControl() {
+            if (!wpRoomId || wpIsHost || !player || isSwitchingVideo) return;
+            if (wpPendingSync && typeof player.readyState === 'function' && player.readyState() >= 1) {
+                flushPendingWatchPartySync();
+                return;
+            }
+            if (!wpLastAuthState) return;
+            if (typeof player.readyState === 'function' && player.readyState() < 2) return;
+            const hostRate = Math.max(0.25, Math.min(4, Number(wpLastAuthState.playbackRate) || 1));
+            const targetTime = getProjectedWatchPartyTargetTime(wpLastAuthState);
+            const myTime = player.currentTime() || 0;
+            const rawDrift = targetTime - myTime; // >0: 遅れている(速める), <0: 進んでいる(遅める)
+
+            if (!wpLastAuthState.playing) {
+                wpSmoothedDriftSec = 0;
+                if (Math.abs(rawDrift) >= 0.35 && (Date.now() - wpLastHardSeekAt) >= 2000) {
+                    wpSuppressSync = true;
+                    player.currentTime(targetTime);
+                    wpLastHardSeekAt = Date.now();
+                    setTimeout(() => { wpSuppressSync = false; }, 260);
+                }
+                setWebVideoPlaybackRateSmooth(hostRate, Math.abs((player.playbackRate() || 1) - hostRate) > 0.08);
+                updateWatchPartyDriftBadge(rawDrift, wpLastAuthState.trackingSource, hostRate, hostRate);
+                return;
+            }
+
+            if (player.paused()) {
+                // オーナー再生中なのにゲストが止まったままになっていたら、オーナーの一時停止操作なしで自動同期＆再生開始する
+                const nowUnstick = Date.now();
+                if ((nowUnstick - wpLastHardSeekAt) >= 1200) {
+                    wpSuppressSync = true;
+                    if (Math.abs(rawDrift) >= 0.35) {
+                        try { player.currentTime(targetTime); } catch (e) {}
+                        wpLastHardSeekAt = nowUnstick;
+                        wpSmoothedDriftSec = 0;
+                    }
+                    setWebVideoPlaybackRateSmooth(hostRate, Math.abs((player.playbackRate() || 1) - hostRate) > 0.08);
+                    player.play().catch(() => {
+                        try {
+                            player.muted(true);
+                            player.play().catch(() => {});
+                            if (typeof updateUnmuteOverlay === 'function') updateUnmuteOverlay();
+                        } catch (e) {}
+                    });
+                    setTimeout(() => { wpSuppressSync = false; }, 420);
+                }
+                if (wpSocket && wpSocket.readyState === WebSocket.OPEN && (nowUnstick - wpLastDriftReportAt) >= 2000) {
+                    wpLastDriftReportAt = nowUnstick;
+                    try {
+                        wpSocket.send(JSON.stringify({
+                            type: 'party_drift_report',
+                            driftMs: Math.round(rawDrift * 1000),
+                            appliedRate: Number(hostRate.toFixed(3)),
+                            rttMs: Math.round(wpRttMs || 0),
+                            playing: false,
+                            buffering: (typeof player.readyState === 'function' && player.readyState() < 3)
+                        }));
+                    } catch (e) {}
+                }
+                return;
+            }
+
+            // EWMA 平滑化で1フレーム単位のジッターを除去
+            wpSmoothedDriftSec = Math.abs(rawDrift) > 1.2
+                ? rawDrift
+                : (wpSmoothedDriftSec * 0.35 + rawDrift * 0.65);
+
+            const absDrift = Math.abs(wpSmoothedDriftSec);
+            const nowMs = Date.now();
+            let appliedRate = hostRate;
+
+            if (Math.abs(rawDrift) >= 2.50 && (nowMs - wpLastHardSeekAt) >= 6000 && wpBufferedAheadSec() >= 0) {
+                // 大きなズレのみハードシーク (遅れている場合はシーク後の読込時間分だけ先へ着地して再ストールを防止)
+                wpSuppressSync = true;
+                player.currentTime(rawDrift > 0 ? targetTime + 0.35 : targetTime);
+                wpLastHardSeekAt = nowMs;
+                wpSmoothedDriftSec = 0;
+                setWebVideoPlaybackRateSmooth(hostRate, true);
+                setTimeout(() => { wpSuppressSync = false; }, 600);
+            } else if (absDrift >= 0.15 && wpBufferedAheadSec() >= 1.2) {
+                // デッドバンド 0.15s 超でのみ、最大 ±5% の緩やかなレート補正 (映像・音声のカクつきを抜本的に排除)
+                const gain = Math.max(-0.05, Math.min(0.05, wpSmoothedDriftSec * 0.05));
+                appliedRate = Math.max(0.5, Math.min(2.0, hostRate * (1 + gain)));
+                setWebVideoPlaybackRateSmooth(appliedRate);
+            } else {
+                appliedRate = hostRate;
+                setWebVideoPlaybackRateSmooth(hostRate, Math.abs((player.playbackRate() || 1) - hostRate) > 0.08);
+            }
+
+            updateWatchPartyDriftBadge(wpSmoothedDriftSec, wpLastAuthState.trackingSource, appliedRate, hostRate);
+
+            if (wpSocket && wpSocket.readyState === WebSocket.OPEN && (nowMs - wpLastDriftReportAt) >= 2000) {
+                wpLastDriftReportAt = nowMs;
+                try {
+                    wpSocket.send(JSON.stringify({
+                        type: 'party_drift_report',
+                        driftMs: Math.round(wpSmoothedDriftSec * 1000),
+                        appliedRate: Number(appliedRate.toFixed(3)),
+                        rttMs: Math.round(wpRttMs || 0),
+                        playing: !player.paused(),
+                        buffering: (typeof player.readyState === 'function' && player.readyState() < 3)
+                    }));
+                } catch (e) {}
+            }
+        }
+
+        function startGuestDriftLoop() {
+            if (wpDriftLoopTimer) clearInterval(wpDriftLoopTimer);
+            wpDriftLoopTimer = setInterval(runGuestContinuousDriftControl, 500);
         }
 
         let wpLastForceSeq = -1;
@@ -7392,18 +8658,18 @@
 
         function startHostHeartbeat() {
             if (wpHostHeartbeatTimer) clearInterval(wpHostHeartbeatTimer);
-            // サーバー主導クロック + HLSセグメント配信計測が主役のため、クライアント側の確認通知は6秒間隔の軽量補正のみ
             wpHostHeartbeatTimer = setInterval(() => {
                 if (wpIsHost && wpSocket && wpSocket.readyState === WebSocket.OPEN && player && !isSwitchingVideo) {
                     emitPartySync('heartbeat', false);
                 }
-            }, 6000);
+            }, 3500);
         }
 
         function stopWatchPartyTimers() {
             if (wpHostHeartbeatTimer) { clearInterval(wpHostHeartbeatTimer); wpHostHeartbeatTimer = null; }
             if (wpPingTimer) { clearInterval(wpPingTimer); wpPingTimer = null; }
             if (wpDriftCorrectTimer) { clearTimeout(wpDriftCorrectTimer); wpDriftCorrectTimer = null; }
+            if (wpDriftLoopTimer) { clearInterval(wpDriftLoopTimer); wpDriftLoopTimer = null; }
             if (wpReconnectTimer) { clearTimeout(wpReconnectTimer); wpReconnectTimer = null; }
         }
 
@@ -7494,21 +8760,29 @@
 
             ws.onopen = () => {
                 wpReconnectAttempts = 0;
+                wpSmoothedDriftSec = 0;
                 sendWatchPartyPing();
-                setTimeout(sendWatchPartyPing, 350);
-                setTimeout(sendWatchPartyPing, 800);
-                wpPingTimer = setInterval(sendWatchPartyPing, 20000);
+                setTimeout(sendWatchPartyPing, 300);
+                setTimeout(sendWatchPartyPing, 750);
+                wpPingTimer = setInterval(sendWatchPartyPing, 5000);
+                startGuestDriftLoop();
                 ws.send(JSON.stringify({
                     type: 'party_join',
                     roomId,
                     clientId: getOrCreateWatchPartyClientId(),
+                    deviceId: getWatchPartyDeviceId(),
                     hostToken: getWatchPartyHostToken(roomId),
-                    streamSid: (typeof scStreamSid !== 'undefined' && scStreamSid) ? scStreamSid : '',
+                    playbackMode: isMusicMode ? 'audio' : (scDirectPlayActive ? 'direct' : 'video'),
+                    streamSid: (!isMusicMode && !scDirectPlayActive && typeof scStreamSid !== 'undefined' && scStreamSid) ? scStreamSid : '',
                     browsing: false,
                     videoId,
                     listId: currentListId || '',
                     season: (typeof currentSeasonNum !== 'undefined' && currentSeasonNum) ? currentSeasonNum : 1,
-                    displayName: (currentUser && (currentUser.display_name || currentUser.username)) || '',
+                    displayName: (() => {
+                        const base = (currentUser && (currentUser.display_name || currentUser.username)) || '';
+                        const devTag = /iPad/i.test(navigator.userAgent) ? 'iPad' : (/iPhone|Android/i.test(navigator.userAgent) ? 'モバイルWeb' : 'PC Web');
+                        return base ? `${base} (${devTag})` : devTag;
+                    })(),
                     playing: player ? !player.paused() : false,
                     currentTime: player ? (player.currentTime() || 0) : 0
                 }));
@@ -7522,10 +8796,19 @@
                         const rtt = Math.max(0, now - (msg.clientTs || now));
                         const sampleOffset = (msg.serverNowMs || now) - (now - rtt / 2);
                         wpOffsetSamples.push({ rtt, offset: sampleOffset });
-                        if (wpOffsetSamples.length > 7) wpOffsetSamples.shift();
-                        const best = wpOffsetSamples.slice().sort((a, b) => a.rtt - b.rtt)[0];
-                        wpServerOffsetMs = best.offset;
-                        wpRttMs = best.rtt;
+                        if (wpOffsetSamples.length > 8) wpOffsetSamples.shift();
+                        const sorted = wpOffsetSamples.slice().sort((a, b) => a.rtt - b.rtt);
+                        const bestSlice = sorted.slice(0, Math.min(3, sorted.length));
+                        const offsets = bestSlice.map(s => s.offset).sort((a, b) => a - b);
+                        wpServerOffsetMs = offsets[Math.floor(offsets.length / 2)];
+                        wpRttMs = bestSlice[0].rtt;
+                        if (!wpIsHost && wpLastAuthState && Number.isFinite(Number(msg.anchorPosSec)) && Number(msg.anchorServerMs) > 0) {
+                            wpLastAuthState.anchorPosSec = Number(msg.anchorPosSec);
+                            wpLastAuthState.anchorServerMs = Number(msg.anchorServerMs);
+                            wpLastAuthState.playing = Boolean(msg.playing);
+                            wpLastAuthState.playbackRate = Number(msg.playbackRate) || 1;
+                            wpLastAuthState.serverNowMs = Number(msg.serverNowMs) || (now + wpServerOffsetMs);
+                        }
                     } else if (msg.type === 'party_welcome') {
                         wpMyMemberId = msg.memberId || null;
                         if (msg.isHost && msg.hostToken) setWatchPartyHostToken(roomId, msg.hostToken);
@@ -7554,6 +8837,7 @@
                         const rb = document.getElementById('wp-role-badge');
                         if (rb) rb.textContent = 'ホスト (操作権限)';
                         appendWatchPartyChat('システム', 'あなたがホストになりました（再生・シーク・話数切替が可能です）', true);
+                        if (window.StreamCastSound) window.StreamCastSound.play('join');
                         if (typeof uiToast === 'function') uiToast('ホスト権限を引き継ぎました', 'success');
                     } else if (msg.type === 'party_demoted') {
                         wpIsHost = false;
@@ -7574,6 +8858,10 @@
                         applyRemotePartySync(msg);
                     } else if (msg.type === 'party_chat') {
                         appendWatchPartyChat(msg.name, msg.message, msg.isHost, msg.ts);
+                        const myName = (window.currentUser && (window.currentUser.display_name || window.currentUser.username)) || '';
+                        if (window.StreamCastSound && (!myName || msg.name !== myName)) {
+                            window.StreamCastSound.play('chat');
+                        }
                     }
                 } catch (e) {}
             };
@@ -7597,15 +8885,25 @@
                 bar.classList.remove('flex');
                 return;
             }
+            const showAdminDrift = isWebAdminUser();
             bar.classList.remove('hidden');
             bar.classList.add('flex');
             bar.innerHTML = members.map(m => {
                 const canTransfer = wpIsHost && !m.isHost && m.id;
+                let dTag = '';
+                if (showAdminDrift && !m.isHost && typeof m.driftMs === 'number') {
+                    const absD = Math.abs(m.driftMs);
+                    const cls = absD < 80 ? 'text-emerald-300 bg-emerald-500/15 border-emerald-500/30' : (absD < 250 ? 'text-amber-300 bg-amber-500/15 border-amber-500/30' : 'text-rose-300 bg-rose-500/15 border-rose-500/35');
+                    const rttPart = m.rttMs > 0 ? ` · RTT ${m.rttMs}ms` : '';
+                    dTag = `<span class="text-[9.5px] font-mono px-1.5 py-0.5 rounded border ${cls}">${m.driftMs >= 0 ? '+' : ''}${m.driftMs}ms${rttPart}</span>`;
+                }
                 return `
                     <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full ${m.isHost ? 'bg-sky-500/20 text-sky-300 border border-sky-500/35' : 'bg-white/5 text-gray-300 border border-white/10'}">
                         ${m.isHost ? '<i class="fas fa-crown text-[9px] text-amber-400"></i>' : '<i class="fas fa-user text-[9px] text-gray-400"></i>'}
                         <span>${escapeHtml(m.name)}</span>
-                        ${canTransfer ? `<button type="button" onclick="transferWatchPartyHost('${escapeHtml(m.id)}')" class="ml-1 text-[9px] text-sky-400 hover:text-white underline" title="この人に操作権限を渡す">権限譲渡</button>` : ''}
+                        ${m.audioMode ? '<i class="fas fa-headphones text-[9px] text-sky-400" title="音楽モード"></i>' : ''}
+                        ${dTag}
+                        ${canTransfer ? `<button type="button" onclick="transferWatchPartyHost('${escapeHtml(m.id)}')" class="ml-1 text-[9px] text-sky-400 hover:text-white underline" title="権限譲渡">権限譲渡</button>` : ''}
                     </span>
                 `;
             }).join('');
@@ -7659,11 +8957,13 @@
             const isExplicitForce = Boolean(msg.force) && (
                 msg.reason === 'seek' || msg.reason === 'seeked' || msg.reason === 'video_change' ||
                 msg.reason === 'video_ready' || msg.reason === 'resync' || msg.reason === 'server_segment_jump' ||
+                msg.reason === 'auto_unstick' || msg.reason === 'auto_catchup' || msg.reason === 'post_join_catchup' ||
                 msg.reason === 'play' || msg.reason === 'pause' || msg.type === 'party_welcome'
-            ) && (wpLastAuthState.seq <= 0 || wpLastAuthState.seq > wpLastForceSeq || msg.reason === 'resync' || msg.type === 'party_welcome');
+            ) && (wpLastAuthState.seq <= 0 || wpLastAuthState.seq > wpLastForceSeq || msg.reason === 'resync' || msg.reason === 'auto_unstick' || msg.reason === 'auto_catchup' || msg.reason === 'post_join_catchup' || msg.type === 'party_welcome');
 
-            // バッファリング中の非強制時計同期での無駄な再シーク・ループを防止
+            // バッファリング中は同期情報を保留し、canplay 到達時に即座に同期＆再生開始する
             if (!isExplicitForce && typeof player.readyState === 'function' && player.readyState() < 2) {
+                wpPendingSync = msg;
                 return;
             }
 
@@ -7672,30 +8972,21 @@
                 if (wpDriftCorrectTimer) { clearTimeout(wpDriftCorrectTimer); wpDriftCorrectTimer = null; }
 
                 const nowMs = Date.now();
-                const cooldownOk = (nowMs - wpLastHardSeekAt) >= 4000;
-                const mustHardSeek = isExplicitForce || !wpLastAuthState.playing || (Math.abs(drift) >= 2.2 && cooldownOk);
+                const cooldownOk = (nowMs - wpLastHardSeekAt) >= 6000;
+                const isAutoCatchup = msg.reason === 'auto_catchup' || msg.reason === 'post_join_catchup' || msg.reason === 'auto_unstick';
+                const forceSeekThreshold = isAutoCatchup ? 1.2 : 0.35;
+                const mustHardSeek = isExplicitForce || !wpLastAuthState.playing || (Math.abs(drift) >= 2.50 && cooldownOk);
                 if (mustHardSeek) {
                     if (isExplicitForce && wpLastAuthState.seq > wpLastForceSeq) wpLastForceSeq = wpLastAuthState.seq;
-                    if (Math.abs(drift) >= 0.45 || !wpLastAuthState.playing) {
-                        player.currentTime(targetTime);
+                    if (Math.abs(drift) >= forceSeekThreshold || !wpLastAuthState.playing) {
+                        player.currentTime(drift > 0 && wpLastAuthState.playing ? targetTime + 0.35 : targetTime);
                         wpLastHardSeekAt = nowMs;
+                        wpSmoothedDriftSec = 0;
                     }
-                    if (Math.abs((player.playbackRate() || 1) - hostRate) > 0.01) {
-                        player.playbackRate(hostRate);
-                    }
-                } else if (Math.abs(drift) >= 0.25) {
-                    const nudge = drift > 0 ? Math.min(hostRate * 1.07, 2.0) : Math.max(hostRate * 0.93, 0.5);
-                    player.playbackRate(nudge);
-                    const holdMs = Math.min(2200, Math.max(500, Math.round((Math.abs(drift) / 0.07) * 1000)));
-                    wpDriftCorrectTimer = setTimeout(() => {
-                        if (player && wpLastAuthState && !wpIsHost) {
-                            wpSuppressSync = true;
-                            player.playbackRate(wpLastAuthState.playbackRate || 1);
-                            setTimeout(() => { wpSuppressSync = false; }, 120);
-                        }
-                    }, holdMs);
-                } else if (Math.abs((player.playbackRate() || 1) - hostRate) > 0.01) {
-                    player.playbackRate(hostRate);
+                    setWebVideoPlaybackRateSmooth(hostRate, true);
+                } else {
+                    // 細かい誤差は 500ms 周期の連続比例制御に任せて即座に 1 回評価
+                    runGuestContinuousDriftControl();
                 }
 
                 if (wpLastAuthState.playing && player.paused()) {
@@ -7721,19 +9012,25 @@
         function emitPartySync(reason = 'event', force = false, overrideState = null) {
             if (!wpIsHost || !wpSocket || wpSocket.readyState !== WebSocket.OPEN || wpSuppressSync || !player) return;
             if (isSwitchingVideo && !overrideState) return;
+            const isPlayerReady = typeof player.readyState !== 'function' || player.readyState() >= 3;
+            const computedPlaying = (overrideState && typeof overrideState.playing === 'boolean')
+                ? overrideState.playing
+                : (!player.paused() && (reason !== 'heartbeat' || isPlayerReady));
             wpSocket.send(JSON.stringify({
                 type: 'party_sync',
                 videoId: (overrideState && overrideState.videoId) || videoId,
                 listId: (overrideState && overrideState.listId !== undefined) ? overrideState.listId : (currentListId || ''),
                 season: (overrideState && overrideState.season !== undefined) ? overrideState.season : ((typeof currentSeasonNum !== 'undefined' && currentSeasonNum) ? currentSeasonNum : 1),
-                playing: (overrideState && typeof overrideState.playing === 'boolean') ? overrideState.playing : !player.paused(),
+                playing: computedPlaying,
                 currentTime: (overrideState && typeof overrideState.currentTime === 'number') ? overrideState.currentTime : (player.currentTime() || 0),
                 playbackRate: (overrideState && typeof overrideState.playbackRate === 'number') ? overrideState.playbackRate : (player.playbackRate() || 1),
+                playbackMode: isMusicMode ? 'audio' : (scDirectPlayActive ? 'direct' : 'video'),
                 reason: typeof reason === 'string' ? reason : 'event',
                 force: Boolean(force)
             }));
         }
 
+        let wpHostStallTimer = null;
         function bindWatchPartyPlayerEvents() {
             if (wpPlayerBound || !player) return;
             wpPlayerBound = true;
@@ -7744,7 +9041,29 @@
                 if (wpRoomId && !wpIsHost && !wpSuppressSync) return enforceGuestWatchPartyState();
                 emitPartySync('play', true);
             });
+            player.on('playing', () => {
+                if (wpHostStallTimer) { clearTimeout(wpHostStallTimer); wpHostStallTimer = null; }
+                if (isSwitchingVideo) return;
+                if (wpRoomId && wpIsHost) {
+                    // 大容量動画のバッファ完了直後に実再生位置でアンカーを再確定
+                    emitPartySync('playing', true);
+                } else if (wpRoomId && !wpIsHost && !wpSuppressSync) {
+                    wpLastHardSeekAt = 0;
+                    runGuestContinuousDriftControl();
+                }
+            });
+            player.on('waiting', () => {
+                if (!wpRoomId || !wpIsHost || isSwitchingVideo) return;
+                if (wpHostStallTimer) clearTimeout(wpHostStallTimer);
+                wpHostStallTimer = setTimeout(() => {
+                    wpHostStallTimer = null;
+                    if (wpRoomId && wpIsHost && player && !player.paused() && typeof player.readyState === 'function' && player.readyState() < 3) {
+                        emitPartySync('buffering', false, { playing: false, currentTime: player.currentTime() || 0 });
+                    }
+                }, 700);
+            });
             player.on('pause', () => {
+                if (wpHostStallTimer) { clearTimeout(wpHostStallTimer); wpHostStallTimer = null; }
                 if (isSwitchingVideo) return;
                 if (wpRoomId && !wpIsHost && !wpSuppressSync) return enforceGuestWatchPartyState();
                 emitPartySync('pause', true);
@@ -7761,14 +9080,55 @@
             });
         }
 
+        function ensureWpChatOverlayMounted() {
+            const pEl = (player && typeof player.el === 'function' && player.el()) || document.getElementById('player-container');
+            if (!pEl) return null;
+            let overlay = document.getElementById('wp-chat-toast-overlay');
+            if (!overlay) {
+                overlay = document.createElement('div');
+                overlay.id = 'wp-chat-toast-overlay';
+            }
+            // Video.js ネイティブ全画面 (player.el()) 内部に配置して PC/iPad 全画面でも常に表示されるようにする
+            if (overlay.parentElement !== pEl) {
+                pEl.appendChild(overlay);
+            }
+            overlay.style.cssText = 'position:absolute;top:52px;right:16px;z-index:2147483640;width:min(300px,48%);pointer-events:none;display:flex !important;flex-direction:column;gap:6px;align-items:flex-end;opacity:1 !important;visibility:visible !important;';
+            return overlay;
+        }
+
+        function showWpChatStageOverlay(name, text, isHost = false) {
+            const overlay = ensureWpChatOverlayMounted();
+            if (!overlay || !text) return;
+            while (overlay.children.length >= 4) {
+                overlay.firstElementChild.remove();
+            }
+            const item = document.createElement('div');
+            item.style.cssText = 'max-width:100%;background:rgba(8,14,26,0.56);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);border:1px solid rgba(255,255,255,0.14);border-radius:12px;padding:7px 11px;color:#f1f5f9;font-size:12px;line-height:1.38;box-shadow:0 8px 24px rgba(0,0,0,0.38);text-shadow:0 1px 3px rgba(0,0,0,0.65);opacity:0;transform:translateX(14px);transition:opacity 0.28s ease, transform 0.28s ease;word-break:break-word;';
+            item.innerHTML = `<div style="font-size:10.5px;font-weight:800;color:${isHost ? '#7dd3fc' : '#cbd5e1'};margin-bottom:1px;">${escapeHtml(name)}</div><div>${escapeHtml(text)}</div>`;
+            overlay.appendChild(item);
+            requestAnimationFrame(() => {
+                item.style.opacity = '0.9';
+                item.style.transform = 'translateX(0)';
+            });
+            setTimeout(() => {
+                item.style.opacity = '0';
+                item.style.transform = 'translateX(10px)';
+                setTimeout(() => { try { item.remove(); } catch (e) {} }, 320);
+            }, 5500);
+        }
+
         function appendWatchPartyChat(name, text, isHost = false, ts = '') {
             const box = document.getElementById('wp-chat-messages');
-            if (!box) return;
-            const div = document.createElement('div');
-            div.className = 'leading-snug';
-            div.innerHTML = `<span class="font-bold ${isHost ? 'text-cyan-300' : 'text-white'}">${escapeHtml(name)}</span> <span class="text-gray-200">${escapeHtml(text)}</span> ${ts ? `<span class="text-[10px] text-gray-500 ml-1">${escapeHtml(ts)}</span>` : ''}`;
-            box.appendChild(div);
-            box.scrollTop = box.scrollHeight;
+            if (box) {
+                const div = document.createElement('div');
+                div.className = 'leading-snug';
+                div.innerHTML = `<span class="font-bold ${isHost ? 'text-cyan-300' : 'text-white'}">${escapeHtml(name)}</span> <span class="text-gray-200">${escapeHtml(text)}</span> ${ts ? `<span class="text-[10px] text-gray-500 ml-1">${escapeHtml(ts)}</span>` : ''}`;
+                box.appendChild(div);
+                box.scrollTop = box.scrollHeight;
+            }
+            if (name !== 'システム') {
+                showWpChatStageOverlay(name, text, isHost);
+            }
         }
 
         function sendWatchPartyChat() {
@@ -7808,6 +9168,7 @@
             wpLastAuthState = null;
             setWatchPartyGuestLock(false);
             updateWatchPartyDriftBadge(0);
+            if (typeof updateMusicWpPillUI === 'function') updateMusicWpPillUI();
             const panel = document.getElementById('watch-party-panel');
             if (panel) panel.style.display = 'none';
             const u = new URL(window.location.href);
@@ -8349,8 +9710,8 @@
                     });
 
                     let vttRes = await fetchVttWithNonce(buildVttFetchUrl());
-                    if (vttRes.status === 403 && videoId && typeof refreshStreamTicket === 'function') {
-                        const fresh = await refreshStreamTicket(videoId);
+                    if (vttRes.status === 403 && videoId && typeof fetchFreshStreamTicket === 'function') {
+                        const fresh = await fetchFreshStreamTicket(videoId);
                         if (fresh && fresh.stream_token) {
                             vttRes = await fetchVttWithNonce(buildVttFetchUrl(fresh.stream_token));
                         }
@@ -8856,26 +10217,9 @@
         }
 
         function getActiveMediaSessionTarget() {
-            if (typeof isMusicMode !== 'undefined' && isMusicMode && typeof musicAudioEl !== 'undefined' && musicAudioEl) {
-                return {
-                    isAudio: true,
-                    el: musicAudioEl,
-                    getDuration: () => Number(musicAudioEl.duration) || 0,
-                    getCurrentTime: () => Number(musicAudioEl.currentTime) || 0,
-                    getPlaybackRate: () => Number(musicAudioEl.playbackRate) || 1,
-                    isPaused: () => Boolean(musicAudioEl.paused),
-                    play: () => musicAudioEl.play().catch(() => {}),
-                    pause: () => musicAudioEl.pause(),
-                    seekTo: (sec) => {
-                        const d = Number(musicAudioEl.duration) || 0;
-                        const t = Math.max(0, d > 0 ? Math.min(d, sec) : sec);
-                        musicAudioEl.currentTime = t;
-                    }
-                };
-            }
             if (typeof player !== 'undefined' && player) {
                 return {
-                    isAudio: false,
+                    isAudio: Boolean(typeof isMusicMode !== 'undefined' && isMusicMode),
                     el: player,
                     getDuration: () => Number(player.duration && player.duration()) || 0,
                     getCurrentTime: () => Number(player.currentTime && player.currentTime()) || 0,
@@ -9234,6 +10578,152 @@
             showHud('fa-forward-step', isAutoplayNext ? '自動再生 ON' : '自動再生 OFF');
         }
 
+        // ==========================================
+        // 途中再開「最初から」ピル & シークバーチャプターマーカー & ユーザー再生キュー
+        // ==========================================
+        let scResumePillTimer = null;
+        function showResumePill(sec) {
+            const pill = document.getElementById('sc-resume-pill');
+            const txt = document.getElementById('sc-resume-pill-text');
+            if (!pill || !txt || isLiveMode) return;
+            txt.textContent = `${formatTime(sec)} から再開`;
+            pill.style.display = 'flex';
+            clearTimeout(scResumePillTimer);
+            scResumePillTimer = setTimeout(() => hideResumePill(), 6500);
+        }
+        function hideResumePill() {
+            clearTimeout(scResumePillTimer);
+            const pill = document.getElementById('sc-resume-pill');
+            if (pill) pill.style.display = 'none';
+        }
+        function restartFromBeginningPill() {
+            hideResumePill();
+            if (!player || isLiveMode) return;
+            if (wpRoomId && !wpIsHost) {
+                showHud('fa-lock', 'Watch Party: 操作はホストのみ可能です');
+                return;
+            }
+            if (scDirectPlayActive && scDirectPlayCompatMode) {
+                switchToDirectMp4Playback({ resumeSec: 0, autoplay: true, silent: true });
+            } else {
+                player.currentTime(0);
+                player.play().catch(() => {});
+            }
+            resetVideoProgress();
+            showHud('fa-rotate-left', '最初から再生');
+        }
+
+        function renderSeekbarChapterTicks() {
+            if (!player || isLiveMode) return;
+            const holder = player.el() && player.el().querySelector('.vjs-progress-holder');
+            if (!holder) return;
+            holder.querySelectorAll('.sc-chapter-tick').forEach(el => el.remove());
+            const dur = Number(player.duration()) || 0;
+            if (!dur || !Array.isArray(currentChapters) || currentChapters.length < 2) return;
+            for (const ch of currentChapters) {
+                const t = Number(ch.time);
+                if (!isFinite(t) || t <= 1 || t >= dur - 1) continue;
+                const pct = (t / dur) * 100;
+                const tick = document.createElement('span');
+                tick.className = 'sc-chapter-tick';
+                tick.title = ch.title || '';
+                tick.style.cssText = `position:absolute;top:0;bottom:0;left:${pct.toFixed(3)}%;width:2px;background:rgba(0,5,13,0.92);pointer-events:none;z-index:6;`;
+                holder.appendChild(tick);
+            }
+        }
+
+        const SC_WEB_QUEUE_KEY = 'sc_web_play_queue_v1';
+        function loadWebPlayQueue() {
+            try {
+                const raw = sessionStorage.getItem(SC_WEB_QUEUE_KEY);
+                const parsed = raw ? JSON.parse(raw) : [];
+                return Array.isArray(parsed) ? parsed.filter(x => x && x.video_id) : [];
+            } catch (e) { return []; }
+        }
+        function saveWebPlayQueue(list) {
+            try { sessionStorage.setItem(SC_WEB_QUEUE_KEY, JSON.stringify((list || []).slice(0, 40))); } catch (e) {}
+        }
+        function addToWebPlayQueue(item, playNextFirst = false) {
+            if (!item || !item.video_id) return;
+            const q = loadWebPlayQueue().filter(x => x.video_id !== item.video_id);
+            const normalized = {
+                video_id: String(item.video_id),
+                title: String(item.title || item.video_id),
+                thumbnail: String(item.thumbnail || 'thumbnail.jpg'),
+                uploader_name: String(item.uploader_name || '公式'),
+                duration: Number(item.duration || 0)
+            };
+            if (playNextFirst) q.unshift(normalized);
+            else q.push(normalized);
+            saveWebPlayQueue(q);
+            renderWebPlayQueue();
+            computeNextEpisode();
+            if (typeof showHud === 'function') showHud('fa-list-ol', playNextFirst ? '次に再生へ追加' : 'キューに追加しました');
+        }
+        function removeFromWebPlayQueue(vid) {
+            const q = loadWebPlayQueue().filter(x => x.video_id !== vid);
+            saveWebPlayQueue(q);
+            renderWebPlayQueue();
+            computeNextEpisode();
+        }
+        function moveWebPlayQueueItem(idx, delta) {
+            const q = loadWebPlayQueue();
+            const target = idx + delta;
+            if (idx < 0 || target < 0 || idx >= q.length || target >= q.length) return;
+            const [item] = q.splice(idx, 1);
+            q.splice(target, 0, item);
+            saveWebPlayQueue(q);
+            renderWebPlayQueue();
+            computeNextEpisode();
+        }
+        function clearWebPlayQueue() {
+            saveWebPlayQueue([]);
+            renderWebPlayQueue();
+            computeNextEpisode();
+        }
+        function renderWebPlayQueue() {
+            const panel = document.getElementById('watch-queue-panel');
+            const listEl = document.getElementById('watch-queue-list');
+            const cntEl = document.getElementById('watch-queue-count');
+            if (!panel || !listEl) return;
+            const q = loadWebPlayQueue().filter(x => x.video_id !== videoId);
+            if (q.length !== loadWebPlayQueue().length) saveWebPlayQueue(q);
+            if (q.length === 0) {
+                panel.classList.add('hidden');
+                return;
+            }
+            panel.classList.remove('hidden');
+            if (cntEl) cntEl.textContent = String(q.length);
+            listEl.innerHTML = q.map((item, idx) => {
+                const safeVid = String(item.video_id).replace(/'/g, "\\'");
+                return `
+                    <div class="flex items-center gap-2 p-1.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.09] transition-colors">
+                        <span class="text-[10px] font-mono text-gray-500 w-4 text-center shrink-0">${idx + 1}</span>
+                        <div class="min-w-0 flex-1 cursor-pointer" onclick="removeFromWebPlayQueue('${safeVid}'); switchToVideo('${safeVid}', { autoplay: true, fromStart: true })">
+                            <div class="text-[11.5px] font-bold text-gray-100 truncate">${escapeHtml(item.title)}</div>
+                            <div class="text-[10px] text-gray-400 truncate">${escapeHtml(item.uploader_name || '公式')}</div>
+                        </div>
+                        <div class="flex items-center gap-0.5 shrink-0">
+                            ${idx > 0 ? `<button type="button" onclick="moveWebPlayQueueItem(${idx}, -1)" class="w-6 h-6 rounded hover:bg-white/10 text-gray-400 hover:text-white text-[10px]" title="上へ"><i class="fas fa-chevron-up"></i></button>` : ''}
+                            ${idx < q.length - 1 ? `<button type="button" onclick="moveWebPlayQueueItem(${idx}, 1)" class="w-6 h-6 rounded hover:bg-white/10 text-gray-400 hover:text-white text-[10px]" title="下へ"><i class="fas fa-chevron-down"></i></button>` : ''}
+                            <button type="button" onclick="removeFromWebPlayQueue('${safeVid}')" class="w-6 h-6 rounded hover:bg-white/10 text-gray-400 hover:text-rose-400 text-[10px]" title="削除"><i class="fas fa-times"></i></button>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+        }
+        function playNextMusicFromWebOverlay() {
+            if (wpRoomId && !wpIsHost) {
+                showHud('fa-lock', 'Watch Party: 操作はホストのみ可能です');
+                return;
+            }
+            if (nextEpisode) {
+                playNextEpisodeNow();
+            } else {
+                showHud('fa-forward-step', '次の曲が見つかりません');
+            }
+        }
+
         function computeNextEpisode() {
             const getItemId = (item) => item && (item.video_id || item.id);
             const normalizeItem = (item) => ({
@@ -9243,7 +10733,11 @@
                 duration: item.duration || 0
             });
 
-            if (playlistVideos.length > 0) {
+            // 最優先: ユーザーが手動追加した「次に再生キュー」
+            const userQueue = loadWebPlayQueue().filter(item => getItemId(item) !== videoId);
+            if (userQueue.length > 0) {
+                nextEpisode = { ...normalizeItem(userQueue[0]), _fromUserQueue: true };
+            } else if (playlistVideos.length > 0) {
                 if (isShuffleMode) {
                     let candidates = playlistVideos.filter(item => getItemId(item) !== videoId && !playedVideoHistory.has(getItemId(item)));
                     if (candidates.length === 0) {
@@ -9548,11 +11042,15 @@
                     relDate
                 ].filter(Boolean).join(' · ');
 
+                const safeTitleJs = String(item.title || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+                const safeThumbJs = String(item.thumbnail || 'thumbnail.jpg').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+                const safeUpJs = String(item.uploader_name || '公式').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
                 return `
-                    <div class="sc-rec-card group flex gap-2.5 p-1.5 -mx-1.5 rounded-xl hover:bg-white/[0.06] transition-colors cursor-pointer"
+                    <div class="sc-rec-card group relative flex gap-2.5 p-1.5 -mx-1.5 rounded-xl hover:bg-white/[0.06] transition-colors cursor-pointer"
                          onclick="switchToVideo('${safeVid}', { autoplay: true, fromStart: ${progPct >= 5 && progPct < 88 ? 'false' : 'true'}, listId: ${nextListArg} })">
                         <div class="sc-rec-thumb relative w-[152px] xl:w-[168px] aspect-video rounded-lg overflow-hidden bg-black border border-white/10 shrink-0">
                             <img src="${typeof getCardThumbUrl === 'function' ? getCardThumbUrl(item.id, item.thumbnail) : `/video/stream/${encodeURIComponent(item.id)}/${encodeURIComponent(item.thumbnail || 'thumbnail.jpg')}`}" loading="lazy" decoding="async" onerror="this.src='/video/stream/${encodeURIComponent(item.id)}/${encodeURIComponent(item.thumbnail || 'thumbnail.jpg')}'" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300">
+                            <button type="button" onclick="event.stopPropagation(); addToWebPlayQueue({ video_id: '${safeVid}', title: '${safeTitleJs}', thumbnail: '${safeThumbJs}', uploader_name: '${safeUpJs}', duration: ${Number(item.duration || 0)} })" class="opacity-0 group-hover:opacity-100 absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded bg-black/85 hover:bg-[#00a8e1] hover:text-black text-white text-[10px] font-bold border border-white/20 transition-all z-10" title="次に再生キューに追加"><i class="fas fa-plus mr-0.5 text-[9px]"></i>キュー</button>
                             ${durTxt ? `<span class="absolute bottom-1.5 right-1.5 bg-black/85 text-white text-[10px] font-mono font-bold px-1.5 py-[1px] rounded">${durTxt}</span>` : ''}
                             ${item.status === 'processing' ? `<span class="absolute top-1.5 left-1.5 bg-amber-500/90 text-black text-[9px] font-black px-1.5 py-[1px] rounded">変換中</span>` : (progPct >= 90 ? `<span class="sc-watched-pill"><i class="fas fa-check text-[9px]"></i>視聴済</span>` : '')}
                             ${progPct > 2 ? `<div class="sc-prog-track"><div class="sc-prog-fill" style="width:${progPct}%"></div></div>` : ''}
@@ -9734,13 +11232,13 @@
                 }
             }
 
-            // ホストが次話/別動画へ移動した瞬間に、古い再生位置ではなく 0:00 + 新videoId を即座に全員へ通知
+            // ホストが次話/別動画へ移動した瞬間は読込完了まで一時停止扱いで通知し、playing 発火時に正確な位置から全員同時開始する
             if (wpIsHost && wpSocket && wpSocket.readyState === WebSocket.OPEN) {
                 emitPartySync('video_change', true, {
                     videoId: targetId,
                     listId: currentListId || '',
                     season: (typeof currentSeasonNum !== 'undefined' && currentSeasonNum) ? currentSeasonNum : 1,
-                    playing: options.autoplay !== false,
+                    playing: false,
                     currentTime: 0,
                     playbackRate: currentSpeed || 1
                 });
@@ -9756,6 +11254,8 @@
         function playNextEpisodeNow() {
             if (!nextEpisode) return;
             const targetId = nextEpisode.video_id;
+            const fromQueue = Boolean(nextEpisode._fromUserQueue);
+            if (fromQueue) removeFromWebPlayQueue(targetId);
             nextEpTriggeredForVideoId = videoId;
             isSwitchingVideo = true;
             cancelNextEpisode(false);
@@ -9763,7 +11263,7 @@
                 autoplay: true,
                 fromStart: true,
                 pushHistory: true,
-                listId: playlistVideos.length > 0 ? (currentListId || '') : ''
+                listId: (!fromQueue && playlistVideos.length > 0) ? (currentListId || '') : ''
             });
         }
 
@@ -10550,19 +12050,32 @@
             document.getElementById('live-badge').classList.remove('hidden');
             document.getElementById('play-btn-text').textContent = 'ライブ視聴中';
 
+            let livePollStarted = false;
+            let lastLiveMetaSig = '';
+            const stopLivePolling = () => {
+                if (livePollTimer) {
+                    clearInterval(livePollTimer);
+                    livePollTimer = null;
+                }
+            };
+
             const checkStream = async () => {
                 try {
                     let target = null;
                     if (sId) {
                         const savedLivePwd = sessionStorage.getItem(`pwd_${sId}`) || '';
                         const liveHdrs = savedLivePwd ? { 'x-password': savedLivePwd } : {};
-                        const r = await fetch(`/video/api/live/${encodeURIComponent(sId)}`, { headers: liveHdrs });
+                        const pollQ = livePollStarted ? '?poll=1' : '';
+                        const r = await fetch(`/video/api/live/${encodeURIComponent(sId)}${pollQ}`, { headers: liveHdrs, credentials: 'same-origin', cache: 'no-store' });
                         if (r.ok) {
                             target = await r.json();
+                            livePollStarted = true;
                         } else if (r.status === 404) {
+                            stopLivePolling();
                             showWatchError({ code: '404', title: 'このライブ配信は存在しません', desc: '指定されたライブ配信は見つかりませんでした。' });
                             return;
                         } else if (r.status === 403) {
+                            stopLivePolling();
                             showWatchError({ code: '403', title: 'アクセス権限がありません', desc: 'このライブ配信は非公開です。' });
                             return;
                         }
@@ -10576,19 +12089,40 @@
                     }
 
                     if (!target) {
+                        stopLivePolling();
                         showWatchError({ code: '404', title: 'このライブ配信は存在しません', desc: '指定されたライブ配信が存在しないか、終了しました。' });
                         return;
                     }
 
+                    const nextMetaSig = [
+                        target.id || '',
+                        target.title || '',
+                        target.description || '',
+                        target.thumbnail || '',
+                        target.uploader_name || '',
+                        target.locked ? '1' : '0',
+                        target.is_live ? '1' : '0'
+                    ].join('|');
+
                     if (target.locked && target.has_password) {
                         currentLiveStream = target;
-                        renderMetadata(target);
+                        if (nextMetaSig !== lastLiveMetaSig) {
+                            lastLiveMetaSig = nextMetaSig;
+                            renderMetadata(target);
+                        }
                         showPwdModal(true);
                         return;
                     }
 
                     currentLiveStream = target;
-                    renderMetadata(target);
+                    if (nextMetaSig !== lastLiveMetaSig) {
+                        lastLiveMetaSig = nextMetaSig;
+                        renderMetadata(target);
+                    } else {
+                        const vc = Number(target.viewer_count || target.viewerCount || 0);
+                        const viewsEl = document.getElementById('meta-views');
+                        if (viewsEl) viewsEl.textContent = `${vc.toLocaleString()}人視聴中`;
+                    }
 
                     const isNowLive = (target.is_live === 1);
                     if (isNowLive) {
@@ -10891,10 +12425,8 @@
         }
 
         // ==========================================
-        // 次世代機能群: DBチャプター(OP/ED)・視聴ヒートマップ・オフライン保存・期限共有リンク・Whisper字幕・ライブモデレーション&アーカイブチャットリプレイ
+        // 次世代機能群: DBチャプター(OP/ED)・オフライン保存・期限共有リンク・Whisper字幕・ライブモデレーション&アーカイブチャットリプレイ
         // ==========================================
-        let heatmapSentBuckets = new Set();
-        let heatmapVideoId = null;
 
         async function loadDbChaptersAndMerge(v) {
             if (!v || !v.id) return;
@@ -10918,50 +12450,6 @@
                 merged.sort((a, b) => a.time - b.time);
                 currentChapters = merged;
                 renderVisibleChaptersUi(currentChapters);
-            } catch (e) {}
-        }
-
-        function recordHeatmapHit(pos, dur) {
-            if (!videoId || isLiveMode || !dur || !isFinite(dur) || dur < 10) return;
-            if (heatmapVideoId !== videoId) {
-                heatmapVideoId = videoId;
-                heatmapSentBuckets = new Set();
-            }
-            const bucket = Math.max(0, Math.min(99, Math.floor((pos / dur) * 100)));
-            if (heatmapSentBuckets.has(bucket)) return;
-            heatmapSentBuckets.add(bucket);
-            const auxHit = buildVideoAuxFetch(`/video/api/videos/${encodeURIComponent(videoId)}/heatmap-hit`, { 'Content-Type': 'application/json' }, videoId);
-            fetch(auxHit.url, {
-                method: 'POST',
-                ...auxHit.opts,
-                body: JSON.stringify({ bucket })
-            }).catch(() => {});
-        }
-
-        async function loadVideoHeatmap(vid) {
-            if (!vid || isLiveMode) return;
-            try {
-                const auxHm = buildVideoAuxFetch(`/video/api/videos/${encodeURIComponent(vid)}/heatmap`, {}, vid);
-                const res = await fetch(auxHm.url, auxHm.opts);
-                if (!res.ok) return;
-                const data = await res.json();
-                const holder = document.querySelector('.vjs-progress-holder');
-                if (!holder) return;
-                holder.querySelectorAll('.sc-heatmap-svg').forEach(el => el.remove());
-                if (!data || !data.maxHits || data.maxHits < 1 || !Array.isArray(data.buckets)) return;
-
-                const pts = data.buckets.map((v, i) => {
-                    const x = (i / 99) * 100;
-                    const y = 24 - (v / data.maxHits) * 22;
-                    return `${x.toFixed(2)},${y.toFixed(2)}`;
-                });
-                const poly = `0,24 ${pts.join(' ')} 100,24`;
-                const wrap = document.createElement('div');
-                wrap.className = 'sc-heatmap-svg pointer-events-none';
-                wrap.style.cssText = 'position:absolute;left:0;right:0;bottom:100%;height:24px;opacity:0.42;transition:opacity .2s;z-index:2;';
-                wrap.innerHTML = `<svg viewBox="0 0 100 24" preserveAspectRatio="none" style="width:100%;height:100%;display:block;"><polygon points="${poly}" fill="rgba(56,189,248,0.65)" /><polyline points="${pts.join(' ')}" fill="none" stroke="rgba(224,242,254,0.9)" stroke-width="0.9" /></svg>`;
-                holder.style.position = 'relative';
-                holder.appendChild(wrap);
             } catch (e) {}
         }
 
